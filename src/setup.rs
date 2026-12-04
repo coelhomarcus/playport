@@ -220,35 +220,62 @@ impl Setup {
         ))
     }
 
-    pub fn draw(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Configure preview");
-        #[cfg(target_os = "windows")]
-        if let Some(path) = crate::diagnostics::path() {
+    pub fn draw(&mut self, ui: &mut egui::Ui, logo: &egui::TextureHandle) {
+        ui.vertical_centered(|ui| {
+            crate::ui::logo(ui, logo, 62.0);
+            ui.label(egui::RichText::new("PlayPort").size(35.0).strong());
+            ui.weak("Configure your capture preview");
+        });
+        ui.add_space(8.0);
+        let width = ui.available_width();
+        crate::ui::panel(18).show(ui, |ui| {
+            ui.set_width((width - 38.0).max(1.0));
+            ui.spacing_mut().item_spacing.y = 5.0;
+            if let Some(message) = &self.message {
+                let warning = egui::RichText::new(message).color(ui.visuals().warn_fg_color);
+                ui.add(egui::Label::new(warning).selectable(true).wrap());
+                ui.separator();
+            }
+            self.draw_inputs(ui);
+        });
+        ui.horizontal_wrapped(|ui| {
+            if self.allow_cancel && ui.button("Back to preview").clicked() {
+                self.cancel = true;
+            }
             if ui
-                .button("Copy diagnostics log path")
-                .on_hover_text(path.to_string_lossy())
+                .add_enabled(self.catalog.is_some(), egui::Button::new("Refresh devices"))
                 .clicked()
             {
-                ui.ctx().copy_text(path.to_string_lossy().into_owned());
+                self.refresh = true;
             }
-        } else {
-            ui.label("Could not create a diagnostics log.");
-        }
-        if self.allow_cancel && ui.button("Back to preview").clicked() {
-            self.cancel = true;
-        }
-        if let Some(message) = &self.message {
-            ui.add(egui::Label::new(message).selectable(true));
-        }
+            #[cfg(target_os = "windows")]
+            if let Some(path) = crate::diagnostics::path() {
+                if ui
+                    .button("Copy diagnostics log path")
+                    .on_hover_text(path.to_string_lossy())
+                    .clicked()
+                {
+                    ui.ctx().copy_text(path.to_string_lossy().into_owned());
+                }
+            } else {
+                ui.weak("Could not create a diagnostics log.");
+            }
+        });
+    }
+
+    fn draw_inputs(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Video");
         let Some(catalog) = &self.catalog else {
-            ui.spinner();
-            ui.label("Looking for devices…");
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Looking for devices…");
+            });
             return;
         };
         for message in &catalog.messages {
-            ui.label(message);
+            ui.weak(message);
         }
-        ui.label("Video input");
+        ui.weak("Capture device");
         let previous = self.video_id.clone();
         choose(
             ui,
@@ -273,9 +300,9 @@ impl Setup {
                 .filter(|mode| mode.color.hdr_transfer().is_none())
                 .map(|mode| (profile_mode_key(mode), mode.to_string()))
                 .collect();
-            ui.label("Video mode");
+            ui.weak("Video mode");
             if modes.is_empty() {
-                ui.label("No SDR mode available.");
+                ui.weak("No SDR mode available.");
             } else {
                 choose(
                     ui,
@@ -287,15 +314,21 @@ impl Setup {
                 );
             }
         }
-        ui.add_space(8.0);
-        ui.checkbox(&mut self.use_audio, "Monitor audio");
+        ui.add_space(4.0);
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            ui.heading("Audio");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.checkbox(&mut self.use_audio, "Monitor audio");
+            });
+        });
         if self.use_audio
             && let Some(audio) = &catalog.audio
         {
             for message in &audio.messages {
                 ui.label(message);
             }
-            ui.label("Audio input");
+            ui.weak("Audio input");
             choose(
                 ui,
                 "setup input",
@@ -305,7 +338,7 @@ impl Setup {
                     .iter()
                     .map(|(id, label)| (id.as_str(), label.as_str())),
             );
-            ui.label("Audio output");
+            ui.weak("Audio output");
             choose(
                 ui,
                 "setup output",
@@ -316,32 +349,24 @@ impl Setup {
                     .map(|(id, label)| (id.as_str(), label.as_str())),
             );
         } else if self.use_audio {
-            ui.label("Looking for audio devices…");
+            ui.weak("Looking for audio devices…");
         }
         if self.use_audio {
-            ui.horizontal(|ui| crate::present::draw_mix(ui, &mut self.mix));
+            crate::ui::draw_mix(ui, &mut self.mix);
         }
-        ui.add_space(8.0);
+        ui.add_space(4.0);
+        ui.separator();
         ui.checkbox(&mut self.auto_open, "Reopen this preview at startup");
         let selection = self.selection();
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(
-                    selection.is_some(),
-                    egui::Button::new(if self.allow_cancel {
-                        "Apply"
-                    } else {
-                        "Open preview"
-                    }),
-                )
-                .clicked()
-            {
-                self.start = selection;
-            }
-            if ui.button("Refresh devices").clicked() {
-                self.refresh = true;
-            }
-        });
+        let action = if self.allow_cancel {
+            "Apply changes"
+        } else {
+            "Open preview"
+        };
+        let button = crate::ui::primary(action).min_size(egui::vec2(ui.available_width(), 40.0));
+        if ui.add_enabled(selection.is_some(), button).clicked() {
+            self.start = selection;
+        }
     }
 }
 
@@ -360,7 +385,8 @@ fn choose<'a>(
         |(_, label)| label,
     );
     egui::ComboBox::from_id_salt(salt)
-        .width(320.0)
+        .width(ui.available_width())
+        .truncate()
         .selected_text(caption)
         .show_ui(ui, |ui| {
             for (id, label) in choices {
@@ -369,7 +395,9 @@ fn choose<'a>(
                     selected.push_str(id);
                 }
             }
-        });
+        })
+        .response
+        .on_hover_text(caption);
 }
 
 #[cfg(test)]

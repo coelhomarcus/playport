@@ -32,8 +32,9 @@ trap 'exit 1' HUP INT TERM
 volume="$staging_dir/volume"
 app="$volume/PlayPort.app"
 binary="$app/Contents/MacOS/$executable"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$plist" "$app/Contents/Info.plist"
+cp "$project_dir/packaging/macos/PlayPort.icns" "$app/Contents/Resources/"
 plutil -replace CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
 xcrun lipo -create \
     "$build_dir/$arm_target/release/$executable" \

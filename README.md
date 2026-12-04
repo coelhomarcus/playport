@@ -16,7 +16,7 @@ At first launch, choose the video input and mode. To monitor audio, select an in
 
 Use `--setup` to open device selection even when a profile is set to reopen automatically. To keep different profiles, configure with `--setup --profile profile.json` and launch with `--profile profile.json`. The default profile is `~/Library/Application Support/PlayPort/profile.json` on macOS and `%LOCALAPPDATA%\PlayPort\profile.json` on Windows. The diagnostics commands also accept device and mode indices.
 
-In a profile preview, use **Devices** or **C** to change the selection in the same window. **Back to preview** discards the edits. **Apply** reopens each stream whose route changed.
+In a profile preview, press **Esc** and choose **Change devices**, or press **C**, to change the selection in the same window. **Back to preview** discards the edits. **Apply changes** reopens each stream whose route changed.
 
 If the video input disconnects, the preview goes black and PlayPort tries to reopen the same device and mode every second. Audio keeps its current session. Press **C** to choose a different input while waiting. If the device returns without the saved mode, PlayPort opens device selection and displays the error.
 
@@ -41,9 +41,9 @@ cargo run --release --locked -- --capture 0 0 --video-path iosurface --seconds 2
 
 `--video-path upload` selects the default copy-and-upload path. The `iosurface` path requires a native NV12 mode and IOSurface buffers on macOS. Import failures appear in the diagnostics.
 
-macOS may ask for camera permission when opening the input. To check shader output and IOSurface import on a Mac with Metal, run `cargo test --locked -- --include-ignored`. The synthetic mode accepts `nv12`, `yuy2`, `uyvy`, `mjpeg`, and `p010`. Use `--hide-controls` to measure with the toolbar hidden. The window stays open until closed when `--seconds` is omitted.
+macOS may ask for camera permission when opening the input. To check shader output and IOSurface import on a Mac with Metal, run `cargo test --locked -- --include-ignored`. The synthetic mode accepts `nv12`, `yuy2`, `uyvy`, `mjpeg`, and `p010`. Use `--hide-controls` to disable the preview menu during measurements. The window stays open until closed when `--seconds` is omitted.
 
-Use **Fit**, **1:1**, and **Fullscreen** to change the preview layout. **F11** toggles fullscreen, **Esc** exits fullscreen, **1** toggles scaling, and **Tab** toggles the toolbar. The 1:1 mode centers and crops the image when the window is smaller than the video.
+The preview uses the full window. Press **Esc** to open or close the menu over the video. Use **Fit**, **1:1**, and **Fullscreen** in the menu to change the display. **F11** toggles fullscreen, and **1** toggles scaling. The 1:1 mode centers and crops the image when the window is smaller than the video.
 
 ## macOS package
 
@@ -104,7 +104,7 @@ Audio uses adaptive resampling to follow the output clock. `--audio-bypass` disa
 
 With audio configured, **A** toggles monitoring, **R** reopens the same devices, and **O** switches output when `--audio-alternate ID` is set. `--audio-muted` keeps callbacks and the queue running with silent output. `--audio-exercise` automates activation, reopening or switching outputs, a simulated failure, and recovery. Use `--seconds 24 --report audio.txt` to record the transitions.
 
-Use **Volume** and **Mute** in the toolbar. **M** toggles mute. Volume ranges from 0 to 100% and affects audio monitored by PlayPort. Use `--audio-volume` and `--audio-muted` to set the initial values from the command line. In a profile preview, the app saves volume and mute settings when the window closes.
+Press **Esc** to access **Volume** and **Mute** in the preview menu. **M** toggles mute. Volume ranges from 0 to 100% and affects audio monitored by PlayPort. Use `--audio-volume` and `--audio-muted` to set the initial values from the command line. In a profile preview, the app saves volume and mute settings when the window closes.
 
 ## Diagnostics
 

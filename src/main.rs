@@ -23,6 +23,7 @@ mod permission;
 mod present;
 mod setup;
 mod signal;
+mod ui;
 mod video;
 
 use std::{
@@ -94,7 +95,7 @@ enum Command {
         display_output: DisplayOutput,
         duration: Option<Duration>,
         report: Option<PathBuf>,
-        show_toolbar: bool,
+        preview_menu_enabled: bool,
         audio: Option<audio::Options>,
     },
     Help,
@@ -117,7 +118,7 @@ Optional preview audio
 --sdr-surface-10bit selects RGB10A2 sRGB output when available
 --hlg-to-pq converts an HLG source for a PQ surface
 iosurface requires native NV12 capture on macOS
-F11 toggles fullscreen · Esc exits fullscreen · 1 toggles 1:1 scaling · Tab toggles controls";
+Esc opens or closes preview controls · F11 toggles fullscreen · 1 toggles 1:1 scaling";
 
 fn parse_args() -> Result<Command> {
     let mut args = std::env::args().skip(1).peekable();
@@ -181,7 +182,7 @@ fn parse_args() -> Result<Command> {
     };
     let mut duration = None;
     let mut report = None;
-    let mut show_toolbar = true;
+    let mut preview_menu_enabled = true;
     let mut video_path = VideoPath::Upload;
     let mut preview_p010 = false;
     let mut sdr_surface_10bit = false;
@@ -202,7 +203,7 @@ fn parse_args() -> Result<Command> {
                 ensure!(seconds > 0, "duration must be positive");
                 duration = Some(Duration::from_secs(seconds.into()));
             }
-            "--hide-controls" => show_toolbar = false,
+            "--hide-controls" => preview_menu_enabled = false,
             "--preview-p010" => preview_p010 = true,
             "--sdr-surface-10bit" => sdr_surface_10bit = true,
             "--hlg-to-pq" => hlg_to_pq = true,
@@ -328,7 +329,7 @@ fn parse_args() -> Result<Command> {
         display_output,
         duration,
         report,
-        show_toolbar: show_toolbar && hdr.is_none(),
+        preview_menu_enabled: preview_menu_enabled && hdr.is_none(),
         audio,
     })
 }
@@ -380,7 +381,8 @@ struct App {
     failure: Option<String>,
     one_to_one: bool,
     fullscreen: bool,
-    show_toolbar: bool,
+    preview_menu_enabled: bool,
+    menu_open: bool,
     ui_dirty: bool,
     occluded_since: Option<Instant>,
     occluded_total: Duration,
@@ -422,12 +424,9 @@ impl App {
         }
     }
 
-    fn redraw(&mut self) -> Result<()> {
-        let Some(presenter) = &mut self.presenter else {
-            return Ok(());
-        };
+    fn preview_status(&self) -> String {
         let mut status = match (&self.mode, &self.source_name) {
-            (Some(mode), Some(name)) => format!("{name} · {mode}"),
+            (Some(mode), Some(name)) => format!("{name}\n{mode}"),
             _ if self.video_recovering => "Waiting for the video input to reconnect…".into(),
             _ => "Opening the video input…".into(),
         };
@@ -453,14 +452,27 @@ impl App {
             });
         }
         if !self.audio_status.is_empty() {
-            status.push_str(" · ");
+            status.push('\n');
             status.push_str(&self.audio_status);
         }
         if let Some(message) = &self.profile_status {
-            status.push_str(" · ");
+            status.push('\n');
             status.push_str(message);
         }
+        status
+    }
+
+    fn redraw(&mut self) -> Result<()> {
+        let status = if self.menu_open {
+            self.preview_status()
+        } else {
+            String::new()
+        };
+        let Some(presenter) = &mut self.presenter else {
+            return Ok(());
+        };
         let was_fullscreen = self.fullscreen;
+        let was_menu_open = self.menu_open;
         let previous_mix = self.audio.as_ref().map(audio::Monitor::mix);
         let mut mix = previous_mix;
         let mut change_devices = false;
@@ -474,7 +486,7 @@ impl App {
                 status: &status,
                 one_to_one: &mut self.one_to_one,
                 fullscreen: &mut self.fullscreen,
-                show_toolbar: self.show_toolbar,
+                menu_open: &mut self.menu_open,
                 show_picture: !matches!(
                     self.video_signal,
                     signal::State::NoSignal | signal::State::NoValidFrame
@@ -487,6 +499,7 @@ impl App {
                 .then_some(&mut change_devices),
             },
         )?;
+        self.ui_dirty |= was_menu_open != self.menu_open;
         if was_fullscreen != self.fullscreen {
             presenter
                 .window
@@ -710,7 +723,7 @@ impl App {
         let scan = setup.catalog.is_none();
         self.setup = Some(setup);
         self.update_title();
-        self.show_toolbar = true;
+        self.menu_open = false;
         self.ui_dirty = true;
         if scan {
             self.load_catalog()?;
@@ -958,7 +971,7 @@ impl App {
         if let Some(error) = &self.failure {
             report.push_str(&format!("failure={error}\n"));
         }
-        report.push_str(&format!("toolbar_visible_at_exit={}\n", self.show_toolbar));
+        report.push_str(&format!("preview_menu_open_at_exit={}\n", self.menu_open));
         report.push_str(&format!(
             "video_window_occluded_since_open_s={:.3}\n",
             occluded.as_secs_f64()
@@ -992,6 +1005,12 @@ impl ApplicationHandler<Event> for App {
             .with_title(self.window_title())
             .with_inner_size(LogicalSize::new(1100, 690))
             .with_min_inner_size(LogicalSize::new(340, 240));
+        #[cfg(target_os = "windows")]
+        let attributes = {
+            use winit::{platform::windows::IconExtWindows, window::Icon};
+
+            attributes.with_window_icon(Icon::from_resource(1, None).ok())
+        };
         let result = event_loop
             .create_window(attributes)
             .map(Arc::new)
@@ -1146,6 +1165,17 @@ impl ApplicationHandler<Event> for App {
         let Some(presenter) = &mut self.presenter else {
             return;
         };
+        if self.setup.is_none()
+            && self.preview_menu_enabled
+            && let WindowEvent::KeyboardInput { event, .. } = &event
+            && event.logical_key == Key::Named(NamedKey::Escape)
+        {
+            if event.state == ElementState::Pressed && !event.repeat {
+                self.menu_open = !self.menu_open;
+                self.ui_dirty = true;
+            }
+            return;
+        }
         self.ui_dirty |= presenter.window_event(&event);
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
@@ -1168,7 +1198,10 @@ impl ApplicationHandler<Event> for App {
                 if event.state == ElementState::Pressed && !event.repeat =>
             {
                 match event.logical_key.as_ref() {
-                    Key::Named(NamedKey::F11) | Key::Named(NamedKey::Escape) if self.fullscreen => {
+                    Key::Named(NamedKey::F11) if self.fullscreen => self.fullscreen = false,
+                    Key::Named(NamedKey::Escape)
+                        if self.fullscreen && !self.preview_menu_enabled =>
+                    {
                         self.fullscreen = false
                     }
                     Key::Named(NamedKey::F11) => self.fullscreen = true,
@@ -1202,9 +1235,6 @@ impl ApplicationHandler<Event> for App {
                         return;
                     }
                     Key::Character("1") => self.one_to_one = !self.one_to_one,
-                    Key::Named(NamedKey::Tab) if self.display_output.hdr_input().is_none() => {
-                        self.show_toolbar = !self.show_toolbar;
-                    }
                     _ => return,
                 }
                 presenter
@@ -1291,9 +1321,12 @@ impl ApplicationHandler<Event> for App {
                     next_wake = Some(next_wake.map_or(retry, |at| at.min(retry)));
                 } else if presenter.retry_at.is_some()
                     || self.ui_dirty
+                    || presenter.ui_repaint_at.is_some_and(|at| at <= now)
                     || (self.setup.is_none() && !self.mailbox.is_empty())
                 {
                     presenter.window.request_redraw();
+                } else if let Some(repaint_at) = presenter.ui_repaint_at {
+                    next_wake = Some(next_wake.map_or(repaint_at, |at| at.min(repaint_at)));
                 }
             }
         }
@@ -1371,7 +1404,7 @@ fn run() -> Result<()> {
         display_output,
         duration,
         report,
-        show_toolbar,
+        preview_menu_enabled,
         requested_audio,
         setup_force,
     ) = match parse_args()? {
@@ -1399,7 +1432,7 @@ fn run() -> Result<()> {
             display_output,
             duration,
             report,
-            show_toolbar,
+            preview_menu_enabled,
             audio,
         } => (
             source,
@@ -1408,7 +1441,7 @@ fn run() -> Result<()> {
             display_output,
             duration,
             report,
-            show_toolbar,
+            preview_menu_enabled,
             audio,
             None,
         ),
@@ -1494,7 +1527,8 @@ fn run() -> Result<()> {
         failure: None,
         one_to_one: false,
         fullscreen: false,
-        show_toolbar,
+        preview_menu_enabled,
+        menu_open: false,
         ui_dirty: true,
         occluded_since: None,
         occluded_total: Duration::ZERO,

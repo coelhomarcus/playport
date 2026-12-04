@@ -83,7 +83,7 @@ fn gpu_yuv_layout_and_range() -> Result<()> {
                     }
                     Packing::P010 => unreachable!(),
                 }
-                let settings = uniforms(&mode, &mode.color, 4, 2, 0, true, target_format.is_srgb());
+                let settings = uniforms(&mode, &mode.color, 4, 2, true, target_format.is_srgb());
                 queue.write_buffer(&uniform, 0, bytemuck::bytes_of(&settings));
                 validate_pixels(
                     &device,
@@ -155,7 +155,7 @@ fn gpu_p010_preserves_low_bits_and_converts_sdr_range() -> Result<()> {
         let luma = [black, white, 509, 510, 509, 510, 509, 510];
         textures.planes[0].upload(&queue, &p010_words(&luma));
         textures.planes[1].upload(&queue, &p010_words(&[512, 512, 448, 596]));
-        let settings = uniforms(&mode, &mode.color, 4, 2, 0, true, false);
+        let settings = uniforms(&mode, &mode.color, 4, 2, true, false);
         queue.write_buffer(&uniform, 0, bytemuck::bytes_of(&settings));
         let rows = read_pixels(&device, &queue, &pipeline, &textures.bind, target, ())?;
         let pixels = rgb10_pixels(rows);
@@ -264,7 +264,7 @@ fn check_hdr_p010(luma: [u16; 8], cases: &[(bool, [[u32; 3]; 8])]) -> Result<()>
     textures.planes[0].upload(&queue, &p010_words(&luma));
     textures.planes[1].upload(&queue, &p010_words(&[512, 512, 448, 740]));
     for &(hlg_to_pq, expected) in cases {
-        let mut settings = uniforms(&mode, &mode.color, 4, 2, 0, true, false);
+        let mut settings = uniforms(&mode, &mode.color, 4, 2, true, false);
         settings.color[3] = f32::from(hlg_to_pq);
         queue.write_buffer(&uniform, 0, bytemuck::bytes_of(&settings));
         let rows = read_pixels(&device, &queue, &pipeline, &textures.bind, target, ())?;

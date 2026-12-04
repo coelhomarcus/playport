@@ -15,6 +15,7 @@ use crate::metal_video::{MetalImporter, RetainedPlanes};
 use crate::{
     Event,
     metrics::Metrics,
+    ui,
     video::{
         self, Frame, FramePixels, HdrTransfer, Matrix, Mode, Packing, Range, SourceTime, VideoPath,
     },
@@ -88,12 +89,14 @@ pub struct Presenter {
     video: Option<VideoTextures>,
     observed_color: Option<Arc<video::Color>>,
     context: egui::Context,
+    logo: egui::TextureHandle,
     ui: egui_winit::State,
     renderer: Renderer,
     pub in_flight: bool,
     last_video_submit: Option<Instant>,
     pub resize_pending: bool,
     pub retry_at: Option<Instant>,
+    pub ui_repaint_at: Option<Instant>,
 }
 
 #[derive(Clone, Copy)]
@@ -149,20 +152,69 @@ pub struct Controls<'a> {
     pub status: &'a str,
     pub one_to_one: &'a mut bool,
     pub fullscreen: &'a mut bool,
-    pub show_toolbar: bool,
+    pub menu_open: &'a mut bool,
     pub show_picture: bool,
     pub setup: Option<&'a mut crate::setup::Setup>,
     pub mix: Option<&'a mut crate::audio::Mix>,
     pub change_devices: Option<&'a mut bool>,
 }
 
-pub fn draw_mix(ui: &mut egui::Ui, mix: &mut crate::audio::Mix) {
-    ui.add(
-        egui::Slider::new(&mut mix.volume, 0..=100)
-            .text("Volume")
-            .suffix("%"),
-    );
-    ui.checkbox(&mut mix.muted, "Mute");
+fn preview_menu(context: &egui::Context, logo: &egui::TextureHandle, controls: &mut Controls<'_>) {
+    let available = context.content_rect().size();
+    let width = (available.x - 72.0).clamp(1.0, 380.0);
+    let height = (available.y - 72.0).max(1.0);
+    let id = egui::Id::unique("preview menu");
+    let modal = egui::Modal::new(id)
+        .area(
+            egui::Modal::default_area(id)
+                .default_size(egui::vec2(width + 42.0, height + 42.0))
+                .fade_in(false),
+        )
+        .frame(ui::panel(20))
+        .backdrop_color(egui::Color32::from_black_alpha(162))
+        .show(context, |ui| {
+            ui.set_max_size(egui::vec2(width, height));
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.set_width(width);
+                    ui.horizontal(|ui| {
+                        ui::logo(ui, logo, 35.0);
+                        ui.heading(egui::RichText::new("Preview controls").size(22.0).strong());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.weak(egui::RichText::new("Esc").monospace());
+                        });
+                    });
+                    ui.add(egui::Label::new(egui::RichText::new(controls.status).weak()).wrap());
+                    ui.separator();
+                    ui.heading("Display");
+                    ui.horizontal_wrapped(|ui| {
+                        ui.selectable_value(controls.one_to_one, false, "Fit");
+                        ui.selectable_value(controls.one_to_one, true, "1:1");
+                        ui.checkbox(controls.fullscreen, "Fullscreen");
+                    });
+                    if let Some(mix) = controls.mix.as_deref_mut() {
+                        ui.separator();
+                        ui.heading("Audio");
+                        ui::draw_mix(ui, mix);
+                    }
+                    ui.separator();
+                    ui.horizontal_wrapped(|ui| {
+                        if let Some(change) = controls.change_devices.as_deref_mut()
+                            && ui.button("Change devices").clicked()
+                        {
+                            *change = true;
+                            ui.close();
+                        }
+                        if ui.add(ui::primary("Resume preview")).clicked() {
+                            ui.close();
+                        }
+                    });
+                });
+        });
+    if modal.should_close() {
+        *controls.menu_open = false;
+    }
 }
 
 impl Presenter {
@@ -242,6 +294,7 @@ impl Presenter {
         let pipeline = video_pipeline(&device, config.format);
         let uniforms = video_uniform_buffer(&device);
         let context = egui::Context::default();
+        let logo = ui::configure(&context);
         let ui = egui_winit::State::new(
             context.clone(),
             egui::ViewportId::ROOT,
@@ -268,12 +321,14 @@ impl Presenter {
             video: None,
             observed_color: None,
             context,
+            logo,
             ui,
             renderer,
             in_flight: false,
             last_video_submit: None,
             resize_pending: false,
             retry_at: None,
+            ui_repaint_at: None,
         })
     }
 
@@ -391,40 +446,18 @@ impl Presenter {
         metrics.acquire.record(acquire_start.elapsed());
         let view = target.texture.create_view(&Default::default());
         let ui_input = self.ui.take_egui_input(&self.window);
-        let mut toolbar_bottom = 0.0;
         let showing_setup = controls.setup.is_some();
-        let output = self.context.run_ui(ui_input, |ui| {
+        let mut output = self.context.run_ui(ui_input, |ui| {
             if let Some(setup) = controls.setup.as_deref_mut() {
-                egui::CentralPanel::default().show(ui, |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| setup.draw(ui));
-                });
-            } else if controls.show_toolbar {
-                let panel = egui::Panel::top("playport_controls").show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.selectable_value(controls.one_to_one, false, "Fit");
-                        ui.selectable_value(controls.one_to_one, true, "1:1");
-                        if ui
-                            .selectable_label(*controls.fullscreen, "Fullscreen")
-                            .clicked()
-                        {
-                            *controls.fullscreen = !*controls.fullscreen;
-                        }
-                        if let Some(mix) = controls.mix.as_deref_mut() {
-                            ui.separator();
-                            draw_mix(ui, mix);
-                        }
-                        if let Some(change) = controls.change_devices.as_deref_mut()
-                            && ui.button("Devices").clicked()
-                        {
-                            *change = true;
-                        }
-                        ui.separator();
-                        ui.label(controls.status);
-                    });
-                });
-                toolbar_bottom = panel.response.rect.bottom();
+                ui::startup(ui, |ui| setup.draw(ui, &self.logo));
+            } else if *controls.menu_open {
+                preview_menu(ui.ctx(), &self.logo, &mut controls);
             }
         });
+        self.ui_repaint_at = output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .and_then(|viewport| Instant::now().checked_add(viewport.repaint_delay));
         self.ui
             .handle_platform_output(&self.window, output.platform_output);
         let screen = ScreenDescriptor {
@@ -434,10 +467,11 @@ impl Presenter {
         let paint = self
             .context
             .tessellate(output.shapes, output.pixels_per_point);
-        for (id, deltas) in &output.textures_delta.set {
-            for delta in deltas {
+        let textures_to_free = std::mem::take(&mut output.textures_delta.free);
+        for (id, deltas) in output.textures_delta.set.drain() {
+            for delta in &deltas {
                 self.renderer
-                    .update_texture(&self.device, &self.queue, *id, delta);
+                    .update_texture(&self.device, &self.queue, id, delta);
             }
         }
         let encoder_desc = CommandEncoderDescriptor {
@@ -463,16 +497,12 @@ impl Presenter {
         } else {
             None
         };
-        let ui_bottom = (toolbar_bottom * output.pixels_per_point).ceil() as u32;
-        if let (Some(mode), Some(_)) = (mode, video_bind)
-            && ui_bottom < size.height
-        {
+        if let (Some(mode), Some(_)) = (mode, video_bind) {
             let mut uniforms = uniforms(
                 mode,
                 self.observed_color.as_deref().unwrap_or(&mode.color),
                 size.width,
                 size.height,
-                ui_bottom,
                 *controls.one_to_one,
                 self.config.format.is_srgb(),
             );
@@ -494,14 +524,10 @@ impl Presenter {
                 })],
                 ..Default::default()
             });
-            if let Some(bind) = video_bind
-                && ui_bottom < size.height
-            {
-                pass.set_scissor_rect(0, ui_bottom, size.width, size.height - ui_bottom);
+            if let Some(bind) = video_bind {
                 pass.set_pipeline(&self.pipeline);
                 pass.set_bind_group(0, bind, &[]);
                 pass.draw(0..3, 0..1);
-                pass.set_scissor_rect(0, 0, size.width, size.height);
             }
             self.renderer
                 .render(&mut pass.forget_lifetime(), &paint, &screen);
@@ -552,8 +578,8 @@ impl Presenter {
         self.window.pre_present_notify();
         self.queue.present(target);
         metrics.surface_presents.fetch_add(1, Relaxed);
-        for id in &output.textures_delta.free {
-            self.renderer.free_texture(id);
+        for id in textures_to_free {
+            self.renderer.free_texture(&id);
         }
         Ok(observation)
     }
@@ -627,11 +653,10 @@ fn uniforms(
     color: &video::Color,
     width: u32,
     height: u32,
-    top: u32,
     one_to_one: bool,
     srgb_target: bool,
 ) -> Uniforms {
-    let area = [width as f32, (height - top) as f32];
+    let area = [width as f32, height as f32];
     let source = [mode.width as f32, mode.height as f32];
     let (horizontal, vertical) = mode.pixel_aspect.unwrap_or((1, 1));
     let picture = [source[0] * horizontal as f32 / vertical as f32, source[1]];
@@ -642,7 +667,7 @@ fn uniforms(
         [(picture[0] * fit).round(), (picture[1] * fit).round()]
     };
     let left = ((area[0] - size[0]) * 0.5).floor();
-    let y = top as f32 + ((area[1] - size[1]) * 0.5).floor();
+    let y = ((area[1] - size[1]) * 0.5).floor();
     let matrix = if color.matrix == Matrix::Unknown {
         if mode.height <= 576 {
             Matrix::Bt601
