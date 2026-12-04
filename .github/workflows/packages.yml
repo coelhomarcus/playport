@@ -1,4 +1,4 @@
-name: Testes e pacotes
+name: Build and release
 
 on:
   push:
@@ -10,61 +10,23 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: packages-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 jobs:
-  macos:
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
-      - run: cargo fmt --check
-      - run: cargo test --locked
-      - run: sh packaging/macos/package.sh
-        env:
-          PLAYPORT_RELEASE_BUILD: ${{ startsWith(github.ref, 'refs/tags/v') && '1' || '0' }}
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: PlayPort-macos-universal
-          path: target/dist/PlayPort-macos-universal.zip
-          if-no-files-found: error
-
-  windows:
-    runs-on: windows-2025
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - run: rustup target add x86_64-pc-windows-msvc
-      - run: cargo test --locked --target x86_64-pc-windows-msvc
-      - run: python packaging/windows/package.py
-        env:
-          PLAYPORT_RELEASE_BUILD: ${{ startsWith(github.ref, 'refs/tags/v') && '1' || '0' }}
-      - name: Abrir o executável extraído
-        shell: pwsh
-        run: |
-          $smokeDir = Join-Path $env:RUNNER_TEMP playport-smoke
-          Expand-Archive -Path target/dist/PlayPort-windows-x64-msvc.zip -DestinationPath $smokeDir
-          & (Join-Path $smokeDir PlayPort.exe) --help
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Preparar executável para atualizações
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: Copy-Item target/x86_64-pc-windows-msvc/release/playport.exe target/dist/PlayPort-windows-x64.exe
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: PlayPort-windows-x64-msvc
-          path: |
-            target/dist/PlayPort-windows-x64-msvc.zip
-            target/dist/PlayPort-windows-x64.exe
-          if-no-files-found: error
-
-  release:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [macos, windows]
+  metadata:
+    name: Validate version
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    concurrency:
-      group: release-${{ github.ref }}
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - name: Conferir tag e versão
+        with:
+          persist-credentials: false
+      - name: Read package version
+        id: version
         run: |
           python3 - <<'PY'
           import os
@@ -73,20 +35,108 @@ jobs:
 
           with open('Cargo.toml', 'rb') as manifest:
               version = tomllib.load(manifest)['package']['version']
-          if not re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', version) or os.environ['GITHUB_REF_NAME'] != f'v{version}':
-              raise SystemExit('A tag deve corresponder à versão estável do Cargo.toml.')
+          release = os.environ['GITHUB_REF_TYPE'] == 'tag'
+          if release and (
+              not re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', version)
+              or os.environ['GITHUB_REF_NAME'] != f'v{version}'
+          ):
+              raise SystemExit('The release tag must match the stable version in Cargo.toml.')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              print(f'version={version}', file=output)
           PY
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+
+  macos:
+    name: macOS universal
+    needs: metadata
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          pattern: PlayPort-*
+          persist-credentials: false
+      - name: Install Rust targets
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        with:
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Check Rust formatting
+        run: cargo fmt --check
+      - name: Run macOS tests
+        run: cargo test --locked
+      - name: Build the universal archive
+        run: sh packaging/macos/package.sh
+      - name: Upload the macOS archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: package-macos-universal
+          path: target/dist/playport-v${{ needs.metadata.outputs.version }}-macos-universal.zip
+          if-no-files-found: error
+
+  windows:
+    name: Windows x64
+    needs: metadata
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install the Windows Rust target
+        run: rustup target add x86_64-pc-windows-msvc
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        with:
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Run Windows tests
+        run: cargo test --locked --target x86_64-pc-windows-msvc
+      - name: Build the portable archive
+        run: python packaging/windows/package.py
+      - name: Smoke-test the packaged executable
+        shell: pwsh
+        env:
+          PACKAGE_VERSION: ${{ needs.metadata.outputs.version }}
+        run: |
+          $smokeDir = Join-Path $env:RUNNER_TEMP playport-smoke
+          Expand-Archive -Path "target/dist/playport-v${env:PACKAGE_VERSION}-windows-x64.zip" -DestinationPath $smokeDir
+          & (Join-Path $smokeDir PlayPort.exe) --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload the Windows archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: package-windows-x64
+          path: target/dist/playport-v${{ needs.metadata.outputs.version }}-windows-x64.zip
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [metadata, macos, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download platform archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: package-*
           path: packages
           merge-multiple: true
-      - name: Publicar GitHub Release
+      - name: Prepare release assets
+        working-directory: packages
+        run: |
+          macos="playport-$GITHUB_REF_NAME-macos-universal.zip"
+          windows="playport-$GITHUB_REF_NAME-windows-x64.zip"
+          sha256sum "$macos" "$windows" > SHA256SUMS
+      - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
+        working-directory: packages
         run: |
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --latest --generate-notes \
-            packages/PlayPort-macos-universal.zip \
-            packages/PlayPort-windows-x64-msvc.zip \
-            'packages/PlayPort-windows-x64.exe#Executável para atualização automática'
+            --verify-tag --latest --generate-notes --title "PlayPort $GITHUB_REF_NAME" \
+            --notes "Download the versioned ZIP for your platform, extract it, and open PlayPort." \
+            "playport-$GITHUB_REF_NAME-macos-universal.zip" \
+            "playport-$GITHUB_REF_NAME-windows-x64.zip" \
+            SHA256SUMS

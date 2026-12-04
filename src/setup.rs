@@ -219,7 +219,7 @@ impl Setup {
             self.cancel = true;
         }
         if let Some(message) = &self.message {
-            ui.label(message);
+            ui.add(egui::Label::new(message).selectable(true));
         }
         let Some(catalog) = &self.catalog else {
             ui.spinner();

@@ -43,49 +43,45 @@ O macOS pode pedir acesso à câmera ao abrir a entrada. Para verificar os pixel
 
 Os controles da janela permitem ajustar à área disponível, alternar 1:1 e entrar em tela cheia. **F11** alterna tela cheia, **Esc** volta à janela, **1** alterna a escala e **Tab** recolhe os controles. O modo 1:1 centraliza e recorta a imagem quando a área é menor que o vídeo.
 
-## Pacote macOS para teste local
+## macOS package
 
-Em um Mac com as ferramentas de linha de comando do Xcode, instale os dois alvos Rust e gere o pacote universal.
+On a Mac with the Xcode command-line tools installed, install both Rust targets and build the universal archive.
 
 ```sh
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 sh packaging/macos/package.sh
 ```
 
-Extraia `target/dist/PlayPort-macos-universal.zip` e abra `PlayPort.app` pelo Finder. O pacote contém os executáveis Apple Silicon e Intel e as descrições de uso da câmera e do microfone. O macOS solicita acesso quando a respectiva entrada é aberta. Para rodar o diagnóstico com a cópia extraída, execute o comando a seguir na pasta onde ela está.
+Extract `target/dist/playport-v<version>-macos-universal.zip` and open `PlayPort.app` in Finder. The archive supports Apple Silicon and Intel. macOS requests camera and microphone permission when the corresponding input is opened. Run this command from the extracted folder for a synthetic video check.
 
 ```sh
 open -n -W PlayPort.app --args --synthetic nv12 --seconds 5 --report "$PWD/playport.txt"
 ```
 
-O pacote usa assinatura ad hoc para teste local. Para distribuir publicamente fora da Mac App Store, a assinatura Developer ID e a notarização ainda precisam ser feitas. [Distribuição no macOS](https://developer.apple.com/macos/distribution/)
+The macOS bundle uses an ad hoc signature. Developer ID signing and notarization are pending. [Distributing software on macOS](https://developer.apple.com/macos/distribution/)
 
-## Pacote Windows x64 para teste local
+## Windows x64 package
 
-No Windows, com o SDK, o toolchain MSVC e Python 3 instalados, gere o ZIP portátil.
+On Windows with the Windows SDK, the MSVC build tools, and Python 3 installed, build the portable archive.
 
 ```powershell
 rustup target add x86_64-pc-windows-msvc
 python packaging/windows/package.py
 ```
 
-Extraia `target/dist/PlayPort-windows-x64-msvc.zip` e execute `PlayPort.exe`. O ZIP contém o executável sem assinatura para teste local. O alvo de teste é Windows 11 x64 com D3D12 e Media Foundation. Se faltar o runtime MSVC, use o redistribuível x64 da Microsoft. [Redistribuível do Visual C++](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
+Extract `target/dist/playport-v<version>-windows-x64.zip` and open `PlayPort.exe`. The executable is unsigned and targets Windows 11 x64 with D3D12 and Media Foundation. Install the Microsoft x64 redistributable if the MSVC runtime is missing. [Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
 
-Para conferir vídeo sintético e gerar um relatório local, execute na pasta extraída.
+Run this command from the extracted folder to check synthetic video and save a report.
 
 ```powershell
 .\PlayPort.exe --synthetic nv12 --seconds 5 --report playport.txt
 ```
 
-O workflow **Testes e pacotes** do GitHub Actions compila em macOS Apple Silicon e Windows x64, executa os testes sem GPU física e disponibiliza os ZIPs como artefatos da execução. O job Windows também abre o executável extraído com `--help`.
+## Releases
 
-## Atualizações pelo GitHub Releases
+To use a newer version, download the archive for your platform, extract it, and open PlayPort. [GitHub Releases](https://github.com/coelhomarcus/playport/releases)
 
-As cópias baixadas dos [releases do PlayPort](https://github.com/coelhomarcus/playport/releases) buscam atualizações em segundo plano ao abrir o aplicativo. Uma versão estável mais nova de um release imutável é instalada no mesmo local após a conferência do SHA-256. O aviso na janela indica quando reabrir o PlayPort. O perfil permanece na pasta de configuração do usuário. A atualização exige permissão de escrita onde o aplicativo foi extraído.
-
-Use `--update` no executável de um release para forçar a verificação pelo terminal. Defina `PLAYPORT_NO_UPDATE=1` para desativar a atualização. Builds executados pelo Cargo e ZIPs de CI sem tag têm a atualização desativada.
-
-Para lançar, atualize a versão em `Cargo.toml` e `Cargo.lock`, faça commit e envie a tag correspondente, por exemplo `v0.1.1`. Após os testes, o workflow publica o release com os dois ZIPs e o executável Windows usado pelo atualizador. O pacote macOS continua com assinatura ad hoc. Developer ID, notarização e assinatura Windows ainda precisam ser configurados para a distribuição pública.
+The **Build and release** workflow validates the version, builds both archives, runs native tests, and uploads the archives as CI artifacts. On a push of a matching version tag, it publishes the two ZIPs and `SHA256SUMS`. Use Conventional Commits for change summaries.
 
 ## Monitorar áudio
 
