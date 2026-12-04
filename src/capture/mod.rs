@@ -299,14 +299,8 @@ pub fn synthetic(
         publisher.record_arrival(arrival);
         publisher.publish(Sample {
             planes: [
-                Some(Plane {
-                    bytes: &first,
-                    stride: row0,
-                }),
-                packing.is_biplanar().then_some(Plane {
-                    bytes: &second,
-                    stride: row1,
-                }),
+                Some(Plane::new(&first, row0)),
+                packing.is_biplanar().then_some(Plane::new(&second, row1)),
             ],
             timestamp,
             color: None,
@@ -395,14 +389,8 @@ pub fn synthetic_hdr(context: &Context, transfer: HdrTransfer) -> Result<()> {
         publisher.record_arrival(arrival);
         publisher.publish(Sample {
             planes: [
-                Some(Plane {
-                    bytes: &luma,
-                    stride: y_stride,
-                }),
-                Some(Plane {
-                    bytes: &chroma,
-                    stride: uv_stride,
-                }),
+                Some(Plane::new(&luma, y_stride)),
+                Some(Plane::new(&chroma, uv_stride)),
             ],
             timestamp,
             color: None,

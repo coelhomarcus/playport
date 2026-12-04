@@ -505,7 +505,7 @@ impl DelegateState {
                 "invalid pixel buffer plane"
             );
             let bytes = unsafe { std::slice::from_raw_parts(base.cast::<u8>(), len) };
-            Ok(Plane { bytes, stride })
+            Ok(Plane::new(bytes, stride))
         };
         let planes = if mode.packing.is_biplanar() {
             [Some(plane(Some(0))?), Some(plane(Some(1))?)]

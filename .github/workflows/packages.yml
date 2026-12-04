@@ -64,13 +64,13 @@ jobs:
         run: cargo fmt --check
       - name: Run macOS tests
         run: cargo test --locked
-      - name: Build the universal archive
+      - name: Build the universal disk image
         run: sh packaging/macos/package.sh
-      - name: Upload the macOS archive
+      - name: Upload the macOS disk image
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: package-macos-universal
-          path: target/dist/playport-v${{ needs.metadata.outputs.version }}-macos-universal.zip
+          path: target/dist/playport-v${{ needs.metadata.outputs.version }}-macos-universal.dmg
           if-no-files-found: error
 
   windows:
@@ -90,31 +90,29 @@ jobs:
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Run Windows tests
         run: cargo test --locked --target x86_64-pc-windows-msvc
-      - name: Build the portable archive
+      - name: Build the portable executable
         run: python packaging/windows/package.py
       - name: Smoke-test the packaged executable
         shell: pwsh
         env:
           PACKAGE_VERSION: ${{ needs.metadata.outputs.version }}
         run: |
-          $smokeDir = Join-Path $env:RUNNER_TEMP playport-smoke
-          Expand-Archive -Path "target/dist/playport-v${env:PACKAGE_VERSION}-windows-x64.zip" -DestinationPath $smokeDir
-          $executable = Join-Path $smokeDir PlayPort.exe
+          $executable = (Resolve-Path "target/dist/playport-v${env:PACKAGE_VERSION}-windows-x64.exe").ProviderPath
           $bytes = [System.IO.File]::ReadAllBytes($executable)
           $pe = [BitConverter]::ToInt32($bytes, 0x3c)
           if ([BitConverter]::ToUInt16($bytes, ($pe + 0x5c)) -ne 2) {
             throw 'PlayPort.exe is not a Windows GUI executable.'
           }
-          $stdout = Join-Path $smokeDir help.txt
+          $stdout = Join-Path $env:RUNNER_TEMP playport-help.txt
           $process = Start-Process -FilePath $executable -ArgumentList '--help' -Wait -PassThru -RedirectStandardOutput $stdout
           if ($process.ExitCode -ne 0 -or !(Select-String -Path $stdout -Pattern '--list-audio' -Quiet)) {
             throw 'The packaged executable did not print its help text.'
           }
-      - name: Upload the Windows archive
+      - name: Upload the Windows executable
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: package-windows-x64
-          path: target/dist/playport-v${{ needs.metadata.outputs.version }}-windows-x64.zip
+          path: target/dist/playport-v${{ needs.metadata.outputs.version }}-windows-x64.exe
           if-no-files-found: error
 
   release:
@@ -126,7 +124,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Download platform archives
+      - name: Download platform packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: package-*
@@ -135,8 +133,8 @@ jobs:
       - name: Prepare release assets
         working-directory: packages
         run: |
-          macos="playport-$GITHUB_REF_NAME-macos-universal.zip"
-          windows="playport-$GITHUB_REF_NAME-windows-x64.zip"
+          macos="playport-$GITHUB_REF_NAME-macos-universal.dmg"
+          windows="playport-$GITHUB_REF_NAME-windows-x64.exe"
           sha256sum "$macos" "$windows" > SHA256SUMS
       - name: Publish the release
         env:
@@ -152,6 +150,6 @@ jobs:
           fi
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --latest --notes-file release-notes.md --title "PlayPort $GITHUB_REF_NAME" \
-            "playport-$GITHUB_REF_NAME-macos-universal.zip" \
-            "playport-$GITHUB_REF_NAME-windows-x64.zip" \
+            "playport-$GITHUB_REF_NAME-macos-universal.dmg" \
+            "playport-$GITHUB_REF_NAME-windows-x64.exe" \
             SHA256SUMS

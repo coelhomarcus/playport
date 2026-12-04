@@ -420,6 +420,12 @@ impl App {
         if self.mode.is_some() && self.video_signal != signal::State::Live {
             status.push_str(" · ");
             status.push_str(self.video_signal.label());
+            if self.video_signal == signal::State::NoValidFrame
+                && let Some(reason) = self.metrics.first_invalid_reason.get()
+            {
+                status.push_str(" · ");
+                status.push_str(reason);
+            }
         }
         if self
             .mode

@@ -1,6 +1,9 @@
 use std::{
     fmt::Write,
-    sync::atomic::{AtomicU64, Ordering::Relaxed},
+    sync::{
+        OnceLock,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
     time::Duration,
 };
 
@@ -57,6 +60,7 @@ pub struct Metrics {
     pub signal: crate::signal::Signal,
     pub received: AtomicU64,
     pub invalid: AtomicU64,
+    pub first_invalid_reason: OnceLock<String>,
     pub native_drops: AtomicU64,
     pub avfoundation_late: AtomicU64,
     pub avfoundation_out_of_buffers: AtomicU64,
@@ -93,6 +97,13 @@ pub struct Metrics {
 }
 
 impl Metrics {
+    pub fn reject_video_frame(&self, error: &anyhow::Error) {
+        if self.invalid.fetch_add(1, Relaxed) == 0 {
+            self.first_invalid_reason
+                .get_or_init(|| format!("{error:#}"));
+        }
+    }
+
     pub fn report(&self, elapsed: Duration) -> String {
         let elapsed = elapsed.as_secs_f64();
         let fps = |count| count as f64 / elapsed.max(0.001);
@@ -130,6 +141,9 @@ impl Metrics {
         ] {
             let count = counter.load(Relaxed);
             let _ = writeln!(report, "{label}={count}");
+        }
+        if let Some(reason) = self.first_invalid_reason.get() {
+            let _ = writeln!(report, "first_invalid_frame={reason}");
         }
         let _ = writeln!(
             report,

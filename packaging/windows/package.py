@@ -1,13 +1,13 @@
 import argparse
 import subprocess
 from pathlib import Path
+from shutil import copyfile
 from tempfile import TemporaryDirectory
-from zipfile import ZIP_DEFLATED, ZipFile
 
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Build the portable PlayPort archive for Windows x64."
+        description="Build the portable PlayPort executable for Windows x64."
     )
     parser.add_argument(
         "--target", choices=("msvc", "gnullvm"), default="msvc",
@@ -33,14 +33,13 @@ def main():
     version = package_id.rsplit("#", 1)[-1].rsplit("@", 1)[-1]
     suffix = "" if args.target == "msvc" else "-gnullvm"
     executable = build_dir / target / "release" / "playport.exe"
-    archive = build_dir / "dist" / f"playport-v{version}-windows-x64{suffix}.zip"
-    archive.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(prefix=".playport-", dir=archive.parent) as staging_dir:
-        staged_archive = Path(staging_dir) / archive.name
-        with ZipFile(staged_archive, "w", compression=ZIP_DEFLATED) as package:
-            package.write(executable, "PlayPort.exe")
-        staged_archive.replace(archive)
-    print(archive)
+    package = build_dir / "dist" / f"playport-v{version}-windows-x64{suffix}.exe"
+    package.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".playport-", dir=package.parent) as staging_dir:
+        staged = Path(staging_dir) / package.name
+        copyfile(executable, staged)
+        staged.replace(package)
+    print(package)
 
 
 if __name__ == "__main__":

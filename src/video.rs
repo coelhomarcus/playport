@@ -303,20 +303,52 @@ impl fmt::Display for SourceTime {
 }
 
 pub struct Plane<'a> {
-    pub bytes: &'a [u8],
-    pub stride: usize,
+    bytes: &'a [u8],
+    stride: usize,
+    bottom_up: bool,
 }
 
-impl Plane<'_> {
+impl<'a> Plane<'a> {
+    pub const fn new(bytes: &'a [u8], stride: usize) -> Self {
+        Self {
+            bytes,
+            stride,
+            bottom_up: false,
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    pub const fn bottom_up(bytes: &'a [u8], stride: usize) -> Self {
+        Self {
+            bytes,
+            stride,
+            bottom_up: true,
+        }
+    }
+
     fn check(&self, row_bytes: usize, rows: usize) -> Result<()> {
         let required = (rows - 1)
             .checked_mul(self.stride)
             .and_then(|offset| offset.checked_add(row_bytes));
         ensure!(
             self.stride >= row_bytes && required.is_some_and(|len| len <= self.bytes.len()),
-            "sample plane is smaller than its declared layout"
+            "sample plane has {} bytes and stride {}, expected {rows} rows of {row_bytes} bytes",
+            self.bytes.len(),
+            self.stride
         );
         Ok(())
+    }
+
+    fn copy_to(&self, buffer: &mut [u8], row_bytes: usize, rows: usize) {
+        if self.stride == row_bytes && !self.bottom_up {
+            buffer.copy_from_slice(&self.bytes[..row_bytes * rows]);
+        } else {
+            for (row, target) in buffer.chunks_exact_mut(row_bytes).enumerate() {
+                let source_row = if self.bottom_up { rows - 1 - row } else { row };
+                let offset = source_row * self.stride;
+                target.copy_from_slice(&self.bytes[offset..offset + row_bytes]);
+            }
+        }
     }
 }
 
@@ -430,14 +462,7 @@ impl Publisher {
         {
             if let Some(plane) = plane {
                 source_strides[index] = plane.stride;
-                if plane.stride == row_bytes {
-                    buffer.copy_from_slice(&plane.bytes[..row_bytes * rows]);
-                } else {
-                    for (row, target) in buffer.chunks_exact_mut(row_bytes).enumerate() {
-                        let start = row * plane.stride;
-                        target.copy_from_slice(&plane.bytes[start..start + row_bytes]);
-                    }
-                }
+                plane.copy_to(buffer, row_bytes, rows);
                 self.metrics
                     .cpu_copy_bytes
                     .fetch_add(buffer.len() as u64, Relaxed);
@@ -473,8 +498,8 @@ impl Publisher {
         let start = Instant::now();
         let decoded = decode_jpeg(&self.mode, bytes, &mut frame.planes[0]);
         self.metrics.decode.record(start.elapsed());
-        if decoded.is_err() {
-            self.metrics.invalid.fetch_add(1, Relaxed);
+        if let Err(error) = decoded {
+            self.metrics.reject_video_frame(&error);
             self.metrics.jpeg_decode_errors.fetch_add(1, Relaxed);
             return;
         }
@@ -638,29 +663,21 @@ mod tests {
     #[test]
     fn accepts_row_padding_but_rejects_missing_pixels() {
         let data = [0; 24];
-        assert!(
-            Plane {
-                bytes: &data,
-                stride: 16
-            }
-            .check(8, 2)
-            .is_ok()
-        );
-        assert!(
-            Plane {
-                bytes: &data[..23],
-                stride: 16
-            }
-            .check(8, 2)
-            .is_err()
-        );
-        assert!(
-            Plane {
-                bytes: &data,
-                stride: 7
-            }
-            .check(8, 2)
-            .is_err()
-        );
+        assert!(Plane::new(&data, 16).check(8, 2).is_ok());
+        assert!(Plane::new(&data[..23], 16).check(8, 2).is_err());
+        assert!(Plane::new(&data, 7).check(8, 2).is_err());
+    }
+
+    #[test]
+    fn copies_packed_bottom_up_rows_into_display_order() {
+        let mut output = [0; 8];
+        let plane = Plane {
+            bytes: &[5, 6, 7, 8, 0, 0, 1, 2, 3, 4],
+            stride: 6,
+            bottom_up: true,
+        };
+        plane.check(4, 2).unwrap();
+        plane.copy_to(&mut output, 4, 2);
+        assert_eq!(output, [1, 2, 3, 4, 5, 6, 7, 8]);
     }
 }

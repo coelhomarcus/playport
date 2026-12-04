@@ -4,7 +4,7 @@ use std::{
     ptr,
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicUsize, Ordering::Relaxed},
+        atomic::{AtomicI32, Ordering::Relaxed},
         mpsc,
     },
     time::{Duration, Instant},
@@ -330,11 +330,85 @@ fn compatible_attribute(native: &Option<String>, current: &Option<String>) -> bo
         .is_none_or(|(native, current)| native == current)
 }
 
-fn default_stride(media: &IMFMediaType) -> usize {
+fn declared_pitch(media: &IMFMediaType) -> Option<i32> {
     unsafe { media.GetUINT32(&MF_MT_DEFAULT_STRIDE) }
         .ok()
-        .and_then(|value| usize::try_from(value as i32).ok())
+        .map(|pitch| pitch as i32)
+        .filter(|&pitch| pitch != 0)
+}
+
+fn native_pitch(media: &IMFMediaType, mode: &Mode) -> i32 {
+    declared_pitch(media)
+        .or_else(|| unsafe {
+            let subtype = media.GetGUID(&MF_MT_SUBTYPE).ok()?;
+            MFGetStrideForBitmapInfoHeader(subtype.data1, mode.width).ok()
+        })
         .unwrap_or_default()
+}
+
+fn linear_layout(mode: &Mode, length: usize, default_pitch: i32) -> Result<(usize, i32)> {
+    let sizes = mode.plane_sizes();
+    let (row_bytes, rows) = sizes[0];
+    let tight: usize = sizes.iter().map(|(row_bytes, rows)| row_bytes * rows).sum();
+    let pitch = if length == tight {
+        if default_pitch < 0 {
+            -(row_bytes as i32)
+        } else {
+            row_bytes as i32
+        }
+    } else {
+        ensure!(
+            default_pitch != 0,
+            "video buffer has {length} bytes, expected {tight} without a row pitch"
+        );
+        default_pitch
+    };
+    let scanline = if pitch < 0 {
+        (rows - 1)
+            .checked_mul(pitch.unsigned_abs() as usize)
+            .context("video stride overflow")?
+    } else {
+        0
+    };
+    Ok((scanline, pitch))
+}
+
+fn raw_planes<'a>(
+    mode: &Mode,
+    bytes: &'a [u8],
+    scanline: usize,
+    pitch: i32,
+) -> Result<[Option<Plane<'a>>; 2]> {
+    ensure!(
+        pitch != 0 && scanline < bytes.len(),
+        "invalid video scanline or row pitch"
+    );
+    let stride = pitch.unsigned_abs() as usize;
+    if pitch < 0 {
+        ensure!(
+            !mode.packing.is_biplanar(),
+            "bottom-up bi-planar video is unsupported"
+        );
+        let row_offset = (mode.height as usize - 1)
+            .checked_mul(stride)
+            .context("video stride overflow")?;
+        let base = scanline
+            .checked_sub(row_offset)
+            .context("bottom-up scanline is outside the video buffer")?;
+        return Ok([Some(Plane::bottom_up(&bytes[base..], stride)), None]);
+    }
+    let bytes = &bytes[scanline..];
+    if mode.packing.is_biplanar() {
+        let boundary = stride
+            .checked_mul(mode.height as usize)
+            .context("video stride overflow")?;
+        let (y, uv) = bytes
+            .split_at_checked(boundary)
+            .context("missing bi-planar chroma plane")?;
+        Ok([Some(Plane::new(y, stride)), Some(Plane::new(uv, stride))])
+    } else {
+        Ok([Some(Plane::new(bytes, stride)), None])
+    }
 }
 
 pub fn list() -> Result<()> {
@@ -385,7 +459,7 @@ pub fn list() -> Result<()> {
 
 struct Ingress {
     publisher: Publisher,
-    default_stride: AtomicUsize,
+    default_pitch: AtomicI32,
 }
 
 enum BufferLock<'a> {
@@ -468,7 +542,7 @@ impl Ingress {
             let mut length = 0;
             let mut scanline = ptr::null_mut();
             let mut start = ptr::null_mut();
-            let (stride, _lock) = if let Some(buffer) = &two_dimensional {
+            let (scanline_offset, pitch, _lock) = if let Some(buffer) = &two_dimensional {
                 let mut pitch = 0;
                 buffer.Lock2DSize(
                     MF2DBuffer_LockFlags_Read,
@@ -478,52 +552,31 @@ impl Ingress {
                     &mut length,
                 )?;
                 let lock = BufferLock::TwoDimensional(buffer);
-                ensure!(pitch > 0, "unsupported negative or zero YUV pitch");
-                (pitch as usize, lock)
+                let offset = scanline
+                    .addr()
+                    .checked_sub(start.addr())
+                    .context("invalid scanline offset")?;
+                (offset, pitch, lock)
             } else {
                 buffer.Lock(&mut start, None, Some(&mut length))?;
                 let lock = BufferLock::Linear(&buffer);
-                scanline = start;
-                let sizes = self.publisher.mode.plane_sizes();
-                let tight: usize = sizes.iter().map(|(row, rows)| row * rows).sum();
-                let stride = if length as usize == tight {
-                    sizes[0].0
-                } else {
-                    let stride = self.default_stride.load(Relaxed);
-                    ensure!(stride > 0, "non-tight sample without a declared pitch");
-                    stride
-                };
-                (stride, lock)
+                let (offset, pitch) = linear_layout(
+                    &self.publisher.mode,
+                    length as usize,
+                    self.default_pitch.load(Relaxed),
+                )?;
+                (offset, pitch, lock)
             };
 
-            let offset = scanline
-                .addr()
-                .checked_sub(start.addr())
-                .context("invalid scanline offset")?;
             ensure!(
                 !start.is_null()
-                    && offset < length as usize
+                    && scanline_offset < length as usize
                     && length as usize <= isize::MAX as usize,
                 "invalid sample allocation bounds"
             );
             let bytes = std::slice::from_raw_parts(start, length as usize);
-            let bytes = &bytes[offset..];
-            let planes = if self.publisher.mode.packing.is_biplanar() {
-                let boundary = stride
-                    .checked_mul(self.publisher.mode.height as usize)
-                    .context("stride overflow")?;
-                let (y, uv) = bytes
-                    .split_at_checked(boundary)
-                    .context("missing bi-planar chroma plane")?;
-                [
-                    Some(Plane { bytes: y, stride }),
-                    Some(Plane { bytes: uv, stride }),
-                ]
-            } else {
-                [Some(Plane { bytes, stride }), None]
-            };
             self.publisher.publish(Sample {
-                planes,
+                planes: raw_planes(&self.publisher.mode, bytes, scanline_offset, pitch)?,
                 timestamp,
                 color: None,
                 arrival,
@@ -583,12 +636,9 @@ impl IMFSourceReaderCallback_Impl for ReaderCallback_Impl {
                 let result = ingress.publish(sample, timestamp, arrival);
                 ingress.publisher.record_callback(arrival);
                 if let Err(error) = result {
-                    let previous = ingress.publisher.metrics.invalid.fetch_add(1, Relaxed);
+                    ingress.publisher.metrics.reject_video_frame(&error);
                     if error.is::<windows_core::Error>() {
                         return Err(error).context("read Media Foundation video sample");
-                    }
-                    if previous == 0 {
-                        eprintln!("Video frame discarded · {error:#}");
                     }
                 }
             }
@@ -671,7 +721,7 @@ fn run_capture(selection: Selection<'_>, context: &Context) -> Result<()> {
     let reader = source
         .reader(Some(&callback))
         .context("create Media Foundation video reader")?;
-    let (requested, effective, stride) = unsafe {
+    let (requested, effective, pitch, fallback_pitch) = unsafe {
         reader
             .SetStreamSelection(ALL, false)
             .context("clear selected Media Foundation streams")?;
@@ -697,11 +747,17 @@ fn run_capture(selection: Selection<'_>, context: &Context) -> Result<()> {
             .GetCurrentMediaType(VIDEO)
             .context("query negotiated Media Foundation video mode")?;
         let effective = confirm_video_mode(&requested, video_mode(&current)?)?;
-        (requested, effective, default_stride(&current))
+        let fallback_pitch = native_pitch(&native, &requested);
+        (
+            requested,
+            effective,
+            declared_pitch(&current).unwrap_or(fallback_pitch),
+            fallback_pitch,
+        )
     };
     let _ = ingress.set(Ingress {
         publisher: context.publisher(effective.clone())?,
-        default_stride: AtomicUsize::new(stride),
+        default_pitch: AtomicI32::new(pitch),
     });
     let ingress = ingress
         .get()
@@ -730,8 +786,8 @@ fn run_capture(selection: Selection<'_>, context: &Context) -> Result<()> {
                                 "Media Foundation changed video metadata during capture; select the mode again"
                             );
                             ingress
-                                .default_stride
-                                .store(default_stride(&current), Relaxed);
+                                .default_pitch
+                                .store(declared_pitch(&current).unwrap_or(fallback_pitch), Relaxed);
                         }
                         break;
                     }
@@ -766,6 +822,37 @@ fn run_capture(selection: Selection<'_>, context: &Context) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn yuy2_linear_samples_use_native_pitch_and_accept_bottom_up_rows() -> Result<()> {
+        let _platform = MediaFoundation::initialize()?;
+        unsafe {
+            let media = MFCreateMediaType()?;
+            media.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+            media.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_YUY2)?;
+            media.SetUINT64(&MF_MT_FRAME_SIZE, (1920 << 32) | 1080)?;
+            media.SetUINT64(&MF_MT_FRAME_RATE, (60 << 32) | 1)?;
+            media.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
+            media.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT601.0 as u32)?;
+            let mode = video_mode(&media)?;
+            assert_eq!(mode.packing, Packing::Yuy2);
+            assert_eq!(declared_pitch(&media), None);
+            assert_eq!(native_pitch(&media, &mode), 3840);
+            assert_eq!(
+                linear_layout(&mode, 3840 * 1080 + 32, native_pitch(&media, &mode))?,
+                (0, 3840)
+            );
+            media.SetUINT32(&MF_MT_DEFAULT_STRIDE, (-4096_i32) as u32)?;
+            assert_eq!(native_pitch(&media, &mode), -4096);
+            let length = 4096 * 1080;
+            let (first_row, pitch) = linear_layout(&mode, length, -4096)?;
+            assert_eq!((first_row, pitch), (4096 * 1079, -4096));
+            let bytes = vec![0; length];
+            assert!(raw_planes(&mode, &bytes, first_row, pitch)?[0].is_some());
+            assert!(raw_planes(&mode, &bytes, first_row - 1, pitch).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn reader_can_omit_sdr_metadata_but_cannot_change_the_selected_mode() -> Result<()> {

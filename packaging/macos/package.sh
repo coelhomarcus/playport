@@ -20,7 +20,7 @@ executable=$(plutil -extract CFBundleExecutable raw -o - "$plist")
 version=$(cargo pkgid --locked)
 version=${version##*#}
 version=${version##*@}
-package_name="playport-v$version-macos-universal.zip"
+package_name="playport-v$version-macos-universal.dmg"
 MACOSX_DEPLOYMENT_TARGET="$deployment_target" cargo build --release --locked \
     --target-dir "$build_dir" --target "$arm_target" --target "$intel_target"
 
@@ -29,7 +29,8 @@ staging_dir=$(mktemp -d "$dist_dir/.playport.XXXXXXXX")
 trap 'rm -rf "$staging_dir"' EXIT
 trap 'exit 1' HUP INT TERM
 
-app="$staging_dir/PlayPort.app"
+volume="$staging_dir/volume"
+app="$volume/PlayPort.app"
 binary="$app/Contents/MacOS/$executable"
 mkdir -p "$app/Contents/MacOS"
 cp "$plist" "$app/Contents/Info.plist"
@@ -43,6 +44,8 @@ xcrun lipo "$binary" -verify_arch arm64 x86_64
 
 codesign --force --sign - "$app"
 codesign --verify --strict --all-architectures "$app"
-ditto -c -k --keepParent "$app" "$staging_dir/$package_name"
+ln -s /Applications "$volume/Applications"
+hdiutil create -volname PlayPort -format UDZO -fs HFS+ -srcfolder "$volume" "$staging_dir/$package_name"
+hdiutil verify "$staging_dir/$package_name"
 mv -f "$staging_dir/$package_name" "$dist_dir/$package_name"
 printf '%s\n' "$dist_dir/$package_name"

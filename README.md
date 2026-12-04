@@ -47,43 +47,43 @@ Use **Fit**, **1:1**, and **Fullscreen** to change the preview layout. **F11** t
 
 ## macOS package
 
-On a Mac with the Xcode command-line tools installed, install both Rust targets and build the universal archive.
+On a Mac with the Xcode command-line tools installed, install both Rust targets and build the universal disk image.
 
 ```sh
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 sh packaging/macos/package.sh
 ```
 
-Extract `target/dist/playport-v<version>-macos-universal.zip` and open `PlayPort.app` in Finder. The archive supports Apple Silicon and Intel. macOS requests camera and microphone permission when the corresponding input is opened. Run this command from the extracted folder for a synthetic video check.
+Open `target/dist/playport-v<version>-macos-universal.dmg` and drag `PlayPort.app` to Applications. The bundle supports Apple Silicon and Intel. macOS requests camera and microphone permission when the corresponding input is opened. Run this command after copying the bundle to Applications to check synthetic video.
 
 ```sh
-open -n -W PlayPort.app --args --synthetic nv12 --seconds 5 --report "$PWD/playport.txt"
+open -n -W /Applications/PlayPort.app --args --synthetic nv12 --seconds 5 --report "$PWD/playport.txt"
 ```
 
 The macOS bundle uses an ad hoc signature. Developer ID signing and notarization are pending. [Distributing software on macOS](https://developer.apple.com/macos/distribution/)
 
 ## Windows x64 package
 
-On Windows with the Windows SDK, the MSVC build tools, and Python 3 installed, build the portable archive.
+On Windows with the Windows SDK, the MSVC build tools, and Python 3 installed, build the portable executable.
 
 ```powershell
 rustup target add x86_64-pc-windows-msvc
 python packaging/windows/package.py
 ```
 
-Extract `target/dist/playport-v<version>-windows-x64.zip` and open `PlayPort.exe`. Double-clicking opens the preview configuration window. The unsigned executable targets Windows 11 x64 with D3D12 and Media Foundation. Install the Microsoft x64 redistributable if the MSVC runtime is missing. [Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
+Open `target/dist/playport-v<version>-windows-x64.exe` directly. Double-clicking opens the preview configuration window. The unsigned executable targets Windows 11 x64 with D3D12 and Media Foundation. Install the Microsoft x64 redistributable if the MSVC runtime is missing. [Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
 
-Run this command from the extracted folder to check synthetic video and save a report. `-Wait` keeps PowerShell waiting for the graphical process to exit.
+Run this command from the download folder to check synthetic YUY2 and save a report. Replace `<version>` with the version in the filename. `-Wait` keeps PowerShell waiting for the graphical process to exit.
 
 ```powershell
-Start-Process -FilePath .\PlayPort.exe -ArgumentList '--synthetic nv12 --seconds 5 --report playport.txt' -Wait
+Start-Process -FilePath '.\playport-v<version>-windows-x64.exe' -ArgumentList '--synthetic yuy2 --seconds 5 --report playport.txt' -Wait
 ```
 
 ## Releases
 
-To use a newer version, download the archive for your platform, extract it, and open PlayPort. [GitHub Releases](https://github.com/coelhomarcus/playport/releases)
+To use a newer version, download the disk image for macOS or the portable executable for Windows. [GitHub Releases](https://github.com/coelhomarcus/playport/releases)
 
-The **Build and release** workflow validates the version, builds both archives, runs native tests, and uploads the archives as CI artifacts. Push an annotated tag matching the package version to publish the two ZIPs and `SHA256SUMS`. The tag annotation supplies the release notes. Use Conventional Commits in English.
+The **Build and release** workflow validates the version, builds both packages, runs native tests, and uploads the packages as CI artifacts. Push an annotated tag matching the package version to publish the Windows executable, macOS disk image, and `SHA256SUMS`. The tag annotation supplies the release notes. Use Conventional Commits in English.
 
 ## Monitor audio
 
@@ -126,7 +126,7 @@ For capture, `--capture-hdr pq` and `--capture-hdr hlg` enable experimental prev
 
 The report records the requested and negotiated modes, the first submitted sample's timestamp and strides, frame counts, drops, copied bytes, window occlusion, and stage percentiles. IOSurface reports also include import and retention times and peak retained images. Queue completion callbacks record GPU completion. Physical scanout and end-to-end latency require external measurement.
 
-After two seconds without frames, the preview displays **No video signal**. A separate notice identifies callbacks that produce no valid frames. The preview also flags repeated timestamps and, on upload paths, an unchanged image. A static scene can cause the unchanged-image notice. State changes appear in the report and the window title.
+After two seconds without frames, the preview displays **No video signal**. If samples arrive without producing valid frames, it displays **No recent valid frames** and the first recorded rejection reason when available. The report records that reason as `first_invalid_frame`. The preview also flags repeated timestamps and, on upload paths, an unchanged image. A static scene can cause the unchanged-image notice. State changes appear in the report and window title.
 
 ```sh
 cargo run --release --locked -- --synthetic signal --seconds 17 --report signal.txt
