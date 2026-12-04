@@ -201,6 +201,12 @@ fn tuple(value: u64) -> (u32, u32) {
     ((value >> 32) as u32, value as u32)
 }
 
+fn media_scan(media: &IMFMediaType) -> MFVideoInterlaceMode {
+    MFVideoInterlaceMode(
+        unsafe { media.GetUINT32(&MF_MT_INTERLACE_MODE) }.unwrap_or_default() as i32,
+    )
+}
+
 fn video_mode(media: &IMFMediaType) -> Result<Mode> {
     unsafe {
         let packing = match media.GetGUID(&MF_MT_SUBTYPE)? {
@@ -211,9 +217,9 @@ fn video_mode(media: &IMFMediaType) -> Result<Mode> {
             MFVideoFormat_P010 => Packing::P010,
             subtype => bail!("unsupported native video format ({subtype:?})"),
         };
-        let scan = media.GetUINT32(&MF_MT_INTERLACE_MODE).unwrap_or_default();
+        let scan = media_scan(media);
         ensure!(
-            scan == 0 || scan == MFVideoInterlace_Progressive.0 as u32,
+            scan == MFVideoInterlace_Unknown || scan == MFVideoInterlace_Progressive,
             "interlaced or mixed scan mode"
         );
         let (width, height) = tuple(media.GetUINT64(&MF_MT_FRAME_SIZE)?);
@@ -471,6 +477,25 @@ pub fn list() -> Result<()> {
 struct Ingress {
     publisher: Publisher,
     default_pitch: AtomicI32,
+    scan: AtomicI32,
+}
+
+fn check_sample_scan(sample: &IMFSample, scan: MFVideoInterlaceMode) -> Result<bool> {
+    let flag = |attribute: &GUID| unsafe { sample.GetUINT32(attribute) }.unwrap_or(0) != 0;
+    ensure!(
+        !flag(&MFSampleExtension_SingleField),
+        "single-field video sample"
+    );
+    if !flag(&MFSampleExtension_Interlaced) {
+        return Ok(false);
+    }
+    ensure!(
+        scan == MFVideoInterlace_Progressive && !flag(&MFSampleExtension_RepeatFirstField),
+        "interlaced sample"
+    );
+    // Some drivers flag complete frames as interlaced even in an explicitly progressive
+    // stream. The raw plane or JPEG decoder still checks the full negotiated dimensions.
+    Ok(true)
 }
 
 enum BufferLock<'a> {
@@ -513,6 +538,11 @@ impl Ingress {
         arrival: Instant,
         trace: Option<u64>,
     ) -> Result<()> {
+        if check_sample_scan(sample, MFVideoInterlaceMode(self.scan.load(Relaxed)))? {
+            self.trace_buffer(trace, format_args!(
+                "Sample marked interlaced in an explicitly progressive stream; validating full frame"
+            ));
+        }
         let timestamp = Some(SourceTime {
             value,
             timescale: 10_000_000,
@@ -521,10 +551,6 @@ impl Ingress {
         });
         // Validate the driver-owned sample before the source reader may recycle it.
         unsafe {
-            ensure!(
-                sample.GetUINT32(&MFSampleExtension_Interlaced).unwrap_or(0) == 0,
-                "interlaced sample"
-            );
             if self.publisher.mode.packing == Packing::Mjpeg {
                 let total = sample.GetTotalLength()? as usize;
                 if !(1..=crate::video::MAX_JPEG_BYTES).contains(&total) {
@@ -670,12 +696,15 @@ impl IMFSourceReaderCallback_Impl for ReaderCallback_Impl {
                     diagnostics::event(
                         "media-foundation",
                         format_args!(
-                            "generation={} callback={read} buffers={:?} sample_bytes={:?} duration_100ns={:?} interlaced={:?} discontinuity={:?}",
+                            "generation={} callback={read} buffers={:?} sample_bytes={:?} duration_100ns={:?} interlaced={:?} single_field={:?} repeat_first_field={:?} bottom_field_first={:?} discontinuity={:?}",
                             self.generation,
                             sample.GetBufferCount().ok(),
                             sample.GetTotalLength().ok(),
                             sample.GetSampleDuration().ok(),
                             sample.GetUINT32(&MFSampleExtension_Interlaced).ok(),
+                            sample.GetUINT32(&MFSampleExtension_SingleField).ok(),
+                            sample.GetUINT32(&MFSampleExtension_RepeatFirstField).ok(),
+                            sample.GetUINT32(&MFSampleExtension_BottomFieldFirst).ok(),
                             sample.GetUINT32(&MFSampleExtension_Discontinuity).ok(),
                         ),
                     );
@@ -827,7 +856,7 @@ fn run_capture(selection: Selection<'_>, context: &Context) -> Result<()> {
     let reader = source
         .reader(Some(&callback))
         .context("create Media Foundation video reader")?;
-    let (requested, effective, pitch, fallback_pitch) = unsafe {
+    let (requested, effective, pitch, fallback_pitch, scan) = unsafe {
         reader
             .SetStreamSelection(ALL, false)
             .context("clear selected Media Foundation streams")?;
@@ -861,6 +890,7 @@ fn run_capture(selection: Selection<'_>, context: &Context) -> Result<()> {
             effective,
             declared_pitch(&current).unwrap_or(fallback_pitch),
             fallback_pitch,
+            media_scan(&current),
         )
     };
     diagnostics::event(
@@ -873,6 +903,7 @@ fn run_capture(selection: Selection<'_>, context: &Context) -> Result<()> {
     let _ = ingress.set(Ingress {
         publisher: context.publisher(effective.clone())?,
         default_pitch: AtomicI32::new(pitch),
+        scan: AtomicI32::new(scan.0),
     });
     let ingress = ingress
         .get()
@@ -905,6 +936,7 @@ fn run_capture(selection: Selection<'_>, context: &Context) -> Result<()> {
                             ingress
                                 .default_pitch
                                 .store(declared_pitch(&current).unwrap_or(fallback_pitch), Relaxed);
+                            ingress.scan.store(media_scan(&current).0, Relaxed);
                         }
                         break;
                     }
@@ -974,6 +1006,32 @@ fn log_media_type(generation: u64, stage: &str, media: &IMFMediaType) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn progressive_mode_can_validate_frames_with_a_conflicting_interlace_flag() -> Result<()> {
+        let _platform = MediaFoundation::initialize()?;
+        unsafe {
+            let sample = MFCreateSample()?;
+            let scan = MFVideoInterlace_Progressive;
+            assert!(!check_sample_scan(&sample, scan)?);
+            sample.SetUINT32(&MFSampleExtension_Interlaced, 0)?;
+            assert!(!check_sample_scan(&sample, scan)?);
+            sample.SetUINT32(&MFSampleExtension_Interlaced, 1)?;
+            assert!(check_sample_scan(&sample, scan)?);
+            assert!(check_sample_scan(&sample, MFVideoInterlace_Unknown).is_err());
+            assert!(
+                check_sample_scan(&sample, MFVideoInterlace_FieldInterleavedUpperFirst).is_err()
+            );
+            sample.SetUINT32(&MFSampleExtension_RepeatFirstField, 1)?;
+            assert!(check_sample_scan(&sample, scan).is_err());
+            sample.SetUINT32(&MFSampleExtension_RepeatFirstField, 0)?;
+            sample.SetUINT32(&MFSampleExtension_SingleField, 1)?;
+            assert!(check_sample_scan(&sample, scan).is_err());
+            sample.SetUINT32(&MFSampleExtension_Interlaced, 0)?;
+            assert!(check_sample_scan(&sample, scan).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn yuy2_linear_samples_use_native_pitch_and_accept_bottom_up_rows() -> Result<()> {
