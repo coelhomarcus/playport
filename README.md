@@ -73,6 +73,12 @@ python packaging/windows/package.py
 
 Open `target/dist/playport-v<version>-windows-x64.exe` directly. Double-clicking opens the preview configuration window. The unsigned executable targets Windows 11 x64 with D3D12 and Media Foundation. Install the Microsoft x64 redistributable if the MSVC runtime is missing. [Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
 
+### Windows diagnostics logs
+
+Each launch writes a `playport-<timestamp>-<pid>.log` beside the executable. If that folder is unwritable, PlayPort uses `%LOCALAPPDATA%\PlayPort`. Use **Copy diagnostics log path** in **Configure preview** to find the active file.
+
+When reporting a black preview, reopen PlayPort, reproduce the issue, leave the preview open for at least 10 seconds, then close the app and attach that session's log. The log includes the selected device and negotiated video mode, sampled Media Foundation callbacks and buffer layouts, rejected-frame reasons, signal changes, and rendering and audio diagnostics. It contains device names and technical metadata. PlayPort writes the log locally without recording video or audio.
+
 Run this command from the download folder to check synthetic YUY2 and save a report. Replace `<version>` with the version in the filename. `-Wait` keeps PowerShell waiting for the graphical process to exit.
 
 ```powershell

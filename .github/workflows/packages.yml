@@ -104,10 +104,21 @@ jobs:
             throw 'PlayPort.exe is not a Windows GUI executable.'
           }
           $stdout = Join-Path $env:RUNNER_TEMP playport-help.txt
-          $process = Start-Process -FilePath $executable -ArgumentList '--help' -Wait -PassThru -RedirectStandardOutput $stdout
+          $process = Start-Process -FilePath $executable -WorkingDirectory $env:RUNNER_TEMP -ArgumentList '--help' -Wait -PassThru -RedirectStandardOutput $stdout
           if ($process.ExitCode -ne 0 -or !(Select-String -Path $stdout -Pattern '--list-audio' -Quiet)) {
             throw 'The packaged executable did not print its help text.'
           }
+          $logs = @(Get-ChildItem -LiteralPath (Split-Path $executable) -Filter "playport-*-$($process.Id).log")
+          if ($logs.Count -ne 1) {
+            throw 'The packaged executable did not create a session log beside itself.'
+          }
+          $log = Get-Content -LiteralPath $logs[0].FullName -Raw
+          if ($log -notmatch "PlayPort $([regex]::Escape($env:PACKAGE_VERSION)) diagnostics" -or
+              $log -notmatch 'Application exited successfully' -or
+              $log -notmatch 'Diagnostics closed \| dropped_entries=0') {
+            throw "The session log is incomplete.`n$log"
+          }
+          Write-Output "Verified $($logs[0].Name) beside the executable."
       - name: Upload the Windows executable
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

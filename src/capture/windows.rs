@@ -4,7 +4,7 @@ use std::{
     ptr,
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicI32, Ordering::Relaxed},
+        atomic::{AtomicI32, AtomicU64, Ordering::Relaxed},
         mpsc,
     },
     time::{Duration, Instant},
@@ -18,6 +18,7 @@ use windows::Win32::{
 use windows_core::{GUID, HRESULT, Interface, PWSTR, Ref, implement};
 
 use super::{Context, DeviceModes, DeviceUnavailable, Selection, profile_mode_key};
+use crate::diagnostics;
 use crate::video::{
     Color, HdrTransfer, Matrix, Mode, Packing, Plane, Publisher, Range, Rate, Sample, SourceTime,
     check_p010_sdr,
@@ -147,7 +148,17 @@ pub fn catalog(active: Option<&DeviceModes>) -> Result<Vec<DeviceModes>> {
                         .filter_map(|media| video_mode(&media).ok())
                         .collect())
                 })
-                .unwrap_or_default();
+                .unwrap_or_else(|error| {
+                    diagnostics::event(
+                        "media-foundation",
+                        format_args!("Could not probe video input {name:?}: {error:#}"),
+                    );
+                    Vec::new()
+                });
+            diagnostics::event(
+                "media-foundation",
+                format_args!("Video input {name:?} supported_modes={}", modes.len()),
+            );
             Ok(DeviceModes { id, name, modes })
         })
         .collect()
@@ -483,7 +494,25 @@ impl Drop for BufferLock<'_> {
 }
 
 impl Ingress {
-    fn publish(&self, sample: &IMFSample, value: i64, arrival: Instant) -> Result<()> {
+    fn trace_buffer(&self, callback: Option<u64>, details: std::fmt::Arguments<'_>) {
+        if let Some(callback) = callback {
+            diagnostics::event(
+                "media-foundation",
+                format_args!(
+                    "generation={} callback={callback} {details}",
+                    self.publisher.generation()
+                ),
+            );
+        }
+    }
+
+    fn publish(
+        &self,
+        sample: &IMFSample,
+        value: i64,
+        arrival: Instant,
+        trace: Option<u64>,
+    ) -> Result<()> {
         let timestamp = Some(SourceTime {
             value,
             timescale: 10_000_000,
@@ -514,8 +543,11 @@ impl Ingress {
                 };
                 let mut start = ptr::null_mut();
                 let mut length = 0;
-                buffer.Lock(&mut start, None, Some(&mut length))?;
+                buffer
+                    .Lock(&mut start, None, Some(&mut length))
+                    .context("lock MJPEG buffer")?;
                 let _lock = BufferLock::Linear(&buffer);
+                self.trace_buffer(trace, format_args!("layout=MJPEG locked_bytes={length}"));
                 let bytes = if !start.is_null()
                     && (1..=crate::video::MAX_JPEG_BYTES).contains(&(length as usize))
                 {
@@ -544,27 +576,33 @@ impl Ingress {
             let mut start = ptr::null_mut();
             let (scanline_offset, pitch, _lock) = if let Some(buffer) = &two_dimensional {
                 let mut pitch = 0;
-                buffer.Lock2DSize(
-                    MF2DBuffer_LockFlags_Read,
-                    &mut scanline,
-                    &mut pitch,
-                    &mut start,
-                    &mut length,
-                )?;
+                buffer
+                    .Lock2DSize(
+                        MF2DBuffer_LockFlags_Read,
+                        &mut scanline,
+                        &mut pitch,
+                        &mut start,
+                        &mut length,
+                    )
+                    .context("lock IMF2DBuffer2")?;
                 let lock = BufferLock::TwoDimensional(buffer);
-                let offset = scanline
-                    .addr()
-                    .checked_sub(start.addr())
-                    .context("invalid scanline offset")?;
+                let offset = scanline.addr().checked_sub(start.addr());
+                self.trace_buffer(trace, format_args!("layout=IMF2DBuffer2 locked_bytes={length} pitch={pitch} scanline_offset={offset:?}"));
+                let offset = offset.with_context(|| {
+                    format!("invalid IMF2DBuffer2 scanline offset (bytes={length}, pitch={pitch})")
+                })?;
                 (offset, pitch, lock)
             } else {
-                buffer.Lock(&mut start, None, Some(&mut length))?;
+                buffer
+                    .Lock(&mut start, None, Some(&mut length))
+                    .context("lock linear raw buffer")?;
                 let lock = BufferLock::Linear(&buffer);
-                let (offset, pitch) = linear_layout(
-                    &self.publisher.mode,
-                    length as usize,
-                    self.default_pitch.load(Relaxed),
-                )?;
+                let default_pitch = self.default_pitch.load(Relaxed);
+                let layout = linear_layout(&self.publisher.mode, length as usize, default_pitch);
+                self.trace_buffer(trace, format_args!("layout=linear locked_bytes={length} default_pitch={default_pitch} resolved_offset_pitch={:?}", layout.as_ref().ok()));
+                let (offset, pitch) = layout.with_context(|| {
+                    format!("resolve linear layout (bytes={length}, default_pitch={default_pitch})")
+                })?;
                 (offset, pitch, lock)
             };
 
@@ -572,11 +610,12 @@ impl Ingress {
                 !start.is_null()
                     && scanline_offset < length as usize
                     && length as usize <= isize::MAX as usize,
-                "invalid sample allocation bounds"
+                "invalid sample allocation bounds (bytes={length}, pitch={pitch}, offset={scanline_offset})"
             );
             let bytes = std::slice::from_raw_parts(start, length as usize);
             self.publisher.publish(Sample {
-                planes: raw_planes(&self.publisher.mode, bytes, scanline_offset, pitch)?,
+                planes: raw_planes(&self.publisher.mode, bytes, scanline_offset, pitch)
+                    .with_context(|| format!("interpret raw planes (bytes={length}, pitch={pitch}, offset={scanline_offset})"))?,
                 timestamp,
                 color: None,
                 arrival,
@@ -589,6 +628,9 @@ impl Ingress {
 struct ReaderCallback {
     ingress: Arc<OnceLock<Ingress>>,
     completed: mpsc::SyncSender<Result<ReadOutcome>>,
+    generation: u64,
+    reads: AtomicU64,
+    events: AtomicU64,
 }
 
 enum ReadOutcome {
@@ -600,12 +642,46 @@ impl IMFSourceReaderCallback_Impl for ReaderCallback_Impl {
     fn OnReadSample(
         &self,
         status: HRESULT,
-        _stream: u32,
+        stream: u32,
         flags: u32,
         timestamp: i64,
         sample: Ref<'_, IMFSample>,
     ) -> windows_core::Result<()> {
         let arrival = Instant::now();
+        let read = self.reads.fetch_add(1, Relaxed) + 1;
+        let terminal = MF_SOURCE_READERF_ERROR.0 | MF_SOURCE_READERF_ENDOFSTREAM.0;
+        let trace = diagnostics::enabled()
+            && (read <= 8
+                || read.is_power_of_two()
+                || status.is_err()
+                || flags & terminal as u32 != 0);
+        if trace {
+            diagnostics::event(
+                "media-foundation",
+                format_args!(
+                    "generation={} callback={read} stream={stream} hresult={:#010x} flags={flags:#010x} timestamp_100ns={timestamp} has_sample={}",
+                    self.generation,
+                    status.0,
+                    sample.as_ref().is_some(),
+                ),
+            );
+            if let Some(sample) = sample.as_ref() {
+                unsafe {
+                    diagnostics::event(
+                        "media-foundation",
+                        format_args!(
+                            "generation={} callback={read} buffers={:?} sample_bytes={:?} duration_100ns={:?} interlaced={:?} discontinuity={:?}",
+                            self.generation,
+                            sample.GetBufferCount().ok(),
+                            sample.GetTotalLength().ok(),
+                            sample.GetSampleDuration().ok(),
+                            sample.GetUINT32(&MFSampleExtension_Interlaced).ok(),
+                            sample.GetUINT32(&MFSampleExtension_Discontinuity).ok(),
+                        ),
+                    );
+                }
+            }
+        }
         let result = (|| {
             status
                 .ok()
@@ -633,10 +709,13 @@ impl IMFSourceReaderCallback_Impl for ReaderCallback_Impl {
             }
             if let Some(sample) = sample.as_ref() {
                 ingress.publisher.record_arrival(arrival);
-                let result = ingress.publish(sample, timestamp, arrival);
+                let result = ingress.publish(sample, timestamp, arrival, trace.then_some(read));
                 ingress.publisher.record_callback(arrival);
                 if let Err(error) = result {
-                    ingress.publisher.metrics.reject_video_frame(&error);
+                    ingress
+                        .publisher
+                        .metrics
+                        .reject_video_frame(self.generation, &error);
                     if error.is::<windows_core::Error>() {
                         return Err(error).context("read Media Foundation video sample");
                     }
@@ -648,14 +727,31 @@ impl IMFSourceReaderCallback_Impl for ReaderCallback_Impl {
         Ok(())
     }
 
-    fn OnFlush(&self, _: u32) -> windows_core::Result<()> {
+    fn OnFlush(&self, stream: u32) -> windows_core::Result<()> {
+        diagnostics::event(
+            "media-foundation",
+            format_args!("Flushed generation={} stream={stream}", self.generation),
+        );
         Ok(())
     }
 
-    fn OnEvent(&self, _: u32, event: Ref<'_, IMFMediaEvent>) -> windows_core::Result<()> {
+    fn OnEvent(&self, stream: u32, event: Ref<'_, IMFMediaEvent>) -> windows_core::Result<()> {
         if let Some(event) = event.as_ref() {
             // Error events can arrive even when no sample is available.
-            if let Err(error) = unsafe { event.GetStatus() }.and_then(|status| status.ok()) {
+            let status = unsafe { event.GetStatus() }.and_then(|status| status.ok());
+            let count = self.events.fetch_add(1, Relaxed) + 1;
+            if diagnostics::enabled() && (count <= 8 || count.is_power_of_two() || status.is_err())
+            {
+                diagnostics::event(
+                    "media-foundation",
+                    format_args!(
+                        "generation={} event={count} stream={stream} type={:?} status={status:?}",
+                        self.generation,
+                        unsafe { event.GetType() },
+                    ),
+                );
+            }
+            if let Err(error) = status {
                 let _ = self.completed.try_send(Err(error.into()));
             }
         }
@@ -709,6 +805,13 @@ fn run_capture(selection: Selection<'_>, context: &Context) -> Result<()> {
     }
     .ok_or(DeviceUnavailable("selected video input is unavailable"))?;
     let label = name(&device)?;
+    diagnostics::event(
+        "media-foundation",
+        format_args!(
+            "Activating generation={} input={label:?}",
+            context.generation
+        ),
+    );
     let source =
         CaptureSource::activate(&device).with_context(|| format!("open video device {label:?}"))?;
     let (completed, notifications) = mpsc::sync_channel(1);
@@ -716,6 +819,9 @@ fn run_capture(selection: Selection<'_>, context: &Context) -> Result<()> {
     let callback: IMFSourceReaderCallback = ReaderCallback {
         completed,
         ingress: ingress.clone(),
+        generation: context.generation,
+        reads: AtomicU64::new(0),
+        events: AtomicU64::new(0),
     }
     .into();
     let reader = source
@@ -739,6 +845,7 @@ fn run_capture(selection: Selection<'_>, context: &Context) -> Result<()> {
                 .context("saved video mode is unavailable")?,
         };
         let requested = video_mode(&native)?;
+        log_media_type(context.generation, "Native", &native);
         context.check_native_mode(&requested)?;
         reader
             .SetCurrentMediaType(VIDEO, None, &native)
@@ -746,6 +853,7 @@ fn run_capture(selection: Selection<'_>, context: &Context) -> Result<()> {
         let current = reader
             .GetCurrentMediaType(VIDEO)
             .context("query negotiated Media Foundation video mode")?;
+        log_media_type(context.generation, "Negotiated", &current);
         let effective = confirm_video_mode(&requested, video_mode(&current)?)?;
         let fallback_pitch = native_pitch(&native, &requested);
         (
@@ -755,6 +863,13 @@ fn run_capture(selection: Selection<'_>, context: &Context) -> Result<()> {
             fallback_pitch,
         )
     };
+    diagnostics::event(
+        "media-foundation",
+        format_args!(
+            "generation={} default_pitch={pitch} native_fallback_pitch={fallback_pitch}; requesting asynchronous video reads",
+            context.generation
+        ),
+    );
     let _ = ingress.set(Ingress {
         publisher: context.publisher(effective.clone())?,
         default_pitch: AtomicI32::new(pitch),
@@ -771,6 +886,7 @@ fn run_capture(selection: Selection<'_>, context: &Context) -> Result<()> {
                     .ReadSample(VIDEO, 0, None, None, None, None)
                     .context("request Media Foundation video sample")?;
             }
+            let mut next_wait_log = Instant::now() + Duration::from_secs(2);
             let mut next_presence_check = Instant::now() + Duration::from_secs(2);
             while !context.stop.load(Relaxed) {
                 match notifications.recv_timeout(Duration::from_millis(100)) {
@@ -779,6 +895,7 @@ fn run_capture(selection: Selection<'_>, context: &Context) -> Result<()> {
                             let current = unsafe { reader.GetCurrentMediaType(VIDEO) }.context(
                                 "recheck Media Foundation video mode after driver notification",
                             )?;
+                            log_media_type(context.generation, "Changed", &current);
                             let confirmed = confirm_video_mode(&effective, video_mode(&current)?)?;
                             ensure!(
                                 confirmed.pixel_aspect == effective.pixel_aspect
@@ -793,6 +910,16 @@ fn run_capture(selection: Selection<'_>, context: &Context) -> Result<()> {
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         let now = Instant::now();
+                        if now >= next_wait_log {
+                            diagnostics::event(
+                                "media-foundation",
+                                format_args!(
+                                    "generation={} waiting for asynchronous video callback",
+                                    context.generation
+                                ),
+                            );
+                            next_wait_log = now + Duration::from_secs(5);
+                        }
                         if now >= next_presence_check
                             && matches!(selection, Selection::Profile { .. })
                         {
@@ -813,10 +940,35 @@ fn run_capture(selection: Selection<'_>, context: &Context) -> Result<()> {
         }
         Ok(())
     })();
-    unsafe {
-        let _ = reader.Flush(VIDEO);
+    if let Err(error) = unsafe { reader.Flush(VIDEO) } {
+        diagnostics::event(
+            "media-foundation",
+            format_args!(
+                "Could not flush generation={}: {error:?}",
+                context.generation
+            ),
+        );
     }
     result
+}
+
+fn log_media_type(generation: u64, stage: &str, media: &IMFMediaType) {
+    if diagnostics::enabled() {
+        unsafe {
+            diagnostics::event(
+                "media-foundation",
+                format_args!(
+                    "{stage} media type generation={generation} mode={:?} subtype={:?} declared_pitch={:?} sample_bytes={:?} fixed_size={:?} interlace_mode={:?}",
+                    video_mode(media),
+                    media.GetGUID(&MF_MT_SUBTYPE).ok(),
+                    declared_pitch(media),
+                    media.GetUINT32(&MF_MT_SAMPLE_SIZE).ok(),
+                    media.GetUINT32(&MF_MT_FIXED_SIZE_SAMPLES).ok(),
+                    media.GetUINT32(&MF_MT_INTERLACE_MODE).ok(),
+                ),
+            );
+        }
+    }
 }
 
 #[cfg(test)]

@@ -398,7 +398,6 @@ pub struct Publisher {
 }
 
 impl Publisher {
-    #[cfg(target_os = "macos")]
     pub fn generation(&self) -> u64 {
         self.generation
     }
@@ -499,7 +498,7 @@ impl Publisher {
         let decoded = decode_jpeg(&self.mode, bytes, &mut frame.planes[0]);
         self.metrics.decode.record(start.elapsed());
         if let Err(error) = decoded {
-            self.metrics.reject_video_frame(&error);
+            self.metrics.reject_video_frame(self.generation, &error);
             self.metrics.jpeg_decode_errors.fetch_add(1, Relaxed);
             return;
         }
@@ -550,6 +549,15 @@ impl Publisher {
             .signal
             .validated(arrival, frame.timestamp, fingerprint);
         self.metrics.signal_check.record(started.elapsed());
+        if self.metrics.queued.fetch_add(1, Relaxed) == 0 {
+            crate::diagnostics::event(
+                "video",
+                format_args!(
+                    "generation={} first frame ready for presentation sequence={} source_pts={:?} strides={:?}",
+                    self.generation, frame.sequence, frame.timestamp, frame.source_strides,
+                ),
+            );
+        }
         if let Some(replaced) = self.mailbox.force_push(frame) {
             self.metrics.replaced.fetch_add(1, Relaxed);
             self.metrics

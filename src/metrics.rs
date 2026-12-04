@@ -67,6 +67,7 @@ pub struct Metrics {
     pub avfoundation_discontinuities: AtomicU64,
     pub avfoundation_unknown_drops: AtomicU64,
     pub pool_drops: AtomicU64,
+    pub queued: AtomicU64,
     pub replaced: AtomicU64,
     pub submitted: AtomicU64,
     pub gpu_completed: AtomicU64,
@@ -97,10 +98,17 @@ pub struct Metrics {
 }
 
 impl Metrics {
-    pub fn reject_video_frame(&self, error: &anyhow::Error) {
-        if self.invalid.fetch_add(1, Relaxed) == 0 {
+    pub fn reject_video_frame(&self, generation: u64, error: &anyhow::Error) {
+        let count = self.invalid.fetch_add(1, Relaxed) + 1;
+        if count == 1 {
             self.first_invalid_reason
                 .get_or_init(|| format!("{error:#}"));
+        }
+        if count <= 8 || count.is_power_of_two() {
+            crate::diagnostics::event(
+                "video",
+                format_args!("Rejected sample generation={generation} count={count}: {error:#}"),
+            );
         }
     }
 
@@ -128,6 +136,7 @@ impl Metrics {
                 &self.avfoundation_unknown_drops,
             ),
             ("pool_drops", &self.pool_drops),
+            ("video_queued", &self.queued),
             ("mailbox_replaced", &self.replaced),
             ("video_submitted", &self.submitted),
             ("video_gpu_completed_observed", &self.gpu_completed),

@@ -231,6 +231,13 @@ impl Presenter {
             "{} ({:?}); {:?}/{:?}; FIFO; desired latency 1",
             info.name, info.backend, config.format, config.color_space
         );
+        crate::diagnostics::event(
+            "renderer",
+            format_args!(
+                "GPU driver={:?} driver_info={:?}",
+                info.driver, info.driver_info
+            ),
+        );
 
         let pipeline = video_pipeline(&device, config.format);
         let uniforms = video_uniform_buffer(&device);
@@ -361,13 +368,18 @@ impl Presenter {
                 self.surface = self.instance.create_surface(self.window.clone())?;
                 self.resize_pending = true;
                 self.retry_at = Some(Instant::now() + Duration::from_millis(16));
-                metrics.surface_misses.fetch_add(1, Relaxed);
+                record_surface_miss(metrics, "lost");
                 return Ok(None);
             }
-            CurrentSurfaceTexture::Outdated | CurrentSurfaceTexture::Timeout => {
+            failure @ (CurrentSurfaceTexture::Outdated | CurrentSurfaceTexture::Timeout) => {
                 self.resize_pending = true;
                 self.retry_at = Some(Instant::now() + Duration::from_millis(16));
-                metrics.surface_misses.fetch_add(1, Relaxed);
+                let reason = if matches!(failure, CurrentSurfaceTexture::Outdated) {
+                    "outdated"
+                } else {
+                    "timeout"
+                };
+                record_surface_miss(metrics, reason);
                 return Ok(None);
             }
             CurrentSurfaceTexture::Occluded => {
@@ -598,6 +610,16 @@ pub struct FrameObservation {
     pub timestamp: Option<SourceTime>,
     pub source_strides: [usize; 2],
     pub color: Option<Arc<video::Color>>,
+}
+
+fn record_surface_miss(metrics: &Metrics, reason: &str) {
+    let count = metrics.surface_misses.fetch_add(1, Relaxed) + 1;
+    if count <= 4 || count.is_power_of_two() {
+        crate::diagnostics::event(
+            "renderer",
+            format_args!("Could not acquire surface reason={reason} count={count}"),
+        );
+    }
 }
 
 fn uniforms(

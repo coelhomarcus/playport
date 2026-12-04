@@ -103,6 +103,10 @@ impl Catalog {
     pub fn load_video(active: Option<&DeviceModes>) -> Self {
         let mut messages = Vec::new();
         let video = capture::catalog(active).unwrap_or_else(|error| {
+            crate::diagnostics::event(
+                "setup",
+                format_args!("Video inputs are unavailable: {error:#}"),
+            );
             messages.push(format!("Video inputs are unavailable · {error:#}"));
             Vec::new()
         });
@@ -121,7 +125,14 @@ impl AudioCatalog {
             let mut available = vec![("default".into(), "System default".into())];
             match audio::catalog(input) {
                 Ok(devices) => available.extend(devices),
-                Err(error) => messages.push(format!("Audio devices are unavailable · {error:#}")),
+                Err(error) => {
+                    let direction = if input { "input" } else { "output" };
+                    crate::diagnostics::event(
+                        "audio",
+                        format_args!("Could not enumerate {direction} devices: {error:#}"),
+                    );
+                    messages.push(format!("Audio devices are unavailable · {error:#}"));
+                }
             }
             available
         };
@@ -211,6 +222,18 @@ impl Setup {
 
     pub fn draw(&mut self, ui: &mut egui::Ui) {
         ui.heading("Configure preview");
+        #[cfg(target_os = "windows")]
+        if let Some(path) = crate::diagnostics::path() {
+            if ui
+                .button("Copy diagnostics log path")
+                .on_hover_text(path.to_string_lossy())
+                .clicked()
+            {
+                ui.ctx().copy_text(path.to_string_lossy().into_owned());
+            }
+        } else {
+            ui.label("Could not create a diagnostics log.");
+        }
         if self.allow_cancel && ui.button("Back to preview").clicked() {
             self.cancel = true;
         }

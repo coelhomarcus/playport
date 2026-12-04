@@ -5,6 +5,16 @@ compile_error!("PlayPort currently targets Windows and macOS.");
 
 mod audio;
 mod capture;
+#[cfg(target_os = "windows")]
+mod diagnostics;
+#[cfg(target_os = "macos")]
+mod diagnostics {
+    pub fn enabled() -> bool {
+        false
+    }
+
+    pub fn event(_: &str, _: std::fmt::Arguments<'_>) {}
+}
 #[cfg(target_os = "macos")]
 mod metal_video;
 mod metrics;
@@ -60,7 +70,7 @@ enum Event {
     SetupAudio(u64, setup::AudioCatalog),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Source {
     Synthetic(Packing),
     SyntheticSignal,
@@ -362,6 +372,7 @@ struct App {
     first_sample: Option<FrameObservation>,
     video_signal: signal::State,
     video_signal_marks: std::collections::VecDeque<(Duration, signal::State)>,
+    next_diagnostics: Option<Instant>,
     opened: Instant,
     started: Option<Instant>,
     finished: Option<Instant>,
@@ -377,7 +388,9 @@ struct App {
 
 impl App {
     fn fail(&mut self, event_loop: &ActiveEventLoop, error: impl ToString) {
-        self.failure = Some(error.to_string());
+        let error = error.to_string();
+        diagnostics::event("application", format_args!("Error: {error}"));
+        self.failure = Some(error);
         event_loop.exit();
     }
 
@@ -401,6 +414,7 @@ impl App {
                 Ok(()) => self.profile_dirty = false,
                 Err(error) => {
                     let message = format!("Profile was not saved · {error:#}");
+                    diagnostics::event("setup", format_args!("{message}"));
                     eprintln!("{message}");
                     self.profile_status = Some(message);
                 }
@@ -486,6 +500,13 @@ impl App {
         if let Some(frame) = frame
             && self.first_sample.is_none()
         {
+            diagnostics::event(
+                "renderer",
+                format_args!(
+                    "generation={} first submitted frame sequence={} source_pts={:?} strides={:?}",
+                    self.video_generation, frame.sequence, frame.timestamp, frame.source_strides
+                ),
+            );
             self.first_sample = Some(frame);
             if std::mem::take(&mut self.video_recovering) {
                 self.video_reconnects += 1;
@@ -510,6 +531,16 @@ impl App {
     }
 
     fn start_preview(&mut self, profile: Option<setup::Profile>) -> Result<()> {
+        diagnostics::event(
+            "video",
+            format_args!(
+                "Opening generation={} source={:?} profile_mode={:?} reconnect={}",
+                self.video_generation,
+                self.source,
+                profile.as_ref().map(|profile| &profile.video_mode),
+                self.video_recovering,
+            ),
+        );
         let context = capture::Context {
             mailbox: self.mailbox.clone(),
             metrics: self.metrics.clone(),
@@ -550,12 +581,25 @@ impl App {
                         )
                     }
                 };
-                if let Err(error) = result
-                    && !context.stop.load(Relaxed)
-                {
-                    let _ = context
-                        .proxy
-                        .send_event(Event::VideoFailed(context.generation, error));
+                match result {
+                    Ok(()) => diagnostics::event(
+                        "video",
+                        format_args!("Capture worker ended generation={}", context.generation),
+                    ),
+                    Err(error) => {
+                        diagnostics::event(
+                            "video",
+                            format_args!(
+                                "Capture worker failed generation={}: {error:#}",
+                                context.generation
+                            ),
+                        );
+                        if !context.stop.load(Relaxed) {
+                            let _ = context
+                                .proxy
+                                .send_event(Event::VideoFailed(context.generation, error));
+                        }
+                    }
                 }
             },
         )?);
@@ -580,6 +624,10 @@ impl App {
         }
         self.catalog_request += 1;
         let request = self.catalog_request;
+        diagnostics::event(
+            "setup",
+            format_args!("Scanning for devices request={request}"),
+        );
         let proxy = self.proxy.clone();
         thread::Builder::new()
             .name("device catalog".into())
@@ -605,6 +653,10 @@ impl App {
         let options = match profile.audio_options() {
             Ok(options) => options,
             Err(error) => {
+                diagnostics::event(
+                    "setup",
+                    format_args!("Invalid audio configuration: {error:#}"),
+                );
                 if let Some(setup) = &mut self.setup {
                     setup.message = Some(format!("Invalid audio configuration · {error:#}"));
                 }
@@ -648,6 +700,10 @@ impl App {
     }
 
     fn open_setup(&mut self, message: Option<String>, allow_cancel: bool) -> Result<()> {
+        diagnostics::event(
+            "setup",
+            format_args!("Opening device selection message={message:?}"),
+        );
         let mut setup = setup::Setup::new(self.active_profile.as_ref(), message);
         setup.allow_cancel = allow_cancel;
         setup.catalog = self.cached_catalog.take();
@@ -671,6 +727,9 @@ impl App {
     }
 
     fn stop_video(&mut self) {
+        if diagnostics::enabled() {
+            self.log_video_progress("Stopping video");
+        }
         self.stop.store(true, Relaxed);
         self.stop = Arc::default();
         self.video_generation += 1;
@@ -681,6 +740,7 @@ impl App {
         self.requested = None;
         self.first_sample = None;
         self.started = None;
+        self.next_diagnostics = None;
         self.video_signal = Default::default();
         self.video_signal_marks.clear();
         if let Some(presenter) = &mut self.presenter {
@@ -691,6 +751,12 @@ impl App {
     }
 
     fn stop_audio(&mut self) {
+        if self.audio.is_some() {
+            diagnostics::event(
+                "audio",
+                format_args!("Stopping monitor revision={}", self.audio_revision),
+            );
+        }
         self.audio_stop.store(true, Relaxed);
         self.audio_stop = Arc::default();
         self.audio_revision += 1;
@@ -741,7 +807,10 @@ impl App {
                 self.audio_revision,
             ) {
                 Ok(monitor) => self.audio = Some(monitor),
-                Err(error) => self.audio_status = format!("Audio is unavailable · {error:#}"),
+                Err(error) => {
+                    self.audio_status = format!("Audio is unavailable · {error:#}");
+                    diagnostics::event("audio", format_args!("{}", self.audio_status));
+                }
             }
             self.ui_dirty = true;
         }
@@ -774,6 +843,28 @@ impl App {
             }
             presenter.window.set_title(&title);
         }
+    }
+
+    fn log_video_progress(&self, event: &str) {
+        let metrics = &self.metrics;
+        diagnostics::event(
+            "video",
+            format_args!(
+                "{event} generation={} signal={:?} received={} invalid={} native_drops={} pool_drops={} queued={} mailbox_replaced={} submitted={} gpu_completed={} surface_presents={} surface_misses={}",
+                self.video_generation,
+                self.video_signal,
+                metrics.received.load(Relaxed),
+                metrics.invalid.load(Relaxed),
+                metrics.native_drops.load(Relaxed),
+                metrics.pool_drops.load(Relaxed),
+                metrics.queued.load(Relaxed),
+                metrics.replaced.load(Relaxed),
+                metrics.submitted.load(Relaxed),
+                metrics.gpu_completed.load(Relaxed),
+                metrics.surface_presents.load(Relaxed),
+                metrics.surface_misses.load(Relaxed),
+            ),
+        );
     }
 
     fn report(&self) -> String {
@@ -913,7 +1004,13 @@ impl ApplicationHandler<Event> for App {
                 ))
             });
         match result {
-            Ok(presenter) => self.presenter = Some(presenter),
+            Ok(presenter) => {
+                diagnostics::event(
+                    "renderer",
+                    format_args!("Initialized {}", presenter.description),
+                );
+                self.presenter = Some(presenter);
+            }
             Err(error) => return self.fail(event_loop, format!("{error:#}")),
         }
         let started = if self.setup.is_some() {
@@ -961,6 +1058,12 @@ impl ApplicationHandler<Event> for App {
                 requested,
                 effective,
             } if generation == self.video_generation => {
+                diagnostics::event(
+                    "video",
+                    format_args!(
+                        "Configured generation={generation} source={source:?} requested={requested} negotiated={effective:?}"
+                    ),
+                );
                 if let Some(presenter) = &mut self.presenter
                     && let Err(error) = presenter.set_mode(&effective, self.video_path)
                 {
@@ -971,6 +1074,8 @@ impl ApplicationHandler<Event> for App {
                     "Video generation {generation}\nRequested {requested}\nNegotiated {effective}"
                 );
                 self.started = Some(started);
+                self.next_diagnostics =
+                    diagnostics::enabled().then(|| Instant::now() + Duration::from_secs(5));
                 self.source_name = Some(source);
                 self.requested = Some(requested);
                 self.mode = Some(effective);
@@ -1020,6 +1125,10 @@ impl ApplicationHandler<Event> for App {
             Event::AudioStatus(revision, status) if revision == self.audio_revision => {
                 let elapsed = self.opened.elapsed().as_secs_f64();
                 let submitted = self.metrics.submitted.load(Relaxed);
+                diagnostics::event(
+                    "audio",
+                    format_args!("revision={revision} video_submitted={submitted} {status}"),
+                );
                 if self.audio_video_marks.len() == 32 {
                     self.audio_video_marks.pop_front();
                 }
@@ -1122,6 +1231,9 @@ impl ApplicationHandler<Event> for App {
             let state = self.metrics.signal.state(now, started);
             if state != self.video_signal {
                 self.video_signal = state;
+                if diagnostics::enabled() {
+                    self.log_video_progress("Signal changed");
+                }
                 self.ui_dirty = true;
                 if self.video_signal_marks.len() == 32 {
                     self.video_signal_marks.pop_front();
@@ -1130,6 +1242,10 @@ impl ApplicationHandler<Event> for App {
                     .push_back((now.saturating_duration_since(started), state));
                 self.update_title();
             }
+        }
+        if self.next_diagnostics.is_some_and(|next| now >= next) {
+            self.log_video_progress("Preview progress");
+            self.next_diagnostics = Some(now + Duration::from_secs(5));
         }
         let deadline = self.duration.map(|duration| {
             let start = if matches!(self.source, Source::SyntheticReconnect) {
@@ -1226,6 +1342,28 @@ fn attach_diagnostic_console() {
 fn main() -> Result<()> {
     #[cfg(target_os = "windows")]
     attach_diagnostic_console();
+    #[cfg(target_os = "windows")]
+    let _diagnostics = match diagnostics::Session::start() {
+        Ok(session) => Some(session),
+        Err(error) => {
+            eprintln!("Could not start PlayPort diagnostics: {error:#}");
+            None
+        }
+    };
+    let result = run();
+    match &result {
+        Ok(()) => diagnostics::event(
+            "application",
+            format_args!("Application exited successfully"),
+        ),
+        Err(error) => {
+            diagnostics::event("application", format_args!("Application failed: {error:#}"))
+        }
+    }
+    result
+}
+
+fn run() -> Result<()> {
     let (
         source,
         video_path,
@@ -1275,6 +1413,7 @@ fn main() -> Result<()> {
             None,
         ),
     };
+    diagnostics::event("application", format_args!("Opening source={source:?}"));
     let (setup, setup_auto, profile_path) = if let Some((force, path)) = setup_force {
         let (path, profile, message) = match path.map_or_else(setup::Profile::path, Ok) {
             Ok(path) => match setup::Profile::load(&path) {
@@ -1292,6 +1431,13 @@ fn main() -> Result<()> {
             ),
         };
         let auto = !force && profile.as_ref().is_some_and(|profile| profile.auto_open);
+        diagnostics::event(
+            "setup",
+            format_args!(
+                "Profile loaded={} reopen_preview={auto} message={message:?}",
+                profile.is_some()
+            ),
+        );
         (
             Some(setup::Setup::new(profile.as_ref(), message)),
             auto,
@@ -1341,6 +1487,7 @@ fn main() -> Result<()> {
         first_sample: None,
         video_signal: Default::default(),
         video_signal_marks: Default::default(),
+        next_diagnostics: None,
         opened: Instant::now(),
         started: None,
         finished: None,
@@ -1380,6 +1527,10 @@ fn main() -> Result<()> {
     } else if !app.audio_status.is_empty() {
         output.push_str(&format!("audio_failure={}\n", app.audio_status));
     }
+    diagnostics::event(
+        "summary",
+        format_args!("Final report\n{}", output.trim_end()),
+    );
     print!("{output}");
     if let Some(report) = report {
         std::fs::write(&report, output)
