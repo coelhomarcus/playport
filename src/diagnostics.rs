@@ -1,11 +1,11 @@
 use std::{
     fmt,
     fs::{self, File, OpenOptions},
-    io::Write,
+    io::{ErrorKind, Write},
     path::{Path, PathBuf},
     sync::{
-        OnceLock,
-        atomic::{AtomicU64, Ordering::Relaxed},
+        Arc, RwLock,
+        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
         mpsc::{self, SyncSender, TrySendError},
     },
     thread::{self, JoinHandle},
@@ -13,28 +13,162 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
 
-static LOG: OnceLock<Log> = OnceLock::new();
-static DROPPED: AtomicU64 = AtomicU64::new(0);
+static STATE: RwLock<State> = RwLock::new(State {
+    requested: false,
+    log: None,
+    last_path: None,
+    issue: None,
+});
+static ACTIVE: AtomicBool = AtomicBool::new(false);
 
-struct Log {
-    path: PathBuf,
-    started: Instant,
-    sender: SyncSender<Message>,
+#[derive(Deserialize, Serialize)]
+struct Preference {
+    enabled: bool,
 }
 
-enum Message {
-    Entry(String),
-    Finish,
+struct State {
+    requested: bool,
+    log: Option<Log>,
+    last_path: Option<PathBuf>,
+    issue: Option<String>,
 }
 
-pub struct Session(Option<JoinHandle<()>>);
+impl State {
+    fn start_log(&mut self) {
+        match Log::start() {
+            Ok((path, log)) => {
+                self.last_path = Some(path);
+                self.log = Some(log);
+                ACTIVE.store(true, Relaxed);
+            }
+            Err(error) => {
+                self.issue = Some(format!("Could not create the diagnostics log: {error:#}"))
+            }
+        }
+    }
+}
+
+pub struct Session;
 
 impl Session {
-    pub fn start() -> Result<Self> {
-        let unix_ms = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
+    pub fn start() -> Self {
+        let mut state = STATE.write().unwrap();
+        match load_preference() {
+            Ok(enabled) => {
+                state.requested = enabled;
+                if enabled {
+                    state.start_log();
+                }
+            }
+            Err(error) => {
+                state.issue = Some(format!(
+                    "Could not read the diagnostics preference: {error:#}"
+                ))
+            }
+        }
+        if let Some(issue) = &state.issue {
+            eprintln!("{issue}");
+        }
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            event("panic", format_args!("{info}"));
+            previous(info);
+        }));
+        Self
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        ACTIVE.store(false, Relaxed);
+        let log = STATE.write().unwrap().log.take();
+        if let Some(log) = log {
+            log.finish();
+        }
+    }
+}
+
+fn preference_path() -> Result<PathBuf> {
+    Ok(crate::setup::Profile::path()?.with_file_name("diagnostics.json"))
+}
+
+fn load_preference() -> Result<bool> {
+    match fs::read(preference_path()?) {
+        Ok(bytes) => Ok(serde_json::from_slice::<Preference>(&bytes)?.enabled),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub fn controls(ui: &mut egui::Ui) {
+    let mut requested = STATE.read().unwrap().requested;
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .checkbox(&mut requested, "Record diagnostics log")
+            .changed()
+        {
+            set_requested(requested);
+        }
+        let state = STATE.read().unwrap();
+        if let Some(path) = &state.last_path
+            && ui
+                .button("Copy diagnostics log path")
+                .on_hover_text(path.to_string_lossy())
+                .clicked()
+        {
+            ui.ctx().copy_text(path.to_string_lossy().into_owned());
+        }
+    });
+    if let Some(issue) = &STATE.read().unwrap().issue {
+        let warning = egui::RichText::new(issue).color(ui.visuals().warn_fg_color);
+        ui.add(egui::Label::new(warning).wrap());
+    }
+}
+
+fn set_requested(requested: bool) {
+    let closing = {
+        let mut state = STATE.write().unwrap();
+        state.requested = requested;
+        state.issue = None;
+        if requested {
+            state.start_log();
+            None
+        } else {
+            ACTIVE.store(false, Relaxed);
+            state.log.take()
+        }
+    };
+    if let Some(log) = closing {
+        log.finish();
+    }
+    if let Err(error) = preference_path()
+        .and_then(|path| crate::setup::save_json(&path, &Preference { enabled: requested }))
+    {
+        let mut state = STATE.write().unwrap();
+        let issue = state.issue.get_or_insert_with(String::new);
+        if !issue.is_empty() {
+            issue.push('\n');
+        }
+        issue.push_str(&format!(
+            "Could not save the diagnostics preference: {error:#}"
+        ));
+    }
+}
+
+struct Log {
+    started: Instant,
+    sender: SyncSender<String>,
+    worker: JoinHandle<()>,
+    dropped: Arc<AtomicU64>,
+}
+
+impl Log {
+    fn start() -> Result<(PathBuf, Self)> {
+        let clock = SystemTime::now().duration_since(UNIX_EPOCH)?;
         let pid = std::process::id();
-        let filename = format!("playport-{unix_ms}-{pid}.log");
+        let filename = format!("playport-{}-{pid}.log", clock.as_nanos());
         let (path, mut file, fallback) = open(&filename)?;
         writeln!(
             file,
@@ -42,6 +176,7 @@ impl Session {
             env!("CARGO_PKG_VERSION"),
             std::env::consts::OS,
             std::env::consts::ARCH,
+            unix_ms = clock.as_millis(),
         )?;
         if let Some(reason) = fallback {
             writeln!(
@@ -49,11 +184,13 @@ impl Session {
                 "Using the user data directory for diagnostics: {reason:#}"
             )?;
         }
-        let (sender, receiver) = mpsc::sync_channel(256);
+        let (sender, receiver) = mpsc::sync_channel::<String>(256);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let dropped_at_exit = Arc::clone(&dropped);
         let worker = thread::Builder::new()
             .name("diagnostics writer".into())
             .spawn(move || {
-                while let Ok(Message::Entry(entry)) = receiver.recv() {
+                while let Ok(entry) = receiver.recv() {
                     if let Err(error) = file.write_all(entry.as_bytes()) {
                         eprintln!("Could not write PlayPort diagnostics: {error}");
                         return;
@@ -62,32 +199,23 @@ impl Session {
                 let _ = writeln!(
                     file,
                     "Diagnostics closed | dropped_entries={}",
-                    DROPPED.load(Relaxed)
+                    dropped_at_exit.load(Relaxed)
                 );
             })?;
-        LOG.set(Log {
+        Ok((
             path,
-            started: Instant::now(),
-            sender,
-        })
-        .map_err(|_| anyhow::anyhow!("diagnostics already started"))?;
-        let previous = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            event("panic", format_args!("{info}"));
-            previous(info);
-        }));
-        Ok(Self(Some(worker)))
+            Self {
+                started: Instant::now(),
+                sender,
+                worker,
+                dropped,
+            },
+        ))
     }
-}
 
-impl Drop for Session {
-    fn drop(&mut self) {
-        if let Some(log) = LOG.get() {
-            let _ = log.sender.send(Message::Finish);
-        }
-        if let Some(worker) = self.0.take() {
-            let _ = worker.join();
-        }
+    fn finish(self) {
+        drop(self.sender);
+        let _ = self.worker.join();
     }
 }
 
@@ -123,24 +251,21 @@ fn create(directory: &Path, filename: &str) -> Result<(PathBuf, File)> {
     Ok((path, file))
 }
 
-pub fn path() -> Option<&'static Path> {
-    LOG.get().map(|log| log.path.as_path())
-}
-
 pub fn enabled() -> bool {
-    LOG.get().is_some()
+    ACTIVE.load(Relaxed)
 }
 
 pub fn event(scope: &str, args: fmt::Arguments<'_>) {
-    let Some(log) = LOG.get() else { return };
+    if !enabled() {
+        return;
+    }
+    let Ok(state) = STATE.try_read() else { return };
+    let Some(log) = &state.log else { return };
     let entry = format!(
         "{:>10.3}s [{scope}] {args}\n",
         log.started.elapsed().as_secs_f64()
     );
-    if matches!(
-        log.sender.try_send(Message::Entry(entry)),
-        Err(TrySendError::Full(_))
-    ) {
-        DROPPED.fetch_add(1, Relaxed);
+    if matches!(log.sender.try_send(entry), Err(TrySendError::Full(_))) {
+        log.dropped.fetch_add(1, Relaxed);
     }
 }

@@ -43,7 +43,7 @@ cargo run --release --locked -- --capture 0 0 --video-path iosurface --seconds 2
 
 macOS may ask for camera permission when opening the input. To check shader output and IOSurface import on a Mac with Metal, run `cargo test --locked -- --include-ignored`. The synthetic mode accepts `nv12`, `yuy2`, `uyvy`, `mjpeg`, and `p010`. Use `--hide-controls` to disable the preview menu during measurements. The window stays open until closed when `--seconds` is omitted.
 
-The preview uses the full window. Press **Esc** to open or close the menu over the video. Use **Fit**, **1:1**, and **Fullscreen** in the menu to change the display. **F11** toggles fullscreen, and **1** toggles scaling. The 1:1 mode centers and crops the image when the window is smaller than the video.
+The preview uses the full window. Press **Esc** or right-click to open its menu. Press **Esc** again to close it. Double-click the preview or press **F11** to toggle fullscreen. Use **Fit** and **1:1** in the menu or press **1** to toggle scaling. The 1:1 mode centers and crops the image when the window is smaller than the video. The pointer hides after two seconds without movement over the preview and reappears when moved.
 
 ## macOS package
 
@@ -75,9 +75,11 @@ Open `target/dist/playport-v<version>-windows-x64.exe` directly. Double-clicking
 
 ### Windows diagnostics logs
 
-Each launch writes a `playport-<timestamp>-<pid>.log` beside the executable. If that folder is unwritable, PlayPort uses `%LOCALAPPDATA%\PlayPort`. Use **Copy diagnostics log path** in **Configure preview** to find the active file.
+PlayPort starts with file logging disabled. Turn on **Record diagnostics log** in the preview menu or in **Configure preview**. The setting takes effect immediately and is remembered across launches. Turning it off closes the current log and keeps the file on disk.
 
-When reporting a black preview, reopen PlayPort, reproduce the issue, leave the preview open for at least 10 seconds, then close the app and attach that session's log. The log includes the selected device and negotiated video mode, sampled Media Foundation callbacks and buffer layouts, rejected-frame reasons, signal changes, and rendering and audio diagnostics. It contains device names and technical metadata. PlayPort writes the log locally without recording video or audio.
+PlayPort writes a `playport-<timestamp>-<pid>.log` beside the executable while logging is enabled. If that folder is unwritable, it uses `%LOCALAPPDATA%\PlayPort`. Use **Copy diagnostics log path** to find the log created most recently in the current run.
+
+When reporting a black preview, enable logging and reopen PlayPort. Reproduce the issue, leave the preview open for at least 10 seconds, then close the app and attach that session's log. The log includes the selected device and negotiated video mode, sampled Media Foundation callbacks and buffer layouts, rejected-frame reasons, signal changes, and rendering and audio diagnostics. It contains device names and technical metadata. PlayPort writes the log locally without recording video or audio.
 
 Run this command from the download folder to check synthetic YUY2 and save a report. Replace `<version>` with the version in the filename. `-Wait` keeps PowerShell waiting for the graphical process to exit.
 

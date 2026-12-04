@@ -104,9 +104,22 @@ jobs:
             throw 'PlayPort.exe is not a Windows GUI executable.'
           }
           $stdout = Join-Path $env:RUNNER_TEMP playport-help.txt
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP "playport-$([guid]::NewGuid())"
           $process = Start-Process -FilePath $executable -WorkingDirectory $env:RUNNER_TEMP -ArgumentList '--help' -Wait -PassThru -RedirectStandardOutput $stdout
           if ($process.ExitCode -ne 0 -or !(Select-String -Path $stdout -Pattern '--list-audio' -Quiet)) {
             throw 'The packaged executable did not print its help text.'
+          }
+          $logs = @(Get-ChildItem -LiteralPath (Split-Path $executable) -Filter "playport-*-$($process.Id).log")
+          $settings = Join-Path $env:LOCALAPPDATA PlayPort
+          if ($logs.Count -ne 0 -or (Test-Path -LiteralPath $settings)) {
+            throw 'The packaged executable wrote diagnostics before the user enabled logging.'
+          }
+          Write-Output 'Verified diagnostics are off by default.'
+          New-Item -ItemType Directory -Path $settings | Out-Null
+          Set-Content -Path (Join-Path $settings diagnostics.json) -Value '{"enabled":true}'
+          $process = Start-Process -FilePath $executable -WorkingDirectory $env:RUNNER_TEMP -ArgumentList '--help' -Wait -PassThru -RedirectStandardOutput $stdout
+          if ($process.ExitCode -ne 0) {
+            throw 'The packaged executable failed with diagnostics enabled.'
           }
           $logs = @(Get-ChildItem -LiteralPath (Split-Path $executable) -Filter "playport-*-$($process.Id).log")
           if ($logs.Count -ne 1) {
@@ -119,6 +132,13 @@ jobs:
             throw "The session log is incomplete.`n$log"
           }
           Write-Output "Verified $($logs[0].Name) beside the executable."
+          Set-Content -Path (Join-Path $settings diagnostics.json) -Value '{"enabled":false}'
+          $process = Start-Process -FilePath $executable -WorkingDirectory $env:RUNNER_TEMP -ArgumentList '--help' -Wait -PassThru -RedirectStandardOutput $stdout
+          $logs = @(Get-ChildItem -LiteralPath (Split-Path $executable) -Filter "playport-*-$($process.Id).log")
+          if ($process.ExitCode -ne 0 -or $logs.Count -ne 0) {
+            throw 'The packaged executable did not honor the saved diagnostics opt-out.'
+          }
+          Write-Output 'Verified the saved diagnostics opt-out.'
       - name: Upload the Windows executable
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

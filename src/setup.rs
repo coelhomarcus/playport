@@ -56,17 +56,7 @@ impl Profile {
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
-        let directory = path
-            .parent()
-            .filter(|path| !path.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        fs::create_dir_all(directory)?;
-        let mut file = tempfile::NamedTempFile::new_in(directory)?;
-        serde_json::to_writer_pretty(&mut file, self)?;
-        writeln!(file)?;
-        file.as_file().sync_all()?;
-        file.persist(path)?;
-        Ok(())
+        save_json(path, self)
     }
 
     pub fn audio_options(&self) -> Result<Option<audio::Options>> {
@@ -83,6 +73,20 @@ impl Profile {
             delay_ms: 0,
         }))
     }
+}
+
+pub fn save_json(path: &Path, value: &impl Serialize) -> Result<()> {
+    let directory = path
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(directory)?;
+    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    serde_json::to_writer_pretty(&mut file, value)?;
+    writeln!(file)?;
+    file.as_file().sync_all()?;
+    file.persist(path)?;
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -248,19 +252,9 @@ impl Setup {
             {
                 self.refresh = true;
             }
-            #[cfg(target_os = "windows")]
-            if let Some(path) = crate::diagnostics::path() {
-                if ui
-                    .button("Copy diagnostics log path")
-                    .on_hover_text(path.to_string_lossy())
-                    .clicked()
-                {
-                    ui.ctx().copy_text(path.to_string_lossy().into_owned());
-                }
-            } else {
-                ui.weak("Could not create a diagnostics log.");
-            }
         });
+        #[cfg(target_os = "windows")]
+        crate::diagnostics::controls(ui);
     }
 
     fn draw_inputs(&mut self, ui: &mut egui::Ui) {

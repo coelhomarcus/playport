@@ -21,6 +21,7 @@ mod metrics;
 #[cfg(target_os = "macos")]
 mod permission;
 mod present;
+mod preview_pointer;
 mod setup;
 mod signal;
 mod ui;
@@ -41,7 +42,7 @@ use crossbeam_queue::ArrayQueue;
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
-    event::{ElementState, WindowEvent},
+    event::{ElementState, MouseButton, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     keyboard::{Key, NamedKey},
     window::{Fullscreen, Window, WindowId},
@@ -118,7 +119,8 @@ Optional preview audio
 --sdr-surface-10bit selects RGB10A2 sRGB output when available
 --hlg-to-pq converts an HLG source for a PQ surface
 iosurface requires native NV12 capture on macOS
-Esc opens or closes preview controls · F11 toggles fullscreen · 1 toggles 1:1 scaling";
+Esc or right-click opens preview controls · Esc closes them
+Double-click or F11 toggles fullscreen · 1 toggles 1:1 scaling";
 
 fn parse_args() -> Result<Command> {
     let mut args = std::env::args().skip(1).peekable();
@@ -383,6 +385,7 @@ struct App {
     fullscreen: bool,
     preview_menu_enabled: bool,
     menu_open: bool,
+    pointer: preview_pointer::Pointer,
     ui_dirty: bool,
     occluded_since: Option<Instant>,
     occluded_total: Duration,
@@ -463,6 +466,7 @@ impl App {
     }
 
     fn redraw(&mut self) -> Result<()> {
+        let was_logging = diagnostics::enabled();
         let status = if self.menu_open {
             self.preview_status()
         } else {
@@ -499,11 +503,25 @@ impl App {
                 .then_some(&mut change_devices),
             },
         )?;
-        self.ui_dirty |= was_menu_open != self.menu_open;
+        if was_menu_open != self.menu_open {
+            self.pointer.reset(Instant::now());
+            self.ui_dirty = true;
+        }
         if was_fullscreen != self.fullscreen {
             presenter
                 .window
                 .set_fullscreen(self.fullscreen.then_some(Fullscreen::Borderless(None)));
+        }
+        if was_logging != diagnostics::enabled() {
+            self.next_diagnostics = None;
+            if diagnostics::enabled() {
+                diagnostics::event("renderer", format_args!("{}", presenter.description));
+                diagnostics::event("application", format_args!("{}", self.preview_status()));
+                if self.started.is_some() {
+                    self.log_video_progress("Logging enabled");
+                    self.next_diagnostics = Some(Instant::now() + Duration::from_secs(5));
+                }
+            }
         }
         if let Some(mix) = mix
             && Some(mix) != previous_mix
@@ -724,6 +742,7 @@ impl App {
         self.setup = Some(setup);
         self.update_title();
         self.menu_open = false;
+        self.pointer.reset(Instant::now());
         self.ui_dirty = true;
         if scan {
             self.load_catalog()?;
@@ -734,6 +753,7 @@ impl App {
     fn close_setup(&mut self) {
         if let Some(setup) = self.setup.take() {
             self.cached_catalog = setup.catalog;
+            self.pointer.reset(Instant::now());
         }
         self.update_title();
         self.ui_dirty = true;
@@ -1167,11 +1187,11 @@ impl ApplicationHandler<Event> for App {
         };
         if self.setup.is_none()
             && self.preview_menu_enabled
-            && let WindowEvent::KeyboardInput { event, .. } = &event
-            && event.logical_key == Key::Named(NamedKey::Escape)
+            && let Some(toggle) = preview_pointer::menu_toggle(&event, self.menu_open)
         {
-            if event.state == ElementState::Pressed && !event.repeat {
+            if toggle {
                 self.menu_open = !self.menu_open;
+                self.pointer.reset(Instant::now());
                 self.ui_dirty = true;
             }
             return;
@@ -1179,6 +1199,27 @@ impl ApplicationHandler<Event> for App {
         self.ui_dirty |= presenter.window_event(&event);
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CursorMoved { position, .. } => self.pointer.moved(
+                position.to_logical(presenter.window.scale_factor()),
+                Instant::now(),
+            ),
+            WindowEvent::CursorLeft { .. } | WindowEvent::Focused(false) => {
+                self.pointer = preview_pointer::Pointer::default();
+                presenter.set_cursor_hidden(false);
+            }
+            WindowEvent::MouseInput {
+                button: MouseButton::Left,
+                state,
+                ..
+            } if self.setup.is_none() && !self.menu_open => {
+                if self.pointer.button(state, Instant::now()) {
+                    self.fullscreen = !self.fullscreen;
+                    presenter
+                        .window
+                        .set_fullscreen(self.fullscreen.then_some(Fullscreen::Borderless(None)));
+                    self.ui_dirty = true;
+                }
+            }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 presenter.resize_pending = true;
                 self.ui_dirty = true;
@@ -1289,8 +1330,14 @@ impl ApplicationHandler<Event> for App {
             event_loop.exit();
             return;
         }
+        let cursor_deadline = if self.setup.is_none() && !self.menu_open {
+            self.pointer.deadline()
+        } else {
+            None
+        };
         let mut next_wake = deadline
             .into_iter()
+            .chain(cursor_deadline.filter(|&at| at > now))
             .chain(self.started.map(|_| now + Duration::from_millis(200)))
             .chain(
                 (self.pending_video.is_some() || self.retiring_audio.is_some())
@@ -1308,7 +1355,8 @@ impl ApplicationHandler<Event> for App {
                     }),
             )
             .min();
-        if let Some(presenter) = &self.presenter {
+        if let Some(presenter) = &mut self.presenter {
+            presenter.set_cursor_hidden(cursor_deadline.is_some_and(|at| at <= now));
             if presenter.in_flight {
                 if let Err(error) = presenter.poll() {
                     self.fail(event_loop, error);
@@ -1376,13 +1424,7 @@ fn main() -> Result<()> {
     #[cfg(target_os = "windows")]
     attach_diagnostic_console();
     #[cfg(target_os = "windows")]
-    let _diagnostics = match diagnostics::Session::start() {
-        Ok(session) => Some(session),
-        Err(error) => {
-            eprintln!("Could not start PlayPort diagnostics: {error:#}");
-            None
-        }
-    };
+    let _diagnostics = diagnostics::Session::start();
     let result = run();
     match &result {
         Ok(()) => diagnostics::event(
@@ -1529,6 +1571,7 @@ fn run() -> Result<()> {
         fullscreen: false,
         preview_menu_enabled,
         menu_open: false,
+        pointer: preview_pointer::Pointer::default(),
         ui_dirty: true,
         occluded_since: None,
         occluded_total: Duration::ZERO,

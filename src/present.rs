@@ -91,6 +91,7 @@ pub struct Presenter {
     context: egui::Context,
     logo: egui::TextureHandle,
     ui: egui_winit::State,
+    cursor_hidden: bool,
     renderer: Renderer,
     pub in_flight: bool,
     last_video_submit: Option<Instant>,
@@ -197,6 +198,11 @@ fn preview_menu(context: &egui::Context, logo: &egui::TextureHandle, controls: &
                         ui.separator();
                         ui.heading("Audio");
                         ui::draw_mix(ui, mix);
+                    }
+                    #[cfg(target_os = "windows")]
+                    {
+                        ui.separator();
+                        crate::diagnostics::controls(ui);
                     }
                     ui.separator();
                     ui.horizontal_wrapped(|ui| {
@@ -323,6 +329,7 @@ impl Presenter {
             context,
             logo,
             ui,
+            cursor_hidden: false,
             renderer,
             in_flight: false,
             last_video_submit: None,
@@ -340,6 +347,13 @@ impl Presenter {
 
     pub fn window_event(&mut self, event: &WindowEvent) -> bool {
         self.ui.on_window_event(&self.window, event).repaint
+    }
+
+    pub fn set_cursor_hidden(&mut self, hidden: bool) {
+        if self.cursor_hidden != hidden {
+            self.cursor_hidden = hidden;
+            self.window.set_cursor_visible(!hidden);
+        }
     }
 
     pub fn poll(&self) -> Result<()> {
@@ -458,6 +472,9 @@ impl Presenter {
             .viewport_output
             .get(&egui::ViewportId::ROOT)
             .and_then(|viewport| Instant::now().checked_add(viewport.repaint_delay));
+        if self.cursor_hidden && !showing_setup && !*controls.menu_open {
+            output.platform_output.cursor_icon = egui::CursorIcon::None;
+        }
         self.ui
             .handle_platform_output(&self.window, output.platform_output);
         let screen = ScreenDescriptor {
