@@ -143,8 +143,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         working-directory: packages
         run: |
+          ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq '.object | [.type, .sha] | @tsv')
+          read -r kind sha <<< "$ref"
+          if [[ "$kind" == tag ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq .message > release-notes.md
+          else
+            gh api "repos/$GITHUB_REPOSITORY/git/commits/$sha" --jq .message > release-notes.md
+          fi
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --latest --notes-from-tag --title "PlayPort $GITHUB_REF_NAME" \
+            --verify-tag --latest --notes-file release-notes.md --title "PlayPort $GITHUB_REF_NAME" \
             "playport-$GITHUB_REF_NAME-macos-universal.zip" \
             "playport-$GITHUB_REF_NAME-windows-x64.zip" \
             SHA256SUMS
