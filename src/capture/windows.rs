@@ -344,14 +344,14 @@ pub fn list() -> Result<()> {
         let source = match CaptureSource::activate(device) {
             Ok(source) => source,
             Err(error) => {
-                println!("  enumeração indisponível ({error:#})");
+                println!("  enumeration is unavailable ({error:#})");
                 continue;
             }
         };
         let reader = match source.reader(None) {
             Ok(reader) => reader,
             Err(error) => {
-                println!("  enumeração indisponível ({error:#})");
+                println!("  enumeration is unavailable ({error:#})");
                 continue;
             }
         };
@@ -367,14 +367,14 @@ pub fn list() -> Result<()> {
                             .map(tuple)
                             .unwrap_or_default();
                         println!(
-                            "  {index}  {width}×{height} {}/{} fps · indisponível ({error})",
+                            "  {index}  {width}×{height} {}/{} fps · unavailable ({error})",
                             rate.0, rate.1
                         );
                     }
                 },
                 Err(error) if error.code() == MF_E_NO_MORE_TYPES => break,
                 Err(error) => {
-                    println!("  enumeração interrompida ({error})");
+                    println!("  enumeration stopped ({error})");
                     break;
                 }
             }
@@ -588,7 +588,7 @@ impl IMFSourceReaderCallback_Impl for ReaderCallback_Impl {
                         return Err(error).context("read Media Foundation video sample");
                     }
                     if previous == 0 {
-                        eprintln!("Quadro de vídeo descartado · {error:#}");
+                        eprintln!("Video frame discarded · {error:#}");
                     }
                 }
             }
@@ -630,7 +630,7 @@ pub fn run(selection: Selection<'_>, context: &Context) -> Result<()> {
                 && MediaFoundation::initialize()
                     .is_ok_and(|_runtime| profile_disconnected(selection)))
         {
-            error.context(DeviceUnavailable("dispositivo de vídeo desconectado"))
+            error.context(DeviceUnavailable("video device disconnected"))
         } else {
             error
         }
@@ -657,9 +657,7 @@ fn run_capture(selection: Selection<'_>, context: &Context) -> Result<()> {
             .into_iter()
             .find(|candidate| device_id(candidate).is_ok_and(|id| id == device)),
     }
-    .ok_or(DeviceUnavailable(
-        "entrada de vídeo selecionada indisponível",
-    ))?;
+    .ok_or(DeviceUnavailable("selected video input is unavailable"))?;
     let label = name(&device)?;
     let source =
         CaptureSource::activate(&device).with_context(|| format!("open video device {label:?}"))?;
@@ -745,7 +743,7 @@ fn run_capture(selection: Selection<'_>, context: &Context) -> Result<()> {
                             next_presence_check = now + Duration::from_secs(1);
                             if profile_disconnected(selection) {
                                 return Err(DeviceUnavailable(
-                                    "dispositivo removido durante a espera por um quadro",
+                                    "device removed while waiting for a frame",
                                 )
                                 .into());
                             }

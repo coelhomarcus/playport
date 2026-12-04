@@ -194,7 +194,7 @@ pub fn list() -> Result<()> {
                 match native.mode() {
                     Ok(mode) => println!("  {index}  {mode}"),
                     Err(error) => println!(
-                        "  {index}  {}×{} {} {} · indisponível ({error})",
+                        "  {index}  {}×{} {} {} · unavailable ({error})",
                         size.width,
                         size.height,
                         String::from_utf8_lossy(&raw),
@@ -592,7 +592,7 @@ pub fn run(selection: Selection<'_>, context: &Context) -> Result<()> {
                     .iter()
                     .any(|candidate| unsafe { candidate.uniqueID() }.to_string() == device)
             {
-                error.context(DeviceUnavailable("dispositivo de vídeo desconectado"))
+                error.context(DeviceUnavailable("video device disconnected"))
             } else {
                 error
             }
@@ -618,7 +618,7 @@ fn start(selection: Selection<'_>, context: &Context) -> Result<()> {
             let device = available
                 .iter()
                 .find(|candidate| unsafe { candidate.uniqueID() }.to_string() == device)
-                .ok_or(DeviceUnavailable("entrada de vídeo salva indisponível"))?;
+                .ok_or(DeviceUnavailable("saved video input is unavailable"))?;
             let mode = modes(&device)
                 .into_iter()
                 .find(|native| {
@@ -727,7 +727,7 @@ fn start(selection: Selection<'_>, context: &Context) -> Result<()> {
             while !context.stop.load(Relaxed) && !delegate.ivars().failed.load(Relaxed) {
                 if !device.isConnected() || !session.isRunning() {
                     return Err(DeviceUnavailable(
-                        "dispositivo desconectado ou sessão de captura interrompida",
+                        "device disconnected or capture session stopped",
                     )
                     .into());
                 }

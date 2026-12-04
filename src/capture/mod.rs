@@ -161,7 +161,7 @@ pub fn synthetic(
             ..Color::default()
         };
         let publisher = context.publisher(mode.clone())?;
-        context.configured("Padrão sintético MJPEG".into(), &mode, mode.clone());
+        context.configured("Synthetic MJPEG pattern".into(), &mode, mode.clone());
         return run_synthetic(context, &mode, |_, timestamp| {
             let arrival = Instant::now();
             publisher.record_arrival(arrival);
@@ -229,16 +229,16 @@ pub fn synthetic(
         }
     }
     let name = match exercise {
-        Some(SyntheticExercise::Signal) => "Exercício sintético de sinal",
-        Some(SyntheticExercise::Disconnect) => "Exercício sintético de reconexão",
-        None => "Padrão sintético",
+        Some(SyntheticExercise::Signal) => "Synthetic signal exercise",
+        Some(SyntheticExercise::Disconnect) => "Synthetic reconnection exercise",
+        None => "Synthetic pattern",
     };
     context.configured(name.into(), &mode, mode.clone());
     run_synthetic(context, &mode, |step, mut timestamp| {
         if matches!(exercise, Some(SyntheticExercise::Disconnect))
             && ((context.generation == 1 && step >= 120) || context.generation == 2)
         {
-            return Err(DeviceUnavailable("desconexão simulada").into());
+            return Err(DeviceUnavailable("simulated disconnection").into());
         }
         let step = if matches!(exercise, Some(SyntheticExercise::Signal)) {
             match step {
@@ -386,7 +386,7 @@ pub fn synthetic_hdr(context: &Context, transfer: HdrTransfer) -> Result<()> {
         }
     }
     context.configured(
-        format!("Padrão sintético HDR {}", transfer.name()),
+        format!("Synthetic HDR pattern {}", transfer.name()),
         &mode,
         mode.clone(),
     );

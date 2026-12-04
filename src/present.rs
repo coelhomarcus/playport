@@ -162,7 +162,7 @@ pub fn draw_mix(ui: &mut egui::Ui, mix: &mut crate::audio::Mix) {
             .text("Volume")
             .suffix("%"),
     );
-    ui.checkbox(&mut mix.muted, "Silenciar");
+    ui.checkbox(&mut mix.muted, "Mute");
 }
 
 impl Presenter {
@@ -389,10 +389,10 @@ impl Presenter {
             } else if controls.show_toolbar {
                 let panel = egui::Panel::top("playport_controls").show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        ui.selectable_value(controls.one_to_one, false, "Ajustar");
+                        ui.selectable_value(controls.one_to_one, false, "Fit");
                         ui.selectable_value(controls.one_to_one, true, "1:1");
                         if ui
-                            .selectable_label(*controls.fullscreen, "Tela cheia")
+                            .selectable_label(*controls.fullscreen, "Fullscreen")
                             .clicked()
                         {
                             *controls.fullscreen = !*controls.fullscreen;
@@ -402,7 +402,7 @@ impl Presenter {
                             draw_mix(ui, mix);
                         }
                         if let Some(change) = controls.change_devices.as_deref_mut()
-                            && ui.button("Dispositivos").clicked()
+                            && ui.button("Devices").clicked()
                         {
                             *change = true;
                         }

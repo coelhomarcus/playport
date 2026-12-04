@@ -22,12 +22,12 @@ pub enum State {
 impl State {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Waiting => "Aguardando imagem",
+            Self::Waiting => "Waiting for video",
             Self::Live => "",
-            Self::NoSignal => "Sem sinal de vídeo",
-            Self::NoValidFrame => "Sem quadros válidos recentes",
-            Self::StillImage => "Imagem sem alterações detectadas",
-            Self::RepeatedTimestamp => "Timestamp da fonte repetido",
+            Self::NoSignal => "No video signal",
+            Self::NoValidFrame => "No recent valid frames",
+            Self::StillImage => "No change detected in the image",
+            Self::RepeatedTimestamp => "Repeated source timestamp",
         }
     }
 }

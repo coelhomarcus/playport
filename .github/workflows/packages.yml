@@ -99,8 +99,17 @@ jobs:
         run: |
           $smokeDir = Join-Path $env:RUNNER_TEMP playport-smoke
           Expand-Archive -Path "target/dist/playport-v${env:PACKAGE_VERSION}-windows-x64.zip" -DestinationPath $smokeDir
-          & (Join-Path $smokeDir PlayPort.exe) --help
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $executable = Join-Path $smokeDir PlayPort.exe
+          $bytes = [System.IO.File]::ReadAllBytes($executable)
+          $pe = [BitConverter]::ToInt32($bytes, 0x3c)
+          if ([BitConverter]::ToUInt16($bytes, ($pe + 0x5c)) -ne 2) {
+            throw 'PlayPort.exe is not a Windows GUI executable.'
+          }
+          $stdout = Join-Path $smokeDir help.txt
+          $process = Start-Process -FilePath $executable -ArgumentList '--help' -Wait -PassThru -RedirectStandardOutput $stdout
+          if ($process.ExitCode -ne 0 -or !(Select-String -Path $stdout -Pattern '--list-audio' -Quiet)) {
+            throw 'The packaged executable did not print its help text.'
+          }
       - name: Upload the Windows archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -135,8 +144,7 @@ jobs:
         working-directory: packages
         run: |
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --latest --generate-notes --title "PlayPort $GITHUB_REF_NAME" \
-            --notes "Download the versioned ZIP for your platform, extract it, and open PlayPort." \
+            --verify-tag --latest --notes-from-tag --title "PlayPort $GITHUB_REF_NAME" \
             "playport-$GITHUB_REF_NAME-macos-universal.zip" \
             "playport-$GITHUB_REF_NAME-windows-x64.zip" \
             SHA256SUMS

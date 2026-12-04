@@ -36,11 +36,11 @@ impl Profile {
     pub fn path() -> Result<PathBuf> {
         #[cfg(target_os = "macos")]
         let directory = env::home_dir()
-            .context("diretório pessoal indisponível")?
+            .context("home directory is unavailable")?
             .join("Library/Application Support");
         #[cfg(target_os = "windows")]
         let directory =
-            PathBuf::from(env::var_os("LOCALAPPDATA").context("LOCALAPPDATA indisponível")?);
+            PathBuf::from(env::var_os("LOCALAPPDATA").context("LOCALAPPDATA is unavailable")?);
         Ok(directory.join("PlayPort/profile.json"))
     }
 
@@ -103,7 +103,7 @@ impl Catalog {
     pub fn load_video(active: Option<&DeviceModes>) -> Self {
         let mut messages = Vec::new();
         let video = capture::catalog(active).unwrap_or_else(|error| {
-            messages.push(format!("Entradas de vídeo indisponíveis · {error:#}"));
+            messages.push(format!("Video inputs are unavailable · {error:#}"));
             Vec::new()
         });
         Self {
@@ -118,12 +118,10 @@ impl AudioCatalog {
     pub fn load() -> Self {
         let mut messages = Vec::new();
         let mut endpoints = |input| {
-            let mut available = vec![("default".into(), "Padrão do sistema".into())];
+            let mut available = vec![("default".into(), "System default".into())];
             match audio::catalog(input) {
                 Ok(devices) => available.extend(devices),
-                Err(error) => {
-                    messages.push(format!("Dispositivos de áudio indisponíveis · {error:#}"))
-                }
+                Err(error) => messages.push(format!("Audio devices are unavailable · {error:#}")),
             }
             available
         };
@@ -182,10 +180,8 @@ impl Setup {
             if let Some(selection) = self.selection() {
                 self.start = Some(selection);
             } else {
-                self.message = Some(
-                    "A entrada ou o modo salvo está indisponível. Selecione uma configuração."
-                        .into(),
-                );
+                self.message =
+                    Some("The saved input or mode is unavailable. Choose a configuration.".into());
             }
         }
     }
@@ -214,8 +210,8 @@ impl Setup {
     }
 
     pub fn draw(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Configurar prévia");
-        if self.allow_cancel && ui.button("Voltar à prévia").clicked() {
+        ui.heading("Configure preview");
+        if self.allow_cancel && ui.button("Back to preview").clicked() {
             self.cancel = true;
         }
         if let Some(message) = &self.message {
@@ -223,13 +219,13 @@ impl Setup {
         }
         let Some(catalog) = &self.catalog else {
             ui.spinner();
-            ui.label("Buscando dispositivos…");
+            ui.label("Looking for devices…");
             return;
         };
         for message in &catalog.messages {
             ui.label(message);
         }
-        ui.label("Entrada de vídeo");
+        ui.label("Video input");
         let previous = self.video_id.clone();
         choose(
             ui,
@@ -254,9 +250,9 @@ impl Setup {
                 .filter(|mode| mode.color.hdr_transfer().is_none())
                 .map(|mode| (profile_mode_key(mode), mode.to_string()))
                 .collect();
-            ui.label("Modo de vídeo");
+            ui.label("Video mode");
             if modes.is_empty() {
-                ui.label("Nenhum modo SDR disponível.");
+                ui.label("No SDR mode available.");
             } else {
                 choose(
                     ui,
@@ -269,14 +265,14 @@ impl Setup {
             }
         }
         ui.add_space(8.0);
-        ui.checkbox(&mut self.use_audio, "Monitorar áudio");
+        ui.checkbox(&mut self.use_audio, "Monitor audio");
         if self.use_audio
             && let Some(audio) = &catalog.audio
         {
             for message in &audio.messages {
                 ui.label(message);
             }
-            ui.label("Entrada de áudio");
+            ui.label("Audio input");
             choose(
                 ui,
                 "setup input",
@@ -286,7 +282,7 @@ impl Setup {
                     .iter()
                     .map(|(id, label)| (id.as_str(), label.as_str())),
             );
-            ui.label("Saída de áudio");
+            ui.label("Audio output");
             choose(
                 ui,
                 "setup output",
@@ -297,29 +293,29 @@ impl Setup {
                     .map(|(id, label)| (id.as_str(), label.as_str())),
             );
         } else if self.use_audio {
-            ui.label("Buscando dispositivos de áudio…");
+            ui.label("Looking for audio devices…");
         }
         if self.use_audio {
             ui.horizontal(|ui| crate::present::draw_mix(ui, &mut self.mix));
         }
         ui.add_space(8.0);
-        ui.checkbox(&mut self.auto_open, "Reabrir esta prévia ao iniciar");
+        ui.checkbox(&mut self.auto_open, "Reopen this preview at startup");
         let selection = self.selection();
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(
                     selection.is_some(),
                     egui::Button::new(if self.allow_cancel {
-                        "Aplicar"
+                        "Apply"
                     } else {
-                        "Abrir prévia"
+                        "Open preview"
                     }),
                 )
                 .clicked()
             {
                 self.start = selection;
             }
-            if ui.button("Atualizar dispositivos").clicked() {
+            if ui.button("Refresh devices").clicked() {
                 self.refresh = true;
             }
         });
@@ -334,9 +330,9 @@ fn choose<'a>(
 ) {
     let caption = choices.clone().find(|&(id, _)| id == selected).map_or(
         if selected.is_empty() {
-            "Selecionar"
+            "Select"
         } else {
-            "Seleção indisponível"
+            "Selection unavailable"
         },
         |(_, label)| label,
     );
@@ -364,8 +360,8 @@ mod tests {
         let path = directory.path().join("settings/profile.json");
         assert_eq!(Profile::load(&path)?, None);
         let mut profile = Profile {
-            video_device: "dispositivo α".into(),
-            video_mode: "modo 1280 × 720".into(),
+            video_device: "device α".into(),
+            video_mode: "mode 1280 × 720".into(),
             audio_input: None,
             audio_output: Some("default".into()),
             mix: audio::Mix {

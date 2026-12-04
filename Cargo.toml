@@ -1,6 +1,6 @@
 [package]
 name = "playport"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 rust-version = "1.99"
 publish = false
@@ -39,6 +39,6 @@ wgpu = { version = "=30.0.2", default-features = false, features = ["metal"] }
 [target.'cfg(target_os = "windows")'.dependencies]
 wgpu = { version = "=30.0.2", default-features = false, features = ["dx12"] }
 windows = { version = "=0.62.2", features = [
-    "Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_System_Com",
+    "Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Console",
 ] }
 windows-core = "=0.62.2"

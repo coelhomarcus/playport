@@ -69,7 +69,7 @@ impl Endpoint {
 }
 
 pub fn list() -> Result<()> {
-    for (direction, input) in [("Entrada", true), ("Saída", false)] {
+    for (direction, input) in [("Input", true), ("Output", false)] {
         println!("{direction}");
         for (id, name) in catalog(input)? {
             println!("  {id}  {name}");
@@ -320,9 +320,9 @@ fn run(
             }
             retry_at = now;
             if request.enabled {
-                status("Abrindo áudio");
+                status("Opening audio");
             } else {
-                status("Áudio desativado");
+                status("Audio disabled");
             }
         }
         if let Some(active) = &mut running
@@ -350,11 +350,11 @@ fn run(
             match result {
                 Ok(active) => {
                     generation += 1;
-                    status(&format!("Áudio ativo · {}", active.format));
+                    status(&format!("Audio active · {}", active.format));
                     running = Some(active);
                 }
                 Err(error) => {
-                    status(&format!("Áudio aguardando · {error:#}"));
+                    status(&format!("Audio waiting · {error:#}"));
                     retry_at = Instant::now() + RETRY;
                 }
             }
@@ -481,7 +481,7 @@ fn open(
     output_stream.play().context("start audio output")?;
     input_stream.play().context("start audio input")?;
     let conversion = if channels != output_channels {
-        "mono→estéreo"
+        "mono→stereo"
     } else {
         "canais preservados"
     };
@@ -516,10 +516,10 @@ fn open(
 impl Running {
     fn problem(&mut self, now: Instant) -> Option<&'static str> {
         let reason = match self.stats.fault.load(Acquire) {
-            1 => Some("Áudio desconectado · nova tentativa"),
-            2 => Some("Rota ou configuração de áudio mudou · nova tentativa"),
-            3 => Some("Erro no fluxo de áudio · nova tentativa"),
-            4 => Some("Desconexão de áudio simulada · nova tentativa"),
+            1 => Some("Audio disconnected · retrying"),
+            2 => Some("Audio route or configuration changed · retrying"),
+            3 => Some("Audio stream error · retrying"),
+            4 => Some("Simulated audio disconnection · retrying"),
             _ => None,
         };
         if reason.is_some() {
@@ -536,7 +536,7 @@ impl Running {
         self.observed_frames = (input, output);
         self.poll_clocks(now);
         (now.duration_since(self.observed_at.0.min(self.observed_at.1)) > OPEN_TIMEOUT)
-            .then_some("Callbacks de áudio interrompidos · nova tentativa")
+            .then_some("Audio callbacks stopped · retrying")
     }
 
     fn poll_clocks(&mut self, now: Instant) {

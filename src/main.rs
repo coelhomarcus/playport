@@ -1,3 +1,5 @@
+#![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
+
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 compile_error!("PlayPort currently targets Windows and macOS.");
 
@@ -88,24 +90,24 @@ enum Command {
     Help,
 }
 
-const HELP: &str = "PlayPort — diagnóstico de vídeo
-  playport [--setup] [--profile arquivo]
+const HELP: &str = "PlayPort — video diagnostics
+  playport [--setup] [--profile file]
   playport --list
   playport --list-audio
-  playport --capture <dispositivo> <modo> [--video-path upload|iosurface] [--preview-p010|--capture-hdr pq|hlg] [--seconds N] [--report arquivo] [--hide-controls]
-  playport --synthetic [nv12|yuy2|uyvy|mjpeg|p010|hdr-pq|hdr-hlg|signal|reconnect] [--seconds N] [--report arquivo] [--hide-controls]
+  playport --capture <device> <mode> [--video-path upload|iosurface] [--preview-p010|--capture-hdr pq|hlg] [--seconds N] [--report file] [--hide-controls]
+  playport --synthetic [nv12|yuy2|uyvy|mjpeg|p010|hdr-pq|hdr-hlg|signal|reconnect] [--seconds N] [--report file] [--hide-controls]
 
-Áudio opcional nas prévias
+Optional preview audio
   --audio-input ID|default --audio-output ID|default
   --audio-alternate ID|default --audio-volume 0..100 --audio-muted --audio-exercise
   --audio-bypass --audio-delay-ms N
-  M silencia/reativa som · A ativa/desativa · O alterna saídas · R reabre áudio
-  C abre a seleção de dispositivos na prévia por perfil
+  M toggles mute · A toggles monitoring · O switches outputs · R reopens audio
+  C opens device selection in a profile preview
 
---sdr-surface-10bit seleciona saída sRGB RGB10A2 quando disponível
---hlg-to-pq converte uma fonte HLG para uma superfície PQ
-iosurface requer captura NV12 nativa no macOS
-F11 tela cheia · Esc sair da tela cheia · 1 alternar 1:1 · Tab alternar controles";
+--sdr-surface-10bit selects RGB10A2 sRGB output when available
+--hlg-to-pq converts an HLG source for a PQ surface
+iosurface requires native NV12 capture on macOS
+F11 toggles fullscreen · Esc exits fullscreen · 1 toggles 1:1 scaling · Tab toggles controls";
 
 fn parse_args() -> Result<Command> {
     let mut args = std::env::args().skip(1).peekable();
@@ -398,7 +400,7 @@ impl App {
             match profile.save(path) {
                 Ok(()) => self.profile_dirty = false,
                 Err(error) => {
-                    let message = format!("Perfil não salvo · {error:#}");
+                    let message = format!("Profile was not saved · {error:#}");
                     eprintln!("{message}");
                     self.profile_status = Some(message);
                 }
@@ -412,8 +414,8 @@ impl App {
         };
         let mut status = match (&self.mode, &self.source_name) {
             (Some(mode), Some(name)) => format!("{name} · {mode}"),
-            _ if self.video_recovering => "Aguardando reconexão da entrada de vídeo…".into(),
-            _ => "Abrindo a entrada de vídeo…".into(),
+            _ if self.video_recovering => "Waiting for the video input to reconnect…".into(),
+            _ => "Opening the video input…".into(),
         };
         if self.mode.is_some() && self.video_signal != signal::State::Live {
             status.push_str(" · ");
@@ -425,9 +427,9 @@ impl App {
             .is_some_and(|mode| mode.packing == Packing::P010)
         {
             status.push_str(if matches!(self.display_output, DisplayOutput::Sdr10) {
-                " · Superfície sRGB de 10 bits"
+                " · 10-bit sRGB surface"
             } else {
-                " · Saída SDR de 8 bits"
+                " · 8-bit SDR output"
             });
         }
         if !self.audio_status.is_empty() {
@@ -598,7 +600,7 @@ impl App {
             Ok(options) => options,
             Err(error) => {
                 if let Some(setup) = &mut self.setup {
-                    setup.message = Some(format!("Configuração de áudio inválida · {error:#}"));
+                    setup.message = Some(format!("Invalid audio configuration · {error:#}"));
                 }
                 self.ui_dirty = true;
                 return Ok(());
@@ -733,7 +735,7 @@ impl App {
                 self.audio_revision,
             ) {
                 Ok(monitor) => self.audio = Some(monitor),
-                Err(error) => self.audio_status = format!("Áudio indisponível · {error:#}"),
+                Err(error) => self.audio_status = format!("Audio is unavailable · {error:#}"),
             }
             self.ui_dirty = true;
         }
@@ -742,16 +744,16 @@ impl App {
 
     fn window_title(&self) -> &'static str {
         if self.setup.is_some() {
-            return "PlayPort · Configurar prévia";
+            return "PlayPort · Configure preview";
         }
         if self.video_recovering {
-            return "PlayPort · Aguardando reconexão do vídeo";
+            return "PlayPort · Waiting for video to reconnect";
         }
         match self.display_output {
-            DisplayOutput::HlgAsPq => "PlayPort · HLG para PQ",
+            DisplayOutput::HlgAsPq => "PlayPort · HLG to PQ",
             DisplayOutput::Hdr(HdrTransfer::Pq) => "PlayPort · HDR PQ",
             DisplayOutput::Hdr(HdrTransfer::Hlg) => "PlayPort · HDR HLG",
-            _ => "PlayPort · Diagnóstico de vídeo",
+            _ => "PlayPort · Video diagnostics",
         }
     }
 
@@ -960,7 +962,7 @@ impl ApplicationHandler<Event> for App {
                     return;
                 }
                 eprintln!(
-                    "Geração de vídeo {generation}\nSolicitado {requested}\nNegociado {effective}"
+                    "Video generation {generation}\nRequested {requested}\nNegotiated {effective}"
                 );
                 self.started = Some(started);
                 self.source_name = Some(source);
@@ -983,13 +985,13 @@ impl ApplicationHandler<Event> for App {
                 {
                     self.save_profile();
                     if !self.video_recovering {
-                        eprintln!("Vídeo indisponível, aguardando reconexão · {error:#}");
+                        eprintln!("Video unavailable, waiting to reconnect · {error:#}");
                     }
                     self.video_recovering = true;
                     self.video_retry_at = Some(Instant::now() + Duration::from_secs(1));
                     self.stop_video();
                     if let Some(setup) = &mut self.setup {
-                        setup.message = Some(format!("Vídeo indisponível · {error:#}"));
+                        setup.message = Some(format!("Video is unavailable · {error:#}"));
                     }
                     return;
                 }
@@ -997,7 +999,7 @@ impl ApplicationHandler<Event> for App {
                     self.video_recovering = false;
                     self.video_retry_at = None;
                     self.stop_video();
-                    let error = format!("Falha na prévia de vídeo · {error:#}");
+                    let error = format!("Video preview failed · {error:#}");
                     eprintln!("{error}");
                     if let Some(setup) = &mut self.setup {
                         setup.message = Some(error);
@@ -1183,7 +1185,41 @@ impl ApplicationHandler<Event> for App {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn attach_diagnostic_console() {
+    use windows::Win32::System::Console::{
+        ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
+        SetStdHandle,
+    };
+
+    if std::env::args_os().nth(1).is_none() {
+        return;
+    }
+    // Keep redirected output from the launcher. Attach only to an existing parent console.
+    unsafe {
+        let output = [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(|kind| {
+            (
+                kind,
+                GetStdHandle(kind)
+                    .ok()
+                    .filter(|handle| !handle.is_invalid()),
+            )
+        });
+        if output.iter().any(|(_, handle)| handle.is_none())
+            && AttachConsole(ATTACH_PARENT_PROCESS).is_ok()
+        {
+            for (kind, handle) in output {
+                if let Some(handle) = handle {
+                    let _ = SetStdHandle(kind, handle);
+                }
+            }
+        }
+    }
+}
+
 fn main() -> Result<()> {
+    #[cfg(target_os = "windows")]
+    attach_diagnostic_console();
     let (
         source,
         video_path,
@@ -1240,10 +1276,14 @@ fn main() -> Result<()> {
                 Err(error) => (
                     Some(path),
                     None,
-                    Some(format!("Perfil indisponível · {error:#}")),
+                    Some(format!("Profile is unavailable · {error:#}")),
                 ),
             },
-            Err(error) => (None, None, Some(format!("Perfil indisponível · {error:#}"))),
+            Err(error) => (
+                None,
+                None,
+                Some(format!("Profile is unavailable · {error:#}")),
+            ),
         };
         let auto = !force && profile.as_ref().is_some_and(|profile| profile.auto_open);
         (
