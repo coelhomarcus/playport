@@ -5,7 +5,7 @@ Thumbs.db
 __pycache__/
 *.py[cod]
 
-# Configuração local e credenciais
+# Local configuration and credentials
 .env
 .env.*
 !.env.example
@@ -19,6 +19,6 @@ __pycache__/
 id_ed25519
 id_rsa
 
-# Diagnósticos gerados localmente
+# Locally generated diagnostics
 /*.txt
 *.log

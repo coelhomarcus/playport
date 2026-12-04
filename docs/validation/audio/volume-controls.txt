@@ -1,5 +1,5 @@
 video_started_since_open_s=0.641
-source=Padrão sintético
+source=Synthetic pattern
 requested=1280×720 · 60/1 fps · NV12 · 8-bit · Limited · Bt709
 negotiated=1280×720 · 60/1 fps · NV12 · 8-bit · Limited · Bt709
 pixel_aspect=Some((1, 1))
@@ -53,7 +53,7 @@ arrival_to_gpu_completion_observed_ms n=3284 p50=<8.500 p95=<12.000 p99=<13.000
 submit_to_gpu_completion_observed_ms n=3284 p50=<5.000 p95=<5.125 p99=<5.250
 video_max_submit_interval_us=49516
 physical_display_time=unobserved
-video_at_audio_event_since_open_s=0.824 submitted=0 Abrindo áudio
+video_at_audio_event_since_open_s=0.824 submitted=0 Opening audio
 audio_sessions=0
 audio_muted=true
 audio_volume_percent=60
@@ -63,4 +63,4 @@ audio_mix_updates=3
 audio_exercise=false
 audio_bypass=false
 audio_added_delay_ms=0
-audio_event_s=0.000 Abrindo áudio
+audio_event_s=0.000 Opening audio

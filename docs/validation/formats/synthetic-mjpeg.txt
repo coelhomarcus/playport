@@ -1,5 +1,5 @@
 video_started_since_open_s=0.074
-source=Padrão sintético MJPEG
+source=Synthetic MJPEG pattern
 requested=1280×720 · 60/1 fps · MJPEG · 8-bit · Full · Unknown
 negotiated=1280×720 · 60/1 fps · MJPEG · 8-bit · Full · Unknown
 pixel_aspect=Some((1, 1))

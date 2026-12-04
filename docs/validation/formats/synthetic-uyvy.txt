@@ -1,5 +1,5 @@
 video_started_since_open_s=0.076
-source=Padrão sintético
+source=Synthetic pattern
 requested=1280×720 · 60/1 fps · UYVY · 8-bit · Limited · Bt709
 negotiated=1280×720 · 60/1 fps · UYVY · 8-bit · Limited · Bt709
 pixel_aspect=Some((1, 1))

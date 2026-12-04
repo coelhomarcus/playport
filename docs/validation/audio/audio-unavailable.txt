@@ -50,10 +50,10 @@ arrival_to_gpu_completion_observed_ms n=209 p50=<5.750 p95=<6.375 p99=<7.375
 submit_to_gpu_completion_observed_ms n=209 p50=<3.375 p95=<3.500 p99=<5.625
 video_max_submit_interval_us=36519
 physical_display_time=unobserved
-video_at_audio_event_since_open_s=0.124 submitted=0 Abrindo áudio
-video_at_audio_event_since_open_s=0.137 submitted=0 Áudio aguardando · selected audio output unavailable
+video_at_audio_event_since_open_s=0.124 submitted=0 Opening audio
+video_at_audio_event_since_open_s=0.137 submitted=0 Audio waiting · selected audio output unavailable
 audio_sessions=0
 audio_muted=true
 audio_exercise=false
-audio_event_s=0.000 Abrindo áudio
-audio_event_s=0.060 Áudio aguardando · selected audio output unavailable
+audio_event_s=0.000 Opening audio
+audio_event_s=0.060 Audio waiting · selected audio output unavailable

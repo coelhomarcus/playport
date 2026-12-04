@@ -1,60 +1,60 @@
-# Validação do protótipo de vídeo
+# Validation of the video prototype
 
-Ensaios locais de 3 de dezembro de 2026. Release arm64 no Mac M1 com macOS 26.6.2, SDK 26.5 e Rust 1.99.0. A janela usou Metal via wgpu 30.0.2 em Bgra8Unorm, FIFO e profundidade solicitada de um frame. O executável limita a uma submissão em voo na aplicação. As rodadas curtas incluem início e encerramento de sessão.
+Local tests on December 3, 2026 used an arm64 release build on an M1 Mac with macOS 26.6.2, SDK 26.5, and Rust 1.99.0. The window used Metal via wgpu 30.0.2, Bgra8Unorm, FIFO, and a requested frame latency of one. The application permits one GPU submission in flight. Short runs include startup and shutdown.
 
-## Captura e apresentação no macOS
+## Capture and presentation on macOS
 
-| Fonte | Duração | Recebidos / submetidos | Substituídos na mailbox | Chegada → submissão p50 / p95 / p99 (ms) |
+| Source | Duration | Received / submitted | Replaced in mailbox | Arrival → submission p50 / p95 / p99 (ms) |
 | --- | ---: | ---: | ---: | --- |
-| [Câmera 1280×720 NV12, 30 fps](validation/facetime-720p30.txt) | 20 s | 602 / 599 | 2 | <0,875 / <2,500 / <2,625 |
-| [Câmera 640×480 NV12, 30 fps](validation/facetime-480p30.txt) | 15 s | 450 / 425 | 24 | <0,500 / <1,750 / <1,875 |
-| [Sintético NV12 1280×720, 60 fps, barra visível](validation/synthetic-nv12.txt) | 20 s | 1202 / 1198 | 3 | <13,875 / <16,250 / <17,000 |
-| [Sintético NV12 1280×720, 60 fps, barra recolhida](validation/synthetic-nv12-hidden.txt) | 20 s | 1202 / 1198 | 3 | <10,250 / <12,500 / <13,375 |
-| [Sintético YUY2 1280×720, 60 fps](validation/synthetic-yuy2.txt) | 12 s | 721 / 717 | 3 | <11,625 / <13,750 / <14,375 |
-| [Sintético UYVY 1280×720, 60 fps](validation/synthetic-uyvy.txt) | 12 s | 721 / 718 | 2 | <10,375 / <13,625 / <14,750 |
+| [Camera 1280×720 NV12, 30 fps](validation/facetime-720p30.txt) | 20 s | 602 / 599 | 2 | <0.875 / <2.500 / <2.625 |
+| [Camera 640×480 NV12, 30 fps](validation/facetime-480p30.txt) | 15 s | 450 / 425 | 24 | <0.500 / <1.750 / <1.875 |
+| [Synthetic NV12 1280×720, 60 fps, visible bar](validation/synthetic-nv12.txt) | 20 s | 1202 / 1198 | 3 | <13.875 / <16.250 / <17.000 |
+| [Synthetic NV12 1280×720, 60 fps, hidden toolbar](validation/synthetic-nv12-hidden.txt) | 20 s | 1202 / 1198 | 3 | <10.250 / <12.500 / <13.375 |
+| [Synthetic YUY2 1280×720, 60 fps](validation/synthetic-yuy2.txt) | 12 s | 721 / 717 | 3 | <11.625 / <13.750 / <14.375 |
+| [Synthetic UYVY 1280×720, 60 fps](validation/synthetic-uyvy.txt) | 12 s | 721 / 718 | 2 | <10.375 / <13.625 / <14.750 |
 
-Os dois modos da FaceTime foram [enumerados](validation/avfoundation-modes.txt) e confirmados após a abertura. Os samples trouxeram matriz BT.709 em 720p e BT.601 em 480p, faixa limitada e strides de 1280 e 640 bytes, respectivamente. A combinação de preset de resolução, saída nativa e lock de configuração durante a captura permitiu abrir 480p nesta bancada. A tentativa inicial de 480p foi recusada quando o driver manteve 720p. A primeira rodada de 15 s em 480p mostrou 24 substituições na mailbox. A comparação posterior de 30 s está abaixo.
+Both FaceTime modes were [enumerated](validation/avfoundation-modes.txt) and confirmed after opening. Samples used limited range, with BT.709 and a 1280-byte stride at 720p and BT.601 and a 640-byte stride at 480p. A resolution preset, native output, and a configuration lock during capture made 480p available. The first attempt was rejected because the driver kept 720p. The initial 15-second 480p run recorded 24 mailbox replacements. The later 30-second comparison follows below.
 
-Em 720p30, o p95 foi inferior a 0,625 ms no callback, 0,500 ms na cópia de planos, 0,875 ms na chamada de upload e 5,875 ms da chegada até a conclusão observada da GPU. Os limites vêm de buckets com largura de 0,125 ms. O ponto inicial é a entrada no callback. O processamento anterior ao callback e o instante em que o pixel aparece ficam fora da medição.
+At 720p30, p95 was below 0.625 ms for the callback, 0.500 ms for plane copying, 0.875 ms for the upload call, and 5.875 ms from arrival to observed GPU completion. The histogram buckets are 0.125 ms wide. Measurement begins at callback entry. Processing before the callback and the instant the pixel becomes visible require separate measurement.
 
-Nas duas rodadas NV12 sintéticas de 60 fps, a barra usou a mesma superfície e o caminho de vídeo fez o mesmo número de uploads e submissões. Houve variação na espera pela superfície, com p95 inferior a 11,875 ms com a barra visível e 10,625 ms com a barra recolhida. Duas rodadas curtas dão referência de integração. A medição do custo isolado dos controles pede repetição com refresh, fase e carga controlados.
+The two 60 fps synthetic NV12 runs used the same surface for the toolbar and video, with equal upload and submission counts. The p95 surface wait was below 11.875 ms with the toolbar visible and 10.625 ms with it hidden. Isolating the control overhead requires repeat runs with controlled refresh rate, phase, and load.
 
-## Comparação da captura NV12 por IOSurface
+## Comparison of NV12 capture by IOSurface
 
-No mesmo Mac M1 e na mesma janela FIFO com a barra visível, alternamos `--video-path upload` e `--video-path iosurface`. Em 720p30 foram três rodadas de 45 s por caminho, com a ordem invertida no segundo par. Em 480p30 foi uma rodada de 30 s por caminho. As rodadas incluem a abertura e o encerramento da captura. O início da série coincidiu com checagens de compilação e testes locais.
+The comparison alternated `--video-path upload` and `--video-path iosurface` on the same M1 Mac in the same FIFO window with the toolbar visible. At 720p30 each path ran for 45 seconds three times, with the order reversed in the second pair. At 480p30 each path ran once for 30 seconds. Runs include capture startup and shutdown. The first run coincided with compilation checks and local tests.
 
-| Modo | Rodada e caminho | Recebidos / submetidos | Substituídos na mailbox | Chegada → submissão p50 / p95 / p99 (ms) |
+| Mode | Run and path | Received / submitted | Replaced in mailbox | Arrival → submission p50 / p95 / p99 (ms) |
 | --- | --- | ---: | ---: | --- |
-| 720p30 | [1 · upload](validation/iosurface/720-1-upload.txt) | 1356 / 1348 | 7 | <1,625 / <2,500 / <5,000 |
-| 720p30 | [1 · IOSurface](validation/iosurface/720-1-iosurface.txt) | 1355 / 1271 | 83 | <1,125 / <14,250 / <17,000 |
-| 720p30 | [2 · upload](validation/iosurface/720-2-upload.txt) | 1357 / 1350 | 6 | <2,125 / <4,000 / <7,750 |
-| 720p30 | [2 · IOSurface](validation/iosurface/720-2-iosurface.txt) | 1359 / 1349 | 9 | <1,125 / <3,750 / <9,000 |
-| 720p30 | [3 · upload](validation/iosurface/720-3-upload.txt) | 1353 / 1350 | 2 | <2,500 / <2,750 / <3,125 |
-| 720p30 | [3 · IOSurface](validation/iosurface/720-3-iosurface.txt) | 1352 / 1350 | 1 | <1,500 / <1,625 / <1,750 |
-| 480p30 | [1 · upload](validation/iosurface/480-1-upload.txt) | 901 / 900 | 0 | <1,750 / <2,000 / <2,125 |
-| 480p30 | [1 · IOSurface](validation/iosurface/480-1-iosurface.txt) | 903 / 900 | 2 | <1,375 / <1,500 / <1,625 |
+| 720p30 | [1 · upload](validation/iosurface/720-1-upload.txt) | 1356 / 1348 | 7 | <1.625 / <2.500 / <5.000 |
+| 720p30 | [1 · IOSurface](validation/iosurface/720-1-iosurface.txt) | 1355 / 1271 | 83 | <1.125 / <14.250 / <17.000 |
+| 720p30 | [2 · upload](validation/iosurface/720-2-upload.txt) | 1357 / 1350 | 6 | <2.125 / <4.000 / <7.750 |
+| 720p30 | [2 · IOSurface](validation/iosurface/720-2-iosurface.txt) | 1359 / 1349 | 9 | <1.125 / <3.750 / <9.000 |
+| 720p30 | [3 · upload](validation/iosurface/720-3-upload.txt) | 1353 / 1350 | 2 | <2.500 / <2.750 / <3.125 |
+| 720p30 | [3 · IOSurface](validation/iosurface/720-3-iosurface.txt) | 1352 / 1350 | 1 | <1.500 / <1.625 / <1.750 |
+| 480p30 | [1 · upload](validation/iosurface/480-1-upload.txt) | 901 / 900 | 0 | <1.750 / <2.000 / <2.125 |
+| 480p30 | [1 · IOSurface](validation/iosurface/480-1-iosurface.txt) | 903 / 900 | 2 | <1.375 / <1.500 / <1.625 |
 
-Em 720p30, a importação dos planos teve p95 abaixo de 0,375 ms nas três rodadas. Cada rodada IOSurface registrou zero bytes de cópia e upload de pixels de vídeo pelo PlayPort. Nas rodadas com upload, os contadores ficaram em torno de 1,87 GB copiados e 1,86 GB enviados às texturas por rodada de 45 s. O pico observado foi de três imagens IOSurface retidas. Ao encerrar, o aplicativo liberou todas as imagens e o AVFoundation reportou zero descartes por falta de buffers.
+At 720p30, p95 plane import time stayed below 0.375 ms in all three runs. PlayPort recorded zero pixel copies or uploads on the IOSurface path. Each 45-second upload run copied about 1.87 GB and uploaded about 1.86 GB to textures. Peak retention was three IOSurface images. The app released all images at shutdown, and AVFoundation reported zero drops due to buffer exhaustion.
 
-Na rodada IOSurface com 83 substituições, o p95 da espera para obter o drawable ficou abaixo de 12,875 ms. Nos outros cinco ensaios de 720p30, esse limite ficou entre 0,125 e 0,250 ms. O upload segue como padrão pela menor variação de p95 entre as rodadas. A opção IOSurface fica disponível para repetir a comparação em placas externas. Os percentis medidos terminam na submissão ou na conclusão observada da GPU. A medição até a tela segue pendente.
+The IOSurface run with 83 replacements had a p95 drawable wait below 12.875 ms. The other five 720p30 runs ranged from 0.125 to 0.250 ms. Upload remains the default because its p95 varied less between runs. Repeat the IOSurface comparison with external capture cards. The current percentiles end at submission or observed GPU completion. Display latency is pending.
 
-Em 480p30, ambos os caminhos submeteram 900 quadros. O upload teve zero substituições na mailbox e o IOSurface teve duas nesta repetição de 30 s.
+At 480p30, both paths submitted 900 frames. The 30-second upload run recorded zero mailbox replacements, and the IOSurface run recorded two.
 
-Para repetir uma rodada, use o índice de modo mostrado por `--list` e alterne os caminhos.
+To repeat a round, use the index as shown by `--list` and alter the paths.
 
 ```sh
 target/release/playport --capture 0 0 --video-path upload --seconds 45 --report 720-upload.txt
 target/release/playport --capture 0 0 --video-path iosurface --seconds 45 --report 720-iosurface.txt
 ```
 
-## Verificações automatizadas
+## Automated checks
 
-- Rustfmt e Clippy passaram no macOS Apple Silicon. Clippy também passou por compilação cruzada para Windows x64 MSVC. A checagem do macOS Intel passou para o alvo x86_64.
-- Os quatro testes passaram no Mac. Os testes de CPU verificaram FPS racional e rejeição de planos truncados. O teste de renderização leu pixels da GPU nos três layouts, com faixa completa e limitada, saída UNORM e sRGB, e tolerância de dois códigos RGB de 8 bits.
-- A prova de interoperabilidade criou um CVPixelBuffer NV12 sintético com IOSurface, importou os dois planos com CVMetalTextureCache no mesmo MTLDevice usado pelo wgpu e conferiu os pixels após a conclusão da GPU. O teste usa o mesmo importador da captura ao vivo e verifica a orientação vertical, a ordem dos canais e a liberação da imagem na conclusão observada da GPU.
-- O build release do macOS executou o modo sintético, enumerou a câmera integrada, negociou os dois modos e gerou relatórios locais. O aparelho integrado serviu para validar AVFoundation. A matriz com placas HDMI segue pendente.
+- Rustfmt and Clippy passed on Apple Silicon. Windows x64 MSVC passed cross-target Clippy, and macOS Intel passed the x86_64 build check.
+- Four tests passed on Mac. CPU tests checked rational FPS and rejected truncated planes. The GPU test read back pixels for three layouts in full and limited range, with UNORM and sRGB output and a tolerance of two 8-bit RGB codes.
+- The interoperability test created a synthetic NV12 CVPixelBuffer backed by IOSurface and imported both planes through CVMetalTextureCache on the same MTLDevice as wgpu. It used the live-capture importer and checked vertical orientation, channel order, and release at observed GPU completion.
+- The macOS release build ran the synthetic preview, enumerated the integrated camera, negotiated both modes, and wrote local reports. The built-in camera validated AVFoundation. The HDMI capture matrix is pending.
 
-Para repetir as verificações no Mac, execute os comandos abaixo.
+To repeat the checks on your Mac, run the commands below.
 
 ```sh
 cargo fmt --all --check
@@ -65,29 +65,29 @@ target/release/playport --list
 target/release/playport --capture 0 0 --seconds 20 --report camera-720p.txt
 target/release/playport --capture 0 1 --seconds 15 --report camera-480p.txt
 target/release/playport --synthetic nv12 --seconds 20 --report nv12.txt
-target/release/playport --synthetic nv12 --seconds 20 --hide-controls --report nv12-sem-barra.txt
+target/release/playport --synthetic nv12 --seconds 20 --hide-controls --report nv12-toolbar-hidden.txt
 ```
 
-## Fase 2 — Áudio independente
+## Phase 2 — Independent audio
 
-O ensaio usou a FaceTime HD em NV12 720p30 via upload, com a barra visível, no mesmo Mac M1. A entrada foi o microfone integrado a 48 kHz. As saídas selecionadas foram os alto-falantes integrados e o endpoint virtual Microsoft Teams Audio. A saída do monitor ficou silenciada durante os ensaios. Os callbacks consumiram PCM normalmente e o relatório registra quantos frames foram consumidos.
+The tests used the built-in FaceTime HD camera on the M1 Mac, with NV12 720p30 upload and the toolbar visible. Audio input was the built-in 48 kHz microphone. Outputs were the built-in speakers and the Microsoft Teams Audio virtual endpoint. The monitor output was muted while callbacks continued to consume PCM.
 
-| Rodada | Duração | Quadros de vídeo submetidos | Chegada → submissão p50 / p95 / p99 (ms) | Maior intervalo entre submissões (ms) |
+| Run | Duration | Submitted video frames | Arrival → submission p50 / p95 / p99 (ms) | Longest interval between submissions (ms) |
 | --- | ---: | ---: | --- | ---: |
-| [Áudio desligado](validation/audio/video-only.txt) | 22 s | 659 | <1,625 / <2,500 / <2,750 | 37,267 |
-| [Áudio ativo](validation/audio/audio-steady.txt) | 22 s | 659 | <2,500 / <2,875 / <3,625 | 40,126 |
-| [Ativação, troca e recuperação](validation/audio/audio-transitions.txt) | 22 s | 659 | <2,500 / <2,750 / <3,750 | 40,272 |
-| [Saída indisponível](validation/audio/audio-unavailable.txt) | 7 s | 209 | <2,500 / <2,750 / <3,625 | 36,519 |
+| [Audio Off](validation/audio/video-only.txt) | 22 s | 659 | <1.625 / <2.500 / <2.750 | 37.267 |
+| [Active Audio](validation/audio/audio-steady.txt) | 22 s | 659 | <2.500 / <2.875 / <3.625 | 40.126 |
+| [Activation, exchange and recovery](validation/audio/audio-transitions.txt) | 22 s | 659 | <2.500 / <2.750 / <3.750 | 40.272 |
+| [Unavailable Output](validation/audio/audio-unavailable.txt) | 7 s | 209 | <2.500 / <2.750 / <3.625 | 36.519 |
 
-No exercício, o worker ativou o áudio, trocou da saída interna para a virtual, injetou uma falha de desconexão, reabriu a rota, desativou o áudio e voltou a ativá-lo. Cada abertura bem-sucedida criou uma geração de áudio com fila própria. Os marcadores `video_at_audio_event_since_open_s` registram o contador de submissões de vídeo nos eventos da janela. Os contadores de mídia no relatório são independentes da hora estimada de reprodução do áudio.
+The exercise enabled audio, switched from the built-in output to a virtual endpoint, injected a disconnection, reopened the route, disabled audio, and enabled it again. Each successful opening created an audio generation with its own queue. The `video_at_audio_event_since_open_s` markers give the video submission count for each window event. These media counters are independent of the estimated audio playback time.
 
-As três rodadas de 22 s submeteram 659 quadros cada. Na rodada contínua de áudio, os dois buffers reportados foram de 512 frames e o limite do ring foi de 2.048 frames, cerca de 42,667 ms. A rodada teve zero underruns e overflows no ring e dois xruns reportados pelo backend. O exercício registrou um overflow no ring. O teste com saída indisponível encerrou com vídeo em execução e zero gerações de áudio abertas.
+The three 22-second runs submitted 659 frames each. In the steady-audio run both reported buffers were 512 frames, and the ring limit was 2,048 frames, or about 42.667 ms. The ring recorded zero underruns or overflows, and the backend reported two xruns. The transition exercise recorded one ring overflow. With the output unavailable, video continued and no audio generation opened.
 
-A suíte passou com seis testes, incluindo posicionamento dos planos na GPU, recuperação de underrun e descarte após overflow. Rustfmt e Clippy passaram no Mac e as verificações cruzadas passaram para Windows x64 MSVC e macOS Intel.
+The suite passed with six tests, including positioning of the planes in the GPU, recovery of underrun and drop after overflow. Rustfmt and Clippy passed on the Mac and cross-checks passed to Windows x64 MSVC and macOS Intel.
 
-Em cada geração, o relatório contém o formato, o tamanho de buffer informado pelo backend, o maior bloco observado, o limite e a ocupação do ring em frames e milissegundos, os underruns, os overflows e os xruns notificados. `audio_silence_frames` conta silêncio de espera ou falta de PCM. `audio_muted` indica quando a saída também silenciou os frames que foram consumidos. Os timestamps de captura e reprodução medem cada callback no domínio do respectivo stream.
+In each generation, the report contains the format, the size of buffer reported by the backend, the largest observed block, the limit and occupancy of the ring in frames and milliseconds, the underruns, the overflows and the notified xruns. `audio_silence_frames` counts wait silence or lack of PCM. `audio_muted` indicates when the output also silenced the frames that were consumed. The capture and playback timestamps measure each callback in the respective stream domain.
 
-Os comandos abaixo reproduzem o exercício com os dispositivos desta bancada.
+The commands below reproduce the exercise with the devices of this test setup.
 
 ```sh
 target/release/playport --list-audio
@@ -96,29 +96,29 @@ target/release/playport --capture 0 0 --audio-input coreaudio:BuiltInMicrophoneD
 target/release/playport --capture 0 0 --audio-input coreaudio:BuiltInMicrophoneDevice --audio-output coreaudio:BuiltInSpeakerDevice --audio-alternate coreaudio:MSLoopbackDriverDevice_UID --audio-muted --audio-exercise --seconds 22 --report audio-transitions.txt
 ```
 
-O comportamento após remoção física, a execução WASAPI no Windows e a latência acústica continuam pendentes. A reprodução com saída silenciada valida a movimentação de PCM e a recuperação. A medição acústica requer sinal e captura externos.
+Physical removal, WASAPI on Windows, and acoustic latency remain to be validated. Muted output verifies PCM consumption and recovery. Acoustic latency requires a signal and external capture.
 
-## Fase 3 · Clocks e estabilidade
+## Phase 3 · Clocks and stability
 
-O monitor estima o drift da entrada em relação à saída. Um valor positivo em `audio_drift_ppm` indica que a entrada avança mais depressa, em relação à sua taxa nominal. O filtro sinc corrige a proporção de consumo de PCM enquanto o vídeo segue sua própria cadência. O relatório identifica o caminho adaptativo ou bypass, as taxas nativas, o último timestamp de mídia de cada stream no relógio do host e a meia largura do intervalo usado para ancorar cada leitura. O timestamp de saída fornecido pelo CPAL representa a hora prevista de reprodução. As duas posições publicadas podem se referir a callbacks diferentes. [Decisões de áudio](architecture/decisions.md) · [Timestamp de saída do CPAL](https://docs.rs/cpal/0.18.2/cpal/struct.OutputStreamTimestamp.html)
+The monitor estimates input drift relative to the output. A positive `audio_drift_ppm` means the input advances faster than its nominal rate. The sinc filter adjusts PCM consumption while video follows its own cadence. The report identifies the adaptive or bypass path, both native rates, the last media timestamp for each stream on the host clock, and the half-width of each anchor interval. CPAL's output timestamp estimates playback time. The two reported positions may come from different callbacks. [Audio decisions](architecture/decisions.md) · [CPAL output timestamp](https://docs.rs/cpal/0.18.2/cpal/struct.OutputStreamTimestamp.html)
 
-O teste determinístico executa duas sessões simuladas de 60 minutos, com taxas nativas de 48 e 44,1 kHz, relógios independentes e jitter em timestamps e ocupação. Para um alvo de 512 frames, a fila modelada permaneceu entre os limites de teste de 375 e 655 frames. Outros testes injetam uma descontinuidade e verificam a retomada das estimativas, convertem um tom por callbacks de tamanhos diferentes e verificam que um xrun elimina o histórico do filtro.
+The deterministic test simulates two 60-minute sessions at native rates of 48 and 44.1 kHz with independent clocks, timestamp jitter, and varying queue occupancy. With a target of 512 frames, occupancy stayed within the 375 to 655 frame test bounds. Other tests inject discontinuities, convert a tone across differing callback sizes, and verify that an xrun clears filter history.
 
-Os ensaios locais usaram a FaceTime HD em NV12 a 720p30 com upload, microfone integrado de 48 kHz, saída interna de 48 kHz e Steam Streaming Speakers de 44,1 kHz. A saída permaneceu silenciada enquanto o PCM passava pelo resampler. Na rodada de transições, houve quatro gerações, troca real de saída virtual e desconexão simulada, com 748 quadros submetidos em 25,154 s. Houve um xrun no backend na primeira geração e seis rejeições de blocos por overflow nas três gerações que abriram a saída virtual. O contador de submissões continuou a avançar durante toda a sequência. [Relatório de transições](validation/clock/transitions.txt)
+Local runs used FaceTime HD at NV12 720p30 with upload, a built-in 48 kHz microphone and output, and Steam Streaming Speakers at 44.1 kHz. The output stayed muted while PCM passed through the resampler. The transition run included four generations, a real output switch, and a simulated disconnection, submitting 748 frames in 25.154 s. The first generation recorded a backend xrun. The three generations using the virtual output rejected six audio blocks due to overflow. Video submissions continued throughout. [Transition report](validation/clock/transitions.txt)
 
-Na rodada contínua de 180,107 s, a rota de 48 → 44,1 kHz submeteu 5.402 quadros de vídeo, com 29,99 fps e p95 de chegada até submissão inferior a 2,875 ms. A ocupação da fila após saída foi de 1.218, 1.057, 1.018 e 923 frames nas leituras de 0, 60, 120 e 180 s. O pico foi de 1.939 frames, dentro do limite de 2.232. Foram registrados dois overflows, com 1.024 frames descartados, zero underruns, zero xruns e zero descontinuidades de timestamp. O drift estimado no encerramento foi de −28,463 ppm. O RSS medido a cada cinco segundos ficou entre 54,7 e 204,0 MiB, com queda ao longo da rodada. [Relatório contínuo](validation/clock/mixed-rate.txt) · [Amostras de recursos](validation/clock/mixed-rate-resources.txt)
+During the continuous 180.107 s run, the 48 → 44.1 kHz route submitted 5,402 video frames at 29.99 fps, with p95 arrival-to-submission below 2.875 ms. The queue held 1,218, 1,057, 1,018, and 923 frames after output at 0, 60, 120, and 180 s. Peak occupancy was 1,939 frames against a 2,232-frame limit. Two overflows discarded 1,024 frames. There were zero underruns, xruns, or timestamp discontinuities. Estimated drift at shutdown was −28.463 ppm. RSS sampled every five seconds ranged from 54.7 to 204.0 MiB and declined over the run. [Continuous report](validation/clock/mixed-rate.txt) · [Resource samples](validation/clock/mixed-rate-resources.txt)
 
-Uma rodada de diagnóstico posterior localizou o último overflow no último bloco de entrada, durante a destruição dos streams. Depois desse teste, o worker passou a sinalizar o encerramento da geração aos callbacks antes de destruir qualquer stream. [Diagnóstico antes do ajuste](validation/clock/mixed-rate-verification.txt)
+A later diagnostic run found the final overflow in the last input block while streams were being destroyed. The worker now signals the generation end to callbacks before destroying a stream. [Diagnostics before the adjustment](validation/clock/mixed-rate-verification.txt)
 
-No reteste das quatro gerações, o áudio registrou zero underruns, overflows e xruns. A câmera entregou 903 amostras e 636 chegaram à submissão. A mailbox de vídeo substituiu 266 amostras, e o maior intervalo entre submissões foi de 1,647 s. Outra execução contínua de 65 s terminou com drift de −29,176 ppm, zero underruns, overflows e xruns e um intervalo de 13,585 s entre submissões de vídeo. [Reteste das transições](validation/clock/transitions-final.txt) · [Reteste contínuo](validation/clock/mixed-rate-final.txt)
+The four-generation retest recorded zero underruns, overflows, and xruns. The camera delivered 903 samples, of which 636 were submitted. The video mailbox replaced 266 samples, and the largest submission gap was 1.647 s. A separate 65-second run ended with drift of −29.176 ppm, no underruns, overflows, or xruns, and a 13.585 s video submission gap. [Transition retest](validation/clock/transitions-final.txt) · [Continuous retest](validation/clock/mixed-rate-final.txt)
 
-O teste de bypass com 30 ms acrescentou 1.440 frames à reserva de entrada de 48 kHz, submeteu 659 quadros em 22,029 s e registrou um xrun de backend, com zero underruns e overflows. [Bypass com atraso](validation/clock/bypass-delay.txt)
+The 30 ms bypass test added 1,440 frames to the 48 kHz input reserve and submitted 659 video frames in 22.029 s. The backend reported one xrun, with zero ring underruns or overflows. [Bypass with delay](validation/clock/bypass-delay.txt)
 
-Após instrumentar a oclusão da janela, duas execuções de 22 s submeteram 660 quadros cada e registraram zero segundos de oclusão. O p95 de chegada até submissão foi inferior a 2,625 ms com áudio desativado e inferior a 2,750 ms com a conversão de 48 → 44,1 kHz ativa. Os intervalos máximos foram 52,932 e 51,698 ms, respectivamente. A rodada com áudio registrou zero underruns, overflows e xruns. A causa dos intervalos de apresentação nas rodadas anteriores permanece sem confirmação. [Rodada sem áudio](validation/clock/window-audio-off.txt) · [Rodada com áudio](validation/clock/window-audio-on.txt)
+After instrumenting window occlusion, two 22-second runs submitted 660 frames each with zero seconds of occlusion. Arrival-to-submission p95 was below 2.625 ms with audio disabled and 2.750 ms with 48 → 44.1 kHz resampling active. The longest submission gaps were 52.932 and 51.698 ms, respectively. The audio run had zero underruns, overflows, and xruns. The cause of larger gaps in earlier runs remains unconfirmed. [Audio off](validation/clock/window-audio-off.txt) · [Audio on](validation/clock/window-audio-on.txt)
 
-Os dez testes automatizados passaram, incluindo os testes de GPU Metal. Clippy passou no Mac Apple Silicon e no alvo cruzado Windows x64 MSVC. A checagem cruzada para macOS Intel também passou.
+The ten automated tests passed, including the tests of GPU Metal. Clippy passed on the Mac Apple Silicon and on the cross target Windows x64 MSVC. Cross-check for Intel macOS also passed.
 
-Para calibrar o atraso por combinação de dispositivos, faça o ensaio de flash e clique descrito na matriz. Meça quando os dois sinais deixam a tela e a saída do monitoramento, calcule quanto o áudio se adianta e aplique esse valor positivo com `--audio-delay-ms`. Repita o ensaio com o ajuste e compare o offset no início e no fim da sessão. [Protocolo de medição](compatibility.md)
+To calibrate the delay by device combination, make the test flash and click described in the matrix. Measure when both signals leave the screen and the monitor output, calculate how the audio advances and applies this positive value with `--audio-delay-ms`. Repeat the test with the setting and compare the offset at the beginning and end of the session. [Protocol for measuring](compatibility.md)
 
 ```sh
 cargo test --locked -- --include-ignored
@@ -126,143 +126,143 @@ target/release/playport --capture 0 0 --audio-input coreaudio:BuiltInMicrophoneD
 target/release/playport --capture 0 0 --audio-input coreaudio:BuiltInMicrophoneDevice --audio-output coreaudio:BuiltInSpeakerDevice --audio-delay-ms 30 --audio-bypass --audio-muted --seconds 22 --report bypass-delay.txt
 ```
 
-## Fase 4 · MJPEG e fidelidade SDR
+## Phase 4 · MJPEG and SDR fidelity
 
-O teste em Metal leu de volta os pixels de NV12, YUY2 e UYVY com matrizes BT.601 e BT.709 e faixas limitada e completa. Conferiu preto, branco, vermelho e a ordem dos pixels nos layouts empacotados. O teste separado de decodificação JPEG conferiu as oito barras SDR, com tolerância de três códigos por canal no centro das barras, e exercitou cabeçalho truncado e dimensões divergentes. A saída decodificada também foi conferida em texturas de renderização RGBA8 lineares e sRGB. Os 11 testes passaram. Clippy passou no Mac Apple Silicon e no alvo Windows x64 MSVC, e a checagem cruzada passou para macOS Intel.
+The Metal test read back NV12, YUY2, and UYVY pixels with BT.601 or BT.709 and limited or full range. It checked black, white, red, and packed pixel order. The JPEG decoding test checked all eight SDR bars with a tolerance of three codes per channel at their centers and exercised truncated headers and mismatched dimensions. The decoded output was checked on both linear and sRGB RGBA8 render targets. Eleven tests passed, along with Clippy for Apple Silicon and Windows x64 MSVC and the macOS Intel build check.
 
-As rodadas de oito segundos usaram Metal e upload no Mac M1, com a barra de controles visível. As quatro fontes sintéticas estavam configuradas para 720p60. O MJPEG repetiu um quadro de barras estático, gerado para o ensaio. O valor de p95 mede até a submissão GPU.
+The eight-second runs used Metal and upload on the M1 Mac with the toolbar visible. All four synthetic sources were configured for 720p60. MJPEG repeated a static test-bar frame. The reported p95 ends at GPU submission.
 
-| Fonte | Recebidos | Submetidos | FPS submetidos | p95 chegada → submissão |
+| Source | Received | Submitted | Submitted FPS | p95 arrival → submission |
 | --- | ---: | ---: | ---: | ---: |
-| [NV12 sintético](validation/formats/synthetic-nv12.txt) | 482 | 474 | 59,10 | <5,000 ms |
-| [YUY2 sintético](validation/formats/synthetic-yuy2.txt) | 481 | 477 | 59,48 | <4,625 ms |
-| [UYVY sintético](validation/formats/synthetic-uyvy.txt) | 481 | 477 | 59,54 | <16,500 ms |
-| [MJPEG sintético](validation/formats/synthetic-mjpeg.txt) | 481 | 477 | 59,55 | <6,375 ms |
-| [FaceTime NV12 720p30](validation/formats/facetime-nv12.txt) | 242 | 238 | 29,71 | <2,125 ms |
+| [Synthetic NV12](validation/formats/synthetic-nv12.txt) | 482 | 474 | 59.10 | <5.000 ms |
+| [Synthetic YUY2](validation/formats/synthetic-yuy2.txt) | 481 | 477 | 59.48 | <4.625 ms |
+| [UYVY synthetic](validation/formats/synthetic-uyvy.txt) | 481 | 477 | 59.54 | <16.500 ms |
+| [Synthetic MJPEG](validation/formats/synthetic-mjpeg.txt) | 481 | 477 | 59.55 | <6.375 ms |
+| [FaceTime NV12 720p30](validation/formats/facetime-nv12.txt) | 242 | 238 | 29.71 | <2.125 ms |
 
-O decodificador processou 481 imagens MJPEG, com zero falhas e p95 inferior a 3,750 ms. O p95 de UYVY ficou próximo de um período da fonte nesta rodada. A causa segue em aberto e a comparação entre formatos requer rodadas repetidas. O tempo de decodificação MJPEG depende da resolução, do conteúdo e da codificação emitida pela placa.
+The decoder processed 481 MJPEG images, with zero failures and p95 lower than 3.750 ms. UYVY's p95 was close to a source period on this round. The cause remains open and the comparison between formats requires repeated rounds. The MJPEG decoding time depends on the resolution, content and encoding emitted by the plate.
 
 ```sh
 cargo test --locked -- --include-ignored
 cargo run --release --locked -- --synthetic mjpeg --seconds 8 --report synthetic-mjpeg.txt
 ```
 
-Ainda faltam capturas físicas MJPEG em AVFoundation e Media Foundation e testes de orientações, chroma siting e cores na cadeia HDMI. A câmera FaceTime desta bancada oferece apenas NV12.
+There is still a lack of MJPEG physical captures in AVFoundation and Media Foundation and orientation tests, chroma siting and colors in the HDMI chain. FaceTime camera of this test setup offers only NV12.
 
-### Prévia experimental P010 SDR
+### Experimental P010 SDR preview
 
-O caminho P010 foi exercitado em 720p60 sintético com barras e rampa de luma, em sessões de 10 segundos no Apple M1 com Metal. As duas rodadas receberam 601 quadros, com zero inválidos. A janela reportou a configuração efetiva da superfície em ambas as execuções.
+The synthetic P010 run used 720p60 color bars and a luma ramp for ten seconds on an M1 Mac with Metal. Both rounds received 601 frames with zero invalid frames. The window reported the effective surface configuration in each run.
 
-| Superfície | Quadros submetidos | FPS submetidos | p95 chegada → submissão |
+| Surface | Submitted frames | Submitted FPS | p95 arrival → submission |
 | --- | ---: | ---: | ---: |
-| [BGRA8 SDR](validation/formats/p010-sdr8.txt) | 594 | 59,29 | <16,375 ms |
-| [RGB10A2 sRGB](validation/formats/p010-sdr10.txt) | 598 | 59,72 | <14,500 ms |
+| [BGRA8 SDR](validation/formats/p010-sdr8.txt) | 594 | 59.29 | <16.375 ms |
+| [RGB10A2 sRGB](validation/formats/p010-sdr10.txt) | 598 | 59.72 | <14.500 ms |
 
-O teste numérico leu de volta uma textura RGB10A2 em Metal e comparou preto, branco, luma e chroma com os valores calculados em CPU para faixa completa e limitada. O teste distinguiu códigos de luma consecutivos com os mesmos oito bits mais altos. A execução da janela confirma o formato entregue ao compositor. A profundidade efetiva no painel continua pendente de medição. A suíte passou com 13 testes, Clippy passou para Apple Silicon e Windows x64 MSVC e a checagem cruzada passou para macOS Intel.
+The Metal test read back an RGB10A2 texture and compared black, white, luma, and chroma against CPU reference values for full and limited range. It distinguished consecutive luma codes with the same upper eight bits. The window tests confirm what was submitted to the compositor. The effective panel depth is still unmeasured. Thirteen tests passed, along with Clippy for Apple Silicon and Windows x64 MSVC and the macOS Intel build check.
 
 ```sh
 target/release/playport --synthetic p010 --seconds 10 --report p010-sdr8.txt
 target/release/playport --synthetic p010 --sdr-surface-10bit --seconds 10 --report p010-sdr10.txt
 ```
 
-A captura P010 aguarda uma fonte física em ambos os sistemas. A prévia de captura experimental aceita metadados explícitos de SDR.
+P010 capture still needs testing with a physical source on both platforms. The experimental preview requires explicit SDR metadata.
 
-### Padrão sintético HDR PQ
+### Synthetic HDR PQ pattern
 
-O padrão de 720p60 produz P010 limitado com matriz BT.2020 NCL e transferência ST 2084. O teste em CPU compara os códigos de entrada para patches neutros de 0, 100, 203 e 1.000 cd/m². O teste em Metal lê os pixels RGB10A2 de volta e verifica os códigos PQ para preto, cinzas e vermelho. Os 15 testes passaram. Clippy passou no Mac Apple Silicon e no alvo Windows x64 MSVC. A checagem para macOS Intel também passou. [Recomendação ITU-R BT.2100](https://www.itu.int/rec/R-REC-BT.2100)
+The 720p60 pattern produces limited-range P010 with a BT.2020 NCL matrix and ST 2084 transfer. The CPU test checks input codes for 0, 100, 203, and 1,000 cd/m² patches. The Metal test reads back RGB10A2 pixels and checks PQ codes for black, gray, and red. Fifteen tests passed, along with Apple Silicon and Windows x64 MSVC Clippy and the macOS Intel build check. [ITU-R BT.2100 recommendation](https://www.itu.int/rec/R-REC-BT.2100)
 
-No Mac M1, a janela configurou RGB10A2 em BT.2100 PQ e submeteu 714 dos 722 quadros recebidos em 12,023 s. A execução registrou zero quadros inválidos e p95 de chegada até submissão inferior a 6,750 ms. O sistema informou margem EDR de 2,0 vezes o branco SDR no fim da rodada. A luminância efetiva e a profundidade do sinal no painel continuam sem medição instrumental. [Relatório do ensaio HDR PQ](validation/formats/hdr-pq.txt)
+On Mac M1, the window configured RGB10A2 in BT.2100 PQ and submitted 714 of 722 frames received in 12.023 s. The execution recorded zero invalid frames and p95 arrival until submission below 6.750 ms. The system reported the EDR margin of 2.0 times the SDR at the end of the round. The effective luminance and depth of signal on the panel continue without instrumental measurement. [test HDR PQ Report](validation/formats/hdr-pq.txt)
 
 ```sh
 target/release/playport --synthetic hdr-pq --seconds 12 --report hdr-pq.txt
 ```
 
-A configuração PQ é verificada no compositor e o teste de pixels é feito em um alvo GPU fora da tela.
+The PQ configuration is verified in the compositor and the pixel test is done on a GPU target outside the screen.
 
-### Padrão sintético HDR HLG
+### Synthetic HDR HLG pattern
 
-O teste em CPU verificou os códigos de entrada HLG para preto, valores abaixo e no ponto de transição da OETF e branco de pico. O teste em Metal comparou os códigos RGB10A2 de amostras neutras e coloridas nas rotas HLG direta e HLG para PQ. A conversão usa a tela de referência BT.2100 de 1.000 cd/m² e gama 1,2. Os 17 testes passaram. Clippy passou em Apple Silicon e no alvo Windows x64 MSVC, e a checagem cruzada passou para macOS Intel. [Recomendação ITU-R BT.2100](https://www.itu.int/rec/R-REC-BT.2100)
+The CPU test checked HLG codes at black, below and at the OETF transition, and at peak white. The Metal test compared neutral and colored RGB10A2 samples for direct HLG output and HLG-to-PQ conversion. Conversion uses the 1,000 cd/m² BT.2100 reference display and gamma 1.2. Seventeen tests passed, along with Clippy on Apple Silicon and Windows x64 MSVC and the macOS Intel build check. [ITU-R BT.2100 recommendation](https://www.itu.int/rec/R-REC-BT.2100)
 
-Em duas rodadas sintéticas de aproximadamente 10 segundos a 720p60, no Mac M1 e com Metal, cada rota recebeu 602 quadros e registrou zero inválidos.
+In two synthetic 720p60 runs of about ten seconds on the M1 Mac with Metal, each path received 602 frames with zero invalid frames.
 
-| Saída | Quadros submetidos | FPS submetidos | p95 chegada → submissão |
+| Output | Submitted frames | Submitted FPS | p95 arrival → submission |
 | --- | ---: | ---: | ---: |
-| [BT.2100 HLG](validation/formats/hdr-hlg.txt) | 593 | 59,18 | <14,000 ms |
-| [HLG convertido para BT.2100 PQ](validation/formats/hlg-to-pq.txt) | 597 | 59,57 | <4,750 ms |
+| [BT.2100 HLG](validation/formats/hdr-hlg.txt) | 593 | 59.18 | <14.000 ms |
+| [HLG converted to BT.2100 PQ](validation/formats/hlg-to-pq.txt) | 597 | 59.57 | <4.750 ms |
 
 ```sh
 target/release/playport --synthetic hdr-hlg --seconds 10 --report hdr-hlg.txt
 target/release/playport --synthetic hdr-hlg --hlg-to-pq --seconds 10 --report hlg-to-pq.txt
 ```
 
-A seleção direta HLG requer que a superfície anuncie BT.2100 HLG. O backend DX12 da versão de wgpu usada pelo projeto oferece sinalização PQ para RGB10A2.
+Direct HLG output requires surface support for BT.2100 HLG. The project's wgpu DX12 backend offers PQ signaling on RGB10A2.
 
-### Captura experimental P010 HDR
+### Experimental P010 HDR capture
 
-`--capture-hdr pq` e `--capture-hdr hlg` exigem que o tipo da fonte declare P010 de faixa limitada, primárias BT.2020, matriz BT.2020 NCL e a transferência escolhida. A opção `--hlg-to-pq` também funciona para captura HLG. No macOS, as extensões do formato precisam concordar com o sinal confirmado pelos anexos do sample. No Windows, os atributos de cor são lidos dos tipos de mídia nativo e negociado. [Matriz do Media Foundation](https://learn.microsoft.com/windows/win32/api/mfobjects/ne-mfobjects-mfvideotransfermatrix)
+`--capture-hdr pq` and `--capture-hdr hlg` require the source media type to specify limited-range P010, BT.2020 primaries, BT.2020 NCL, and the selected transfer. `--hlg-to-pq` also works with HLG capture. On macOS, format extensions must agree with the sample attachments. On Windows, color attributes come from the native and negotiated media types. [Media Foundation color matrix](https://learn.microsoft.com/windows/win32/api/mfobjects/ne-mfobjects-mfvideotransfermatrix)
 
-Os 19 testes passaram no Mac M1, incluindo descritores Core Media PQ e HLG e os casos de rejeição por transferência ou faixa divergente. Uma execução com `--capture-hdr pq` recusou a câmera FaceTime NV12 antes de submeter quadros. O reteste SDR da mesma câmera submeteu 238 quadros em oito segundos. O reteste sintético HLG convertido para PQ submeteu 478 quadros em oito segundos. Ambos terminaram com zero quadros inválidos. [Diagnóstico de rejeição do modo SDR](validation/formats/hdr-capture-sdr-rejected.txt)
+Nineteen tests passed on the M1 Mac, including Core Media PQ and HLG descriptors and rejection of mismatched transfer or range. The `--capture-hdr pq` run rejected the NV12 FaceTime input before submitting frames. The eight-second SDR retest of the camera submitted 238 frames. The eight-second synthetic HLG-to-PQ retest submitted 478. Both retests had zero invalid frames. [Diagnostics for SDR input rejection](validation/formats/hdr-capture-sdr-rejected.txt)
 
-Clippy passou em Apple Silicon e no alvo Windows x64 MSVC, incluindo a compilação do teste que constrói tipos Media Foundation. A checagem cruzada macOS Intel também passou. A execução em Windows, a captura com placa HDMI HDR, os metadados estáticos de masterização e a medição de luminância no painel continuam pendentes.
+Clippy passed on Apple Silicon and on the target Windows x64 MSVC, including the compilation of the test that builds Media Foundation types. The cross-check macOS Intel also passed. The execution on Windows, capture with HDMI capture card HDR, static mastering metadata and luminance measurement in the panel are still pending.
 
-## Fase 5 · Seleção local e perfis
+## Phase 5 · Local selection and profiles
 
-Na abertura sem argumentos, o aplicativo oferece seleção de câmera, modo SDR e dispositivos de áudio opcionais. O perfil guarda os identificadores estáveis dos dispositivos e uma chave do modo que inclui geometria, FPS racional, layout e metadados. A gravação só ocorre depois da primeira submissão de vídeo. Na próxima abertura, um perfil automático volta à seleção se o dispositivo ou modo salvo tiver desaparecido. O inventário de áudio é entregue separadamente da lista de vídeo.
+At launch without arguments, the app offers a video input, an SDR mode, and optional audio devices. Profiles store stable device IDs and a mode key with geometry, rational FPS, layout, and metadata. The app saves the profile after the first video submission. A profile set to reopen at launch falls back to selection if its device or mode disappears. The app enumerates audio separately from video.
 
-No Mac M1, o ensaio pela janela selecionou a FaceTime HD em 720p30 NV12, abriu a prévia e gravou um perfil temporário. A primeira execução submeteu 471 quadros. Na execução seguinte, a mesma prévia abriu automaticamente usando o perfil e submeteu 192 quadros. Ambas registraram zero quadros inválidos. O ensaio de captura usou áudio desativado. Os 21 testes passaram, incluindo gravação e substituição do perfil, restauração pelo identificador estável e recusa de um modo salvo cuja taxa mudou de 60 para 59,94 fps. Clippy passou em Apple Silicon e Windows x64 MSVC, e a checagem cruzada passou para macOS Intel.
+On the M1 Mac, the setup window selected FaceTime HD in NV12 at 720p30, opened preview, and saved a temporary profile. The first run submitted 471 frames. The next run restored the profile automatically and submitted 192 frames. Both had zero invalid frames and audio disabled. Twenty-one tests passed, including profile writes and replacement, restoration by exact device ID, and rejection of a saved 60 fps mode that changed to 59.94 fps. Clippy passed on Apple Silicon and Windows x64 MSVC, and the macOS Intel build check passed.
 
-Ainda faltam homologar a seleção no Windows e exercitar a reconexão física. A seleção da janela cobre SDR. A captura HDR experimental continua disponível por CLI.
+Windows device selection and physical reconnection await validation. The setup window offers SDR modes. Experimental HDR capture is available through the CLI.
 
-### Volume e mute
+### Volume & Mute
 
-A barra de controles e a tela de configuração ganharam volume de 0 a 100% e mute. **M** alterna o mute durante a prévia. O teste PCM verificou a mudança de ganho, o silêncio com consumo da fila, a retomada com rampa e a preservação do nível em uma nova geração. Os testes de perfil cobriram os controles novos e a abertura de perfis antigos com 100% e som ativo.
+The toolbar and setup screen offer volume from 0 to 100% and a mute control. **M** toggles mute in preview. The PCM test verified gain changes, queue consumption while muted, ramped recovery, and gain preservation across generations. Profile tests covered the new controls and legacy profiles, which start at 100% and unmuted.
 
-No Mac M1, o ensaio pela janela com vídeo sintético alterou o volume de 35% para 60%, desativou o mute com **M** e voltou a ativá-lo com a caixa **Silenciar**. O relatório confirmou três ajustes e 3.284 quadros de vídeo submetidos. Nesse ensaio, o processo de teste permaneceu em abertura de áudio. [Relatório da janela](validation/audio/volume-controls.txt)
+On the M1 Mac, a synthetic preview test changed volume from 35% to 60%, unmuted with **M**, and muted again with the **Mute** checkbox. The report confirmed three changes and 3,284 submitted video frames. Audio stayed in its opening state during this test. [Window report](validation/audio/volume-controls.txt)
 
-Um ensaio separado via CLI abriu Core Audio com entrada de 48 kHz e saída virtual de 44,1 kHz a 35% com mute. O monitor consumiu 518.144 frames de áudio com mute ativo e submeteu 712 quadros de vídeo. Houve zero underruns e overflows no ring e um xrun informado pelo backend. Passaram os 23 testes e as checagens para Windows x64 MSVC e macOS Intel. [Relatório da rota Core Audio](validation/audio/volume-mute.txt)
+A separate CLI test opened Core Audio with a 48 kHz input and 44.1 kHz virtual output, set volume to 35%, and muted playback. The monitor consumed 518,144 audio frames while muted, and the preview submitted 712 video frames. The ring had zero underruns or overflows and the backend reported one xrun. Twenty-three tests passed along with the Windows x64 MSVC and macOS Intel checks. [Core Audio report](validation/audio/volume-mute.txt)
 
-### Estado do sinal
+### Signal state
 
-O diagnóstico observa os callbacks, os quadros válidos e a repetição do timestamp antes da apresentação. Nos caminhos por upload, amostra também os pixels dos planos. Uma assinatura igual indica imagem sem alterações detectadas e pode corresponder a uma cena estática. IOSurface verifica atividade e timestamps sem ler pixels na CPU. Quando faltam callbacks ou quadros válidos por dois segundos, a prévia fica preta até receber uma imagem válida. Os avisos aparecem na barra da prévia e no título da janela.
+Diagnostics monitor callbacks, valid frames, and repeated source timestamps before presentation. The upload paths also sample plane pixels. An unchanged signature can indicate a static scene. IOSurface checks activity and timestamps without reading pixels on the CPU. The preview goes black after two seconds without callbacks or valid frames. Warnings appear in the toolbar and window title.
 
-O exercício sintético de 17 segundos no Mac M1 detectou imagem repetida em 4,020 s, ausência de sinal em 9,038 s e timestamp repetido em 14,003 s. O vídeo voltou ao estado normal após cada evento. Foram submetidos 833 quadros de vídeo. O áudio Core Audio silenciado consumiu 739.328 frames em uma única geração, com zero underruns e overflows no ring e um xrun informado pelo backend. [Relatório do exercício](validation/signal/exercise.txt)
+The 17-second synthetic exercise on the M1 Mac detected an unchanged image at 4.020 s, signal loss at 9.038 s, and a repeated timestamp at 14.003 s. Video recovered after each event and submitted 833 frames. Muted Core Audio consumed 739,328 frames in one generation. The ring recorded zero underruns or overflows and the backend reported one xrun. [Signal exercise](validation/signal/exercise.txt)
 
-Os ensaios FaceTime NV12 a 720p30 submeteram 238 quadros por upload e 239 por IOSurface. Ambos registraram zero quadros inválidos e p95 de observação do sinal abaixo de 0,125 ms. Passaram 27 testes, Clippy em Apple Silicon e Windows x64 MSVC e a checagem cruzada para macOS Intel. [FaceTime por upload](validation/signal/facetime-upload.txt) · [FaceTime por IOSurface](validation/signal/facetime-iosurface.txt)
+FaceTime NV12 at 720p30 submitted 238 frames through upload and 239 through IOSurface. Both paths had zero invalid frames and signal observation p95 below 0.125 ms. Twenty-seven tests passed, along with Apple Silicon and Windows x64 MSVC Clippy and the macOS Intel build check. [FaceTime upload](validation/signal/facetime-upload.txt) · [FaceTime IOSurface](validation/signal/facetime-iosurface.txt)
 
-### Troca de dispositivos durante a prévia
+### Switch devices during preview
 
-A edição de um perfil ativo usa a mesma janela. A captura de vídeo continua enquanto a seleção está aberta, com apresentação retomada ao sair dela. Ao aplicar uma mudança de vídeo, a captura anterior recebe um sinal de parada e a nova geração começa depois que o worker anterior termina. Ao aplicar uma mudança apenas de áudio, a geração de vídeo e seus contadores continuam. Os eventos de configuração e erro das gerações anteriores são descartados.
+Profile editing uses the same window. Capture continues while the selector is open, and presentation resumes when it closes. Applying a video change stops the previous capture worker before starting a new generation. An audio-only change leaves the video generation and its counters running. Configuration and error events from earlier generations are ignored.
 
-No Mac M1, a FaceTime HD alternou de NV12 720p30 para 480p30 na mesma janela. A nova geração submeteu 226 quadros sem inválidos e salvou 480p no perfil. Em outro ensaio, a saída de áudio mudou de Steam Streaming Speakers a 44,1 kHz para Microsoft Teams Audio a 48 kHz, com mute a 35% preservado. O vídeo ficou na geração 1 e submeteu 443 quadros. A apresentação da imagem fica suspensa enquanto o seletor está aberto, por isso o total da rodada inclui a pausa de edição. [Troca de modo de vídeo](validation/setup/switch-video.txt) · [Troca de saída de áudio](validation/setup/switch-audio.txt)
+On the M1 Mac, FaceTime HD switched from NV12 720p30 to 480p30 in the same window. The new generation submitted 226 valid frames and saved 480p in the profile. A separate test switched audio from Steam Streaming Speakers at 44.1 kHz to Microsoft Teams Audio at 48 kHz, preserving mute and the 35% volume setting. Video stayed in generation 1 and submitted 443 frames. The totals include the time that presentation was paused while the selector was open. [Video mode switch](validation/setup/switch-video.txt) · [Audio output switch](validation/setup/switch-audio.txt)
 
-Os 28 testes passaram. Clippy passou no Mac M1 e no alvo Windows x64 MSVC. A checagem cruzada para macOS Intel passou. A troca entre duas placas físicas ainda precisa de homologação.
+28 tests have passed. Clippy passed on Mac M1 and on Windows target x64 MSVC. Cross-check for macOS Intel has passed. The exchange between two physical capture cards still needs validation.
 
-### Reconexão da entrada de vídeo
+### Video input reconnection
 
-Quando o backend indica perda da entrada em uma prévia aberta por perfil, o aplicativo limpa a imagem e tenta reabrir o mesmo dispositivo e modo a cada segundo. A recuperação só é registrada na primeira submissão de vídeo. Abrir o seletor pausa as tentativas. Aplicar outra rota de vídeo cancela a espera pela entrada anterior.
+When the backend reports a disconnected device during a profile preview, the app clears the image and tries to reopen the same device and mode every second. The first new video submission records recovery. Opening the selector pauses retries, and applying a different video route cancels them.
 
-No Mac M1, `--synthetic reconnect --seconds 9` simulou a perda da entrada com vídeo ativo. A primeira tentativa encontrou a entrada ainda indisponível. A segunda retomou o vídeo em NV12 720p60 e submeteu 255 quadros sem inválidos. A rota Core Audio manteve uma sessão e consumiu 350.208 frames com mute ativo, sem underruns ou overflows na fila. O backend registrou um xrun. [Relatório de reconexão](validation/setup/reconnect-synthetic.txt)
+On the M1 Mac, `--synthetic reconnect --seconds 9` simulated a loss of the active video input. The first retry found it unavailable. The second restored NV12 720p60 and submitted 255 valid frames. Core Audio kept one session and consumed 350,208 frames while muted, with zero ring underruns or overflows and one backend xrun. [Reconnection report](validation/setup/reconnect-synthetic.txt)
 
-Os 28 testes passaram. Clippy passou em Apple Silicon e no alvo Windows x64 MSVC, e a checagem cruzada passou para macOS Intel. A remoção e a reinserção de uma placa de captura continuam pendentes nos dois sistemas.
+The 28 tests passed. Clippy passed in Apple Silicon and on the target Windows x64 MSVC, and cross-checks passed on macOS Intel. The removal and reintegration of a capture card remain pending on both systems.
 
-## Fase 6 · Pacote macOS para teste local
+## Phase 6 · macOS package for local testing
 
-O script `packaging/macos/package.sh` gerou `target/dist/PlayPort-macos-universal.zip` com as duas arquiteturas no mesmo `PlayPort.app`. Após extrair o ZIP, passaram a verificação da assinatura ad hoc nas duas arquiteturas, a leitura das descrições de acesso à câmera e ao microfone e a checagem de que as dependências dinâmicas são bibliotecas do macOS. As duas arquiteturas declaram macOS 14.0 como mínimo, em acordo com o `Info.plist`.
+In the initial macOS packaging test, `packaging/macos/package.sh` produced `target/dist/PlayPort-macos-universal.zip` with both architectures in one `PlayPort.app`. The extracted bundle passed ad hoc signature checks for both architectures and contained camera and microphone usage descriptions. Its dynamic dependencies were macOS libraries. Both slices and `Info.plist` specified macOS 14.0 as the minimum.
 
-No Mac M1 com macOS 26.6.2, o LaunchServices abriu a cópia extraída fora da árvore do projeto. Em duas execuções do diagnóstico sintético de cinco segundos, a versão arm64 submeteu 291 quadros e a versão x86_64 via Rosetta submeteu 293. Ambas registraram zero quadros inválidos. Passaram também os 28 testes do projeto. [Diagnóstico arm64](validation/distribution/macos-arm64.txt) · [Diagnóstico x86_64](validation/distribution/macos-x86_64.txt)
+On the M1 Mac with macOS 26.6.2, LaunchServices opened the bundle extracted outside the project. Two five-second synthetic runs submitted 291 frames natively on arm64 and 293 on x86_64 through Rosetta, with zero invalid frames. Twenty-eight tests passed. [arm64 report](validation/distribution/macos-arm64.txt) · [x86_64 report](validation/distribution/macos-x86_64.txt)
 
-Faltam testar os pedidos de permissão da cópia empacotada e executar em um Mac Intel e no macOS 14. A assinatura Developer ID e a notarização para distribuição pública seguem pendentes. [Distribuição no macOS](https://developer.apple.com/macos/distribution/)
+Permission prompts in the packaged app and execution on an Intel Mac and macOS 14 are pending. Developer ID signing and notarization are also pending. [Distributing software on macOS](https://developer.apple.com/macos/distribution/)
 
-## Fase 6 · Pacote Windows x64 e CI
+## Phase 6 · Windows x64 package and CI
 
-O script `packaging/windows/package.py` prepara o ZIP portátil com `PlayPort.exe`. A compilação padrão usa MSVC. O workflow em `.github/workflows/packages.yml` define builds nativos e publicação dos ZIPs como artefatos da execução. No job Windows, o `--help` da cópia extraída verifica a inicialização do executável. O workflow passou na análise do `actionlint`. A execução no GitHub Actions permanece pendente.
+`packaging/windows/package.py` creates a portable ZIP with `PlayPort.exe`. The standard build uses MSVC. GitHub Actions builds both platforms, checks startup with `--help` on the extracted Windows executable, and uploads the ZIPs as artifacts. The workflow passed `actionlint` and ran successfully for v0.1.1. [GitHub Actions run](https://github.com/coelhomarcus/playport/actions/runs/47298942179)
 
-No Mac M1, o build release de `x86_64-pc-windows-gnullvm` com LLVM-MinGW 20261202 gerou `target/dist/PlayPort-windows-x64-gnullvm.zip`. O ZIP passou na verificação de integridade e o executável extraído corresponde à saída da compilação. A inspeção confirmou PE32+ AMD64, ausência de assinatura, importações de Media Foundation, DXGI e MMDevice e ausência de dependência dinâmica dos runtimes MinGW. [LLVM-MinGW](https://github.com/mstorsjo/llvm-mingw/releases/tag/20261202)
+An earlier cross-build on the M1 Mac used LLVM-MinGW 20261202 for `x86_64-pc-windows-gnullvm` and produced `target/dist/PlayPort-windows-x64-gnullvm.zip`. The extracted executable matched the compiled binary. Inspection confirmed an unsigned PE32+ AMD64 executable with Media Foundation, DXGI, and MMDevice imports and no dynamic MinGW runtime dependency. [LLVM-MinGW](https://github.com/mstorsjo/llvm-mingw/releases/tag/20261202)
 
-No mesmo Mac, passaram os 28 testes locais e o Clippy para o alvo Windows x64 MSVC. Ainda faltam a compilação release MSVC no runner, a execução do pacote em Windows 11 com D3D12, WASAPI e uma placa HDMI, e a assinatura para distribuição pública.
+Twenty-eight local tests passed on the M1 Mac, and Clippy passed for Windows x64 MSVC. Windows 11 validation with D3D12, WASAPI, and an HDMI capture card and public code signing are pending.
 
-## Critérios em aberto
+## Open criteria
 
-A Fase 1 continua aberta para execução Windows com Media Foundation e D3D12, comparação com DirectShow e D3D11, capturas HDMI em ambos os sistemas e medição externa com o protocolo da matriz. A compatibilidade e a cadência da importação IOSurface em placas HDMI ainda precisam de validação. O protótipo de áudio foi exercitado em paralelo com essa pendência. [Matriz e protocolo](compatibility.md)
+Phase 1 still requires physical Windows testing with Media Foundation and D3D12, comparison with DirectShow and D3D11, HDMI capture on both platforms, and external measurement. IOSurface compatibility and cadence with HDMI capture cards also await testing. Audio prototype tests ran in parallel. [Compatibility and test protocol](compatibility.md)
 
-A homologação da Fase 3 exige sessões físicas de pelo menos 60 minutos na matriz inicial e comparação do offset audiovisual com uma referência óptica e acústica. A bancada desta rodada dispõe de áudio integrado, saídas virtuais e câmera FaceTime. A execução WASAPI, a remoção física e a cadeia HDMI com áudio embutido ainda precisam das respectivas bancadas.
+Phase 3 requires at least 60-minute hardware sessions and A/V offset measurements against an optical and acoustic reference. The current test setup has a FaceTime camera, integrated audio, and virtual outputs. WASAPI, physical removal, and the HDMI path with embedded audio need appropriate test hardware.

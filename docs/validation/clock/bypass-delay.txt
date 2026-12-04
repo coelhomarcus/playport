@@ -50,16 +50,16 @@ arrival_to_gpu_completion_observed_ms n=659 p50=<5.250 p95=<5.500 p99=<6.750
 submit_to_gpu_completion_observed_ms n=659 p50=<2.875 p95=<2.875 p99=<3.625
 video_max_submit_interval_us=42008
 physical_display_time=unobserved
-video_at_audio_event_since_open_s=0.707 submitted=0 Abrindo áudio
-video_at_audio_event_since_open_s=0.791 submitted=0 Áudio ativo · "MacBook Air Microphone" → "MacBook Air Speakers", 48000→48000 Hz, 1 F32 → 2 F32, mono→estéreo, buffers=512/512 frames
+video_at_audio_event_since_open_s=0.707 submitted=0 Opening audio
+video_at_audio_event_since_open_s=0.791 submitted=0 Audio active · "MacBook Air Microphone" → "MacBook Air Speakers", 48000→48000 Hz, 1 F32 → 2 F32, mono→stereo, buffers=512/512 frames
 audio_sessions=1
 audio_muted=true
 audio_exercise=false
 audio_bypass=true
 audio_added_delay_ms=30
-audio_event_s=0.000 Abrindo áudio
-audio_event_s=0.189 Áudio ativo · "MacBook Air Microphone" → "MacBook Air Speakers", 48000→48000 Hz, 1 F32 → 2 F32, mono→estéreo, buffers=512/512 frames
-audio_generation=1 "MacBook Air Microphone" → "MacBook Air Speakers", 48000→48000 Hz, 1 F32 → 2 F32, mono→estéreo, buffers=512/512 frames
+audio_event_s=0.000 Opening audio
+audio_event_s=0.189 Audio active · "MacBook Air Microphone" → "MacBook Air Speakers", 48000→48000 Hz, 1 F32 → 2 F32, mono→stereo, buffers=512/512 frames
+audio_generation=1 "MacBook Air Microphone" → "MacBook Air Speakers", 48000→48000 Hz, 1 F32 → 2 F32, mono→stereo, buffers=512/512 frames
 audio_input_frames=1072640
 audio_output_frames=1073664
 audio_monitored_frames=1070080

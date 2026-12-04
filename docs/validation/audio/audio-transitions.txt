@@ -50,30 +50,30 @@ arrival_to_gpu_completion_observed_ms n=659 p50=<5.375 p95=<6.000 p99=<7.125
 submit_to_gpu_completion_observed_ms n=659 p50=<2.875 p95=<3.375 p99=<4.125
 video_max_submit_interval_us=40272
 physical_display_time=unobserved
-video_at_audio_event_since_open_s=0.119 submitted=0 Áudio desativado
-video_at_audio_event_since_open_s=2.152 submitted=50 Abrindo áudio
-video_at_audio_event_since_open_s=2.294 submitted=54 Áudio ativo · "MacBook Air Microphone" → "MacBook Air Speakers", 48000 Hz, 1 F32 → 2 F32, mono→estéreo, buffers=512/512 frames
-video_at_audio_event_since_open_s=6.137 submitted=170 Abrindo áudio
-video_at_audio_event_since_open_s=6.261 submitted=173 Áudio ativo · "MacBook Air Microphone" → "Microsoft Teams Audio", 48000 Hz, 1 F32 → 1 F32, canais preservados, buffers=512/512 frames
-video_at_audio_event_since_open_s=10.117 submitted=289 Desconexão de áudio simulada · nova tentativa
-video_at_audio_event_since_open_s=11.272 submitted=324 Áudio ativo · "MacBook Air Microphone" → "Microsoft Teams Audio", 48000 Hz, 1 F32 → 1 F32, canais preservados, buffers=512/512 frames
-video_at_audio_event_since_open_s=14.204 submitted=412 Áudio desativado
-video_at_audio_event_since_open_s=17.088 submitted=498 Abrindo áudio
-video_at_audio_event_since_open_s=17.216 submitted=502 Áudio ativo · "MacBook Air Microphone" → "Microsoft Teams Audio", 48000 Hz, 1 F32 → 1 F32, canais preservados, buffers=512/512 frames
+video_at_audio_event_since_open_s=0.119 submitted=0 Audio disabled
+video_at_audio_event_since_open_s=2.152 submitted=50 Opening audio
+video_at_audio_event_since_open_s=2.294 submitted=54 Audio active · "MacBook Air Microphone" → "MacBook Air Speakers", 48000 Hz, 1 F32 → 2 F32, mono→stereo, buffers=512/512 frames
+video_at_audio_event_since_open_s=6.137 submitted=170 Opening audio
+video_at_audio_event_since_open_s=6.261 submitted=173 Audio active · "MacBook Air Microphone" → "Microsoft Teams Audio", 48000 Hz, 1 F32 → 1 F32, canais preservados, buffers=512/512 frames
+video_at_audio_event_since_open_s=10.117 submitted=289 Simulated audio disconnection · retrying
+video_at_audio_event_since_open_s=11.272 submitted=324 Audio active · "MacBook Air Microphone" → "Microsoft Teams Audio", 48000 Hz, 1 F32 → 1 F32, canais preservados, buffers=512/512 frames
+video_at_audio_event_since_open_s=14.204 submitted=412 Audio disabled
+video_at_audio_event_since_open_s=17.088 submitted=498 Opening audio
+video_at_audio_event_since_open_s=17.216 submitted=502 Audio active · "MacBook Air Microphone" → "Microsoft Teams Audio", 48000 Hz, 1 F32 → 1 F32, canais preservados, buffers=512/512 frames
 audio_sessions=4
 audio_muted=true
 audio_exercise=true
-audio_event_s=0.000 Áudio desativado
-audio_event_s=2.078 Abrindo áudio
-audio_event_s=2.220 Áudio ativo · "MacBook Air Microphone" → "MacBook Air Speakers", 48000 Hz, 1 F32 → 2 F32, mono→estéreo, buffers=512/512 frames
-audio_event_s=6.063 Abrindo áudio
-audio_event_s=6.187 Áudio ativo · "MacBook Air Microphone" → "Microsoft Teams Audio", 48000 Hz, 1 F32 → 1 F32, canais preservados, buffers=512/512 frames
-audio_event_s=10.042 Desconexão de áudio simulada · nova tentativa
-audio_event_s=11.198 Áudio ativo · "MacBook Air Microphone" → "Microsoft Teams Audio", 48000 Hz, 1 F32 → 1 F32, canais preservados, buffers=512/512 frames
-audio_event_s=14.129 Áudio desativado
-audio_event_s=17.014 Abrindo áudio
-audio_event_s=17.142 Áudio ativo · "MacBook Air Microphone" → "Microsoft Teams Audio", 48000 Hz, 1 F32 → 1 F32, canais preservados, buffers=512/512 frames
-audio_generation=1 "MacBook Air Microphone" → "MacBook Air Speakers", 48000 Hz, 1 F32 → 2 F32, mono→estéreo, buffers=512/512 frames
+audio_event_s=0.000 Audio disabled
+audio_event_s=2.078 Opening audio
+audio_event_s=2.220 Audio active · "MacBook Air Microphone" → "MacBook Air Speakers", 48000 Hz, 1 F32 → 2 F32, mono→stereo, buffers=512/512 frames
+audio_event_s=6.063 Opening audio
+audio_event_s=6.187 Audio active · "MacBook Air Microphone" → "Microsoft Teams Audio", 48000 Hz, 1 F32 → 1 F32, canais preservados, buffers=512/512 frames
+audio_event_s=10.042 Simulated audio disconnection · retrying
+audio_event_s=11.198 Audio active · "MacBook Air Microphone" → "Microsoft Teams Audio", 48000 Hz, 1 F32 → 1 F32, canais preservados, buffers=512/512 frames
+audio_event_s=14.129 Audio disabled
+audio_event_s=17.014 Opening audio
+audio_event_s=17.142 Audio active · "MacBook Air Microphone" → "Microsoft Teams Audio", 48000 Hz, 1 F32 → 1 F32, canais preservados, buffers=512/512 frames
+audio_generation=1 "MacBook Air Microphone" → "MacBook Air Speakers", 48000 Hz, 1 F32 → 2 F32, mono→stereo, buffers=512/512 frames
 audio_input_frames=183808
 audio_output_frames=184832
 audio_monitored_frames=182272

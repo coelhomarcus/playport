@@ -1,4 +1,4 @@
-source=Padrão sintético
+source=Synthetic pattern
 requested=1280×720 · 60/1 fps · YUY2 · 8-bit · Limited · Bt709
 negotiated=1280×720 · 60/1 fps · YUY2 · 8-bit · Limited · Bt709
 pixel_aspect=Some((1, 1))

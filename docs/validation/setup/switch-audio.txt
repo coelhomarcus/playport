@@ -1,6 +1,6 @@
-Geração de vídeo 1
-Solicitado 640×480 · 30/1 fps · NV12 · 8-bit · Limited · Unknown
-Negociado 640×480 · 30/1 fps · NV12 · 8-bit · Limited · Unknown
+Video generation 1
+Requested 640×480 · 30/1 fps · NV12 · 8-bit · Limited · Unknown
+Negotiated 640×480 · 30/1 fps · NV12 · 8-bit · Limited · Unknown
 video_generation=1
 audio_configuration_revision=2
 video_started_since_open_s=1.878
@@ -61,10 +61,10 @@ submit_to_gpu_completion_observed_ms n=443 p50=<2.500 p95=<4.625 p99=<5.250
 video_max_submit_interval_us=17310013
 physical_display_time=unobserved
 video_signal_event_s=0.078 state=Live
-video_at_audio_event_since_open_s=0.607 submitted=0 Abrindo áudio
-video_at_audio_event_since_open_s=6.000 submitted=122 Áudio ativo · "MacBook Air Microphone" → "Steam Streaming Speakers", 48000→44100 Hz, 1 F32 → 2 F32, mono→estéreo, buffers=512/512 frames
-video_at_audio_event_since_open_s=23.644 submitted=134 Abrindo áudio
-video_at_audio_event_since_open_s=23.712 submitted=136 Áudio ativo · "MacBook Air Microphone" → "Microsoft Teams Audio", 48000→48000 Hz, 1 F32 → 1 F32, canais preservados, buffers=512/512 frames
+video_at_audio_event_since_open_s=0.607 submitted=0 Opening audio
+video_at_audio_event_since_open_s=6.000 submitted=122 Audio active · "MacBook Air Microphone" → "Steam Streaming Speakers", 48000→44100 Hz, 1 F32 → 2 F32, mono→stereo, buffers=512/512 frames
+video_at_audio_event_since_open_s=23.644 submitted=134 Opening audio
+video_at_audio_event_since_open_s=23.712 submitted=136 Audio active · "MacBook Air Microphone" → "Microsoft Teams Audio", 48000→48000 Hz, 1 F32 → 1 F32, canais preservados, buffers=512/512 frames
 audio_worker_revision=1
 audio_sessions=1
 audio_muted=true
@@ -75,9 +75,9 @@ audio_mix_updates=0
 audio_exercise=false
 audio_bypass=false
 audio_added_delay_ms=0
-audio_event_s=0.000 Abrindo áudio
-audio_event_s=5.395 Áudio ativo · "MacBook Air Microphone" → "Steam Streaming Speakers", 48000→44100 Hz, 1 F32 → 2 F32, mono→estéreo, buffers=512/512 frames
-audio_generation=1 "MacBook Air Microphone" → "Steam Streaming Speakers", 48000→44100 Hz, 1 F32 → 2 F32, mono→estéreo, buffers=512/512 frames
+audio_event_s=0.000 Opening audio
+audio_event_s=5.395 Audio active · "MacBook Air Microphone" → "Steam Streaming Speakers", 48000→44100 Hz, 1 F32 → 2 F32, mono→stereo, buffers=512/512 frames
+audio_generation=1 "MacBook Air Microphone" → "Steam Streaming Speakers", 48000→44100 Hz, 1 F32 → 2 F32, mono→stereo, buffers=512/512 frames
 audio_input_frames=843776
 audio_output_frames=777216
 audio_monitored_frames=773120
@@ -113,8 +113,8 @@ audio_mix_updates=0
 audio_exercise=false
 audio_bypass=false
 audio_added_delay_ms=0
-audio_event_s=0.000 Abrindo áudio
-audio_event_s=0.070 Áudio ativo · "MacBook Air Microphone" → "Microsoft Teams Audio", 48000→48000 Hz, 1 F32 → 1 F32, canais preservados, buffers=512/512 frames
+audio_event_s=0.000 Opening audio
+audio_event_s=0.070 Audio active · "MacBook Air Microphone" → "Microsoft Teams Audio", 48000→48000 Hz, 1 F32 → 1 F32, canais preservados, buffers=512/512 frames
 audio_generation=1 "MacBook Air Microphone" → "Microsoft Teams Audio", 48000→48000 Hz, 1 F32 → 1 F32, canais preservados, buffers=512/512 frames
 audio_input_frames=497152
 audio_output_frames=498688

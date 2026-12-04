@@ -1,5 +1,5 @@
 video_started_since_open_s=0.666
-source=Padrão sintético HDR PQ
+source=Synthetic HDR pattern PQ
 requested=1280×720 · 60/1 fps · P010 · 10-bit · Limited · Bt2020Ncl
 negotiated=1280×720 · 60/1 fps · P010 · 10-bit · Limited · Bt2020Ncl
 pixel_aspect=Some((1, 1))

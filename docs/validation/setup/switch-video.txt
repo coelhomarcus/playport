@@ -1,9 +1,9 @@
-Geração de vídeo 1
-Solicitado 1280×720 · 30/1 fps · NV12 · 8-bit · Limited · Unknown
-Negociado 1280×720 · 30/1 fps · NV12 · 8-bit · Limited · Unknown
-Geração de vídeo 2
-Solicitado 640×480 · 30/1 fps · NV12 · 8-bit · Limited · Unknown
-Negociado 640×480 · 30/1 fps · NV12 · 8-bit · Limited · Unknown
+Video generation 1
+Requested 1280×720 · 30/1 fps · NV12 · 8-bit · Limited · Unknown
+Negotiated 1280×720 · 30/1 fps · NV12 · 8-bit · Limited · Unknown
+Video generation 2
+Requested 640×480 · 30/1 fps · NV12 · 8-bit · Limited · Unknown
+Negotiated 640×480 · 30/1 fps · NV12 · 8-bit · Limited · Unknown
 video_generation=2
 audio_configuration_revision=1
 video_started_since_open_s=33.861

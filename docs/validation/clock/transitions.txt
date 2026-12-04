@@ -50,32 +50,32 @@ arrival_to_gpu_completion_observed_ms n=748 p50=<4.125 p95=<6.500 p99=<13.625
 submit_to_gpu_completion_observed_ms n=748 p50=<3.125 p95=<3.625 p99=<7.750
 video_max_submit_interval_us=69877
 physical_display_time=unobserved
-video_at_audio_event_since_open_s=1.146 submitted=0 Áudio desativado
-video_at_audio_event_since_open_s=3.124 submitted=12 Abrindo áudio
-video_at_audio_event_since_open_s=3.294 submitted=17 Áudio ativo · "MacBook Air Microphone" → "MacBook Air Speakers", 48000→48000 Hz, 1 F32 → 2 F32, mono→estéreo, buffers=512/512 frames
-video_at_audio_event_since_open_s=7.169 submitted=132 Abrindo áudio
-video_at_audio_event_since_open_s=7.320 submitted=137 Áudio ativo · "MacBook Air Microphone" → "Steam Streaming Speakers", 48000→44100 Hz, 1 F32 → 2 F32, mono→estéreo, buffers=512/512 frames
-video_at_audio_event_since_open_s=11.111 submitted=250 Desconexão de áudio simulada · nova tentativa
-video_at_audio_event_since_open_s=12.277 submitted=285 Áudio ativo · "MacBook Air Microphone" → "Steam Streaming Speakers", 48000→44100 Hz, 1 F32 → 2 F32, mono→estéreo, buffers=512/512 frames
-video_at_audio_event_since_open_s=15.108 submitted=370 Áudio desativado
-video_at_audio_event_since_open_s=18.107 submitted=460 Abrindo áudio
-video_at_audio_event_since_open_s=18.197 submitted=463 Áudio ativo · "MacBook Air Microphone" → "Steam Streaming Speakers", 48000→44100 Hz, 1 F32 → 2 F32, mono→estéreo, buffers=512/512 frames
+video_at_audio_event_since_open_s=1.146 submitted=0 Audio disabled
+video_at_audio_event_since_open_s=3.124 submitted=12 Opening audio
+video_at_audio_event_since_open_s=3.294 submitted=17 Audio active · "MacBook Air Microphone" → "MacBook Air Speakers", 48000→48000 Hz, 1 F32 → 2 F32, mono→stereo, buffers=512/512 frames
+video_at_audio_event_since_open_s=7.169 submitted=132 Opening audio
+video_at_audio_event_since_open_s=7.320 submitted=137 Audio active · "MacBook Air Microphone" → "Steam Streaming Speakers", 48000→44100 Hz, 1 F32 → 2 F32, mono→stereo, buffers=512/512 frames
+video_at_audio_event_since_open_s=11.111 submitted=250 Simulated audio disconnection · retrying
+video_at_audio_event_since_open_s=12.277 submitted=285 Audio active · "MacBook Air Microphone" → "Steam Streaming Speakers", 48000→44100 Hz, 1 F32 → 2 F32, mono→stereo, buffers=512/512 frames
+video_at_audio_event_since_open_s=15.108 submitted=370 Audio disabled
+video_at_audio_event_since_open_s=18.107 submitted=460 Opening audio
+video_at_audio_event_since_open_s=18.197 submitted=463 Audio active · "MacBook Air Microphone" → "Steam Streaming Speakers", 48000→44100 Hz, 1 F32 → 2 F32, mono→stereo, buffers=512/512 frames
 audio_sessions=4
 audio_muted=true
 audio_exercise=true
 audio_bypass=false
 audio_added_delay_ms=0
-audio_event_s=0.000 Áudio desativado
-audio_event_s=2.084 Abrindo áudio
-audio_event_s=2.254 Áudio ativo · "MacBook Air Microphone" → "MacBook Air Speakers", 48000→48000 Hz, 1 F32 → 2 F32, mono→estéreo, buffers=512/512 frames
-audio_event_s=6.129 Abrindo áudio
-audio_event_s=6.280 Áudio ativo · "MacBook Air Microphone" → "Steam Streaming Speakers", 48000→44100 Hz, 1 F32 → 2 F32, mono→estéreo, buffers=512/512 frames
-audio_event_s=10.071 Desconexão de áudio simulada · nova tentativa
-audio_event_s=11.236 Áudio ativo · "MacBook Air Microphone" → "Steam Streaming Speakers", 48000→44100 Hz, 1 F32 → 2 F32, mono→estéreo, buffers=512/512 frames
-audio_event_s=14.068 Áudio desativado
-audio_event_s=17.067 Abrindo áudio
-audio_event_s=17.156 Áudio ativo · "MacBook Air Microphone" → "Steam Streaming Speakers", 48000→44100 Hz, 1 F32 → 2 F32, mono→estéreo, buffers=512/512 frames
-audio_generation=1 "MacBook Air Microphone" → "MacBook Air Speakers", 48000→48000 Hz, 1 F32 → 2 F32, mono→estéreo, buffers=512/512 frames
+audio_event_s=0.000 Audio disabled
+audio_event_s=2.084 Opening audio
+audio_event_s=2.254 Audio active · "MacBook Air Microphone" → "MacBook Air Speakers", 48000→48000 Hz, 1 F32 → 2 F32, mono→stereo, buffers=512/512 frames
+audio_event_s=6.129 Opening audio
+audio_event_s=6.280 Audio active · "MacBook Air Microphone" → "Steam Streaming Speakers", 48000→44100 Hz, 1 F32 → 2 F32, mono→stereo, buffers=512/512 frames
+audio_event_s=10.071 Simulated audio disconnection · retrying
+audio_event_s=11.236 Audio active · "MacBook Air Microphone" → "Steam Streaming Speakers", 48000→44100 Hz, 1 F32 → 2 F32, mono→stereo, buffers=512/512 frames
+audio_event_s=14.068 Audio disabled
+audio_event_s=17.067 Opening audio
+audio_event_s=17.156 Audio active · "MacBook Air Microphone" → "Steam Streaming Speakers", 48000→44100 Hz, 1 F32 → 2 F32, mono→stereo, buffers=512/512 frames
+audio_generation=1 "MacBook Air Microphone" → "MacBook Air Speakers", 48000→48000 Hz, 1 F32 → 2 F32, mono→stereo, buffers=512/512 frames
 audio_input_frames=185344
 audio_output_frames=185344
 audio_monitored_frames=183296
@@ -100,7 +100,7 @@ audio_queue_after_output_at_s=0 input_frames=511
 audio_capture_to_callback_ms n=362 p50=<13.125 p95=<13.125 p99=<13.125
 audio_callback_to_predicted_playback_ms n=362 p50=<14.500 p95=<14.500 p99=<14.500
 
-audio_generation=2 "MacBook Air Microphone" → "Steam Streaming Speakers", 48000→44100 Hz, 1 F32 → 2 F32, mono→estéreo, buffers=512/512 frames
+audio_generation=2 "MacBook Air Microphone" → "Steam Streaming Speakers", 48000→44100 Hz, 1 F32 → 2 F32, mono→stereo, buffers=512/512 frames
 audio_input_frames=181760
 audio_output_frames=166912
 audio_monitored_frames=163840
@@ -125,7 +125,7 @@ audio_queue_after_output_at_s=0 input_frames=1263
 audio_capture_to_callback_ms n=355 p50=<13.125 p95=<13.125 p99=<13.125
 audio_callback_to_predicted_playback_ms n=326 p50=<11.625 p95=<11.625 p99=<11.625
 
-audio_generation=3 "MacBook Air Microphone" → "Steam Streaming Speakers", 48000→44100 Hz, 1 F32 → 2 F32, mono→estéreo, buffers=512/512 frames
+audio_generation=3 "MacBook Air Microphone" → "Steam Streaming Speakers", 48000→44100 Hz, 1 F32 → 2 F32, mono→stereo, buffers=512/512 frames
 audio_input_frames=135680
 audio_output_frames=124416
 audio_monitored_frames=121856
@@ -150,7 +150,7 @@ audio_queue_after_output_at_s=0 input_frames=706
 audio_capture_to_callback_ms n=265 p50=<13.125 p95=<13.125 p99=<13.125
 audio_callback_to_predicted_playback_ms n=243 p50=<11.625 p95=<11.625 p99=<11.625
 
-audio_generation=4 "MacBook Air Microphone" → "Steam Streaming Speakers", 48000→44100 Hz, 1 F32 → 2 F32, mono→estéreo, buffers=512/512 frames
+audio_generation=4 "MacBook Air Microphone" → "Steam Streaming Speakers", 48000→44100 Hz, 1 F32 → 2 F32, mono→stereo, buffers=512/512 frames
 audio_input_frames=468992
 audio_output_frames=431104
 audio_monitored_frames=428544

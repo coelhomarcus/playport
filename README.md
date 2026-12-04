@@ -1,22 +1,24 @@
 # PlayPort
 
-Protótipo de diagnóstico de vídeo para um player de placa de captura em Windows e macOS. O [plano técnico original](docs/plans/playport-plano-tecnico-original.md) define as fases. O estado verificado está em [docs/validation.md](docs/validation.md).
+<img src="assets/playport-logo.png" alt="PlayPort 8-bit monitor logo" width="144">
 
-## Compilar e executar
+PlayPort is a capture-card preview and diagnostics app for Windows and macOS. The [original technical plan](docs/plans/playport-original-technical-plan.md) defines the project phases. The [validation log](docs/validation.md) records the tested configurations and results.
 
-Use Rust com `rustup`. O projeto fixa o toolchain e inclui o `Cargo.lock`. No Mac, instale o SDK via Xcode ou Command Line Tools. No Windows x64, use Rust MSVC com o Windows SDK e as ferramentas C++ de build.
+## Build and run
+
+Install Rust through `rustup`. The repository pins the toolchain and includes `Cargo.lock`. On macOS, install the SDK through Xcode or the Command Line Tools. On Windows x64, use Rust MSVC with the Windows SDK and the C++ build tools.
 
 ```sh
 cargo run --release --locked
 ```
 
-Na primeira abertura, selecione a entrada, o modo de vídeo e, se quiser monitorar áudio, os dispositivos de entrada e saída. **Abrir prévia** salva o perfil depois que o primeiro quadro é submetido. A opção **Reabrir esta prévia ao iniciar** aplica o perfil na próxima execução. Se o modo salvo estiver indisponível, o aplicativo volta à seleção.
+At first launch, choose the video input and mode. To monitor audio, select an input and an output. **Open preview** saves the profile after the app submits its first frame. Enable **Reopen this preview at startup** to restore the profile on the next launch. If the saved mode is unavailable, the app returns to device selection.
 
-Use `--setup` para abrir a seleção mesmo quando houver um perfil automático. Para manter perfis diferentes, use `--setup --profile arquivo.json` ao configurar e `--profile arquivo.json` ao iniciar. O caminho padrão é `~/Library/Application Support/PlayPort/profile.json` no macOS e `%LOCALAPPDATA%\PlayPort\profile.json` no Windows. Os comandos de diagnóstico por índice continuam disponíveis.
+Use `--setup` to open device selection even when a profile is set to reopen automatically. To keep different profiles, configure with `--setup --profile profile.json` and launch with `--profile profile.json`. The default profile is `~/Library/Application Support/PlayPort/profile.json` on macOS and `%LOCALAPPDATA%\PlayPort\profile.json` on Windows. The diagnostics commands also accept device and mode indices.
 
-Na prévia aberta por perfil, use **Dispositivos** ou **C** para editar a seleção na mesma janela. **Voltar à prévia** descarta a edição. **Aplicar** reabre apenas o fluxo cuja rota mudou.
+In a profile preview, use **Devices** or **C** to change the selection in the same window. **Back to preview** discards the edits. **Apply** reopens each stream whose route changed.
 
-Se a entrada de vídeo for desconectada durante a prévia, a imagem fica preta e o PlayPort tenta reabrir o mesmo dispositivo no modo salvo a cada segundo. O áudio mantém a sessão atual. Use **C** para escolher outra entrada enquanto a prévia aguarda. Se o dispositivo voltar sem oferecer o modo salvo, a janela retorna à seleção e mostra o erro.
+If the video input disconnects, the preview goes black and PlayPort tries to reopen the same device and mode every second. Audio keeps its current session. Press **C** to choose a different input while waiting. If the device returns without the saved mode, PlayPort opens device selection and displays the error.
 
 ```sh
 cargo build --release --locked
@@ -25,23 +27,23 @@ cargo run --release --locked -- --synthetic nv12 --seconds 20 --report synthetic
 cargo run --release --locked -- --synthetic reconnect --seconds 9 --report reconnect.txt
 ```
 
-Para abrir a fonte física, escolha os índices mostrados por `--list`. As entradas marcadas como indisponíveis estão fora do protótipo.
+To open a physical source, use the device and mode indices from `--list`. Entries marked unavailable are outside the current capture support.
 
 ```sh
 cargo run --release --locked -- --capture 0 0 --seconds 20 --report capture.txt
 ```
 
-No macOS, a captura NV12 com buffers IOSurface também pode ser aberta pelo caminho experimental de importação Metal.
+On macOS, native NV12 capture with IOSurface buffers can also use the experimental Metal import path.
 
 ```sh
 cargo run --release --locked -- --capture 0 0 --video-path iosurface --seconds 20 --report capture-metal.txt
 ```
 
-`--video-path upload` seleciona o caminho padrão de cópia e upload. A escolha de `iosurface` exige um modo NV12 nativo e buffers IOSurface no macOS. Falhas de importação são registradas como erro.
+`--video-path upload` selects the default copy-and-upload path. The `iosurface` path requires a native NV12 mode and IOSurface buffers on macOS. Import failures appear in the diagnostics.
 
-O macOS pode pedir acesso à câmera ao abrir a entrada. Para verificar os pixels do shader e a importação de IOSurface em um Mac com Metal, execute `cargo test --locked -- --include-ignored`. O modo sintético aceita `nv12`, `yuy2`, `uyvy`, `mjpeg` e `p010`. Use `--hide-controls` para medir com a barra recolhida. Ao omitir `--seconds`, a janela fica aberta até ser fechada.
+macOS may ask for camera permission when opening the input. To check shader output and IOSurface import on a Mac with Metal, run `cargo test --locked -- --include-ignored`. The synthetic mode accepts `nv12`, `yuy2`, `uyvy`, `mjpeg`, and `p010`. Use `--hide-controls` to measure with the toolbar hidden. The window stays open until closed when `--seconds` is omitted.
 
-Os controles da janela permitem ajustar à área disponível, alternar 1:1 e entrar em tela cheia. **F11** alterna tela cheia, **Esc** volta à janela, **1** alterna a escala e **Tab** recolhe os controles. O modo 1:1 centraliza e recorta a imagem quando a área é menor que o vídeo.
+Use **Fit**, **1:1**, and **Fullscreen** to change the preview layout. **F11** toggles fullscreen, **Esc** exits fullscreen, **1** toggles scaling, and **Tab** toggles the toolbar. The 1:1 mode centers and crops the image when the window is smaller than the video.
 
 ## macOS package
 
@@ -69,50 +71,50 @@ rustup target add x86_64-pc-windows-msvc
 python packaging/windows/package.py
 ```
 
-Extract `target/dist/playport-v<version>-windows-x64.zip` and open `PlayPort.exe`. The executable is unsigned and targets Windows 11 x64 with D3D12 and Media Foundation. Install the Microsoft x64 redistributable if the MSVC runtime is missing. [Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
+Extract `target/dist/playport-v<version>-windows-x64.zip` and open `PlayPort.exe`. Double-clicking opens the preview configuration window. The unsigned executable targets Windows 11 x64 with D3D12 and Media Foundation. Install the Microsoft x64 redistributable if the MSVC runtime is missing. [Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
 
-Run this command from the extracted folder to check synthetic video and save a report.
+Run this command from the extracted folder to check synthetic video and save a report. `-Wait` keeps PowerShell waiting for the graphical process to exit.
 
 ```powershell
-.\PlayPort.exe --synthetic nv12 --seconds 5 --report playport.txt
+Start-Process -FilePath .\PlayPort.exe -ArgumentList '--synthetic nv12 --seconds 5 --report playport.txt' -Wait
 ```
 
 ## Releases
 
 To use a newer version, download the archive for your platform, extract it, and open PlayPort. [GitHub Releases](https://github.com/coelhomarcus/playport/releases)
 
-The **Build and release** workflow validates the version, builds both archives, runs native tests, and uploads the archives as CI artifacts. On a push of a matching version tag, it publishes the two ZIPs and `SHA256SUMS`. Use Conventional Commits for change summaries.
+The **Build and release** workflow validates the version, builds both archives, runs native tests, and uploads the archives as CI artifacts. Push an annotated tag matching the package version to publish the two ZIPs and `SHA256SUMS`. The tag annotation supplies the release notes. Use Conventional Commits in English.
 
-## Monitorar áudio
+## Monitor audio
 
 ```sh
 cargo run --release --locked -- --list-audio
 cargo run --release --locked -- --capture 0 0 --audio-input default --audio-output default
 ```
 
-A prévia abre com o áudio desligado por padrão. Informe uma entrada ou saída para ativar a monitoração. Use os IDs de `--list-audio` para fixar os dispositivos, ou `default` para usar o padrão do sistema. O macOS pode pedir acesso ao microfone. A monitoração aceita PCM mono ou estéreo, pode duplicar mono em duas saídas estéreo e converte entre taxas nativas de 8 a 192 kHz.
+Audio starts disabled. Specify an input or output to enable monitoring. Use the IDs from `--list-audio` to select specific devices, or use `default` for the system default. macOS may request microphone permission. The monitor accepts mono or stereo PCM, can duplicate mono to stereo, and resamples between native rates from 8 to 192 kHz.
 
-O áudio usa resampling adaptativo para acompanhar o relógio da saída. `--audio-bypass` desliga a conversão e a correção de taxa e exige taxas nativas iguais. Para calibrar o alinhamento, meça um flash e um clique correlatos na tela e na saída de áudio. Se o som sair 30 ms antes da imagem, acrescente `--audio-delay-ms 30` e repita a medição. O ajuste aceita 0 a 200 ms, dentro da capacidade disponível da fila para o par de dispositivos.
+Audio uses adaptive resampling to follow the output clock. `--audio-bypass` disables resampling and rate correction and requires matching native rates. To calibrate A/V alignment, measure a synchronized flash and click at the display and audio output. If the sound arrives 30 ms before the image, add `--audio-delay-ms 30` and measure again. The delay can range from 0 to 200 ms within the available queue capacity for the device pair.
 
-Com o áudio configurado, **A** alterna a monitoração, **R** reabre os mesmos dispositivos e **O** alterna a saída se `--audio-alternate ID` estiver configurado. `--audio-muted` mantém os callbacks e a fila ativos com saída silenciosa. `--audio-exercise` automatiza ativação, reabertura ou troca de saída, falha simulada e recuperação. Use `--seconds 24 --report audio.txt` para registrar todas as transições.
+With audio configured, **A** toggles monitoring, **R** reopens the same devices, and **O** switches output when `--audio-alternate ID` is set. `--audio-muted` keeps callbacks and the queue running with silent output. `--audio-exercise` automates activation, reopening or switching outputs, a simulated failure, and recovery. Use `--seconds 24 --report audio.txt` to record the transitions.
 
-Use **Volume** e **Silenciar** na barra da prévia ou **M** para alternar o silêncio. O volume vai de 0 a 100% e atua só no áudio monitorado pelo PlayPort. Na linha de comando, `--audio-volume` e `--audio-muted` definem os valores iniciais. Em uma prévia aberta por perfil, alterações de volume e mute são salvas ao fechar a janela.
+Use **Volume** and **Mute** in the toolbar. **M** toggles mute. Volume ranges from 0 to 100% and affects audio monitored by PlayPort. Use `--audio-volume` and `--audio-muted` to set the initial values from the command line. In a profile preview, the app saves volume and mute settings when the window closes.
 
-## Diagnóstico
+## Diagnostics
 
-O vídeo usa NV12, YUY2 ou UYVY de 8 bits, ou MJPEG quando o driver expõe o formato. A prévia aceita uma imagem JPEG completa por sample e a decodifica para RGBA8 antes do upload. Para exercitar esse caminho, execute `cargo run --release --locked -- --synthetic mjpeg --seconds 20 --report mjpeg.txt`. O relatório inclui o tempo de decodificação, a contagem de imagens JPEG decodificadas e falhas de decodificação. A validação de MJPEG com hardware de captura está pendente.
+The preview uses 8-bit NV12, YUY2, or UYVY, or MJPEG when the driver supplies it. It accepts one complete JPEG image per sample and decodes it to RGBA8 before upload. Run `cargo run --release --locked -- --synthetic mjpeg --seconds 20 --report mjpeg.txt` to exercise that path. The report includes decoding latency and counts of successful and failed decodes. MJPEG validation with capture hardware is pending.
 
-O aplicativo verifica resolução, formato e layout entregue. Mudanças de layout cru encerram a captura com diagnóstico. Erros de decodificação JPEG descartam o sample afetado. A prévia SDR usa o vizinho mais próximo. No caminho YUV de 8 bits, usa faixa limitada quando desconhecida e matriz BT.601 até 576 linhas ou BT.709 acima disso quando o metadado está ausente. A identificação da inferência aparece no relatório.
+PlayPort checks resolution, format, and sample layout. A raw layout change stops capture and reports the error. A JPEG decoding error drops the affected sample. SDR preview uses nearest-neighbor sampling. For 8-bit YUV with missing metadata, PlayPort uses limited range and uses BT.601 through 576 lines or BT.709 above that. The report identifies the inferred values.
 
-`--preview-p010` habilita a captura experimental P010 via upload. O modo deve declarar matriz e primárias BT.709, faixa nominal e função de transferência SDR. A janela usa uma superfície SDR de 8 bits por padrão. `--sdr-surface-10bit` exige uma superfície RGB10A2 em sRGB e encerra com diagnóstico quando a combinação está indisponível. Os formatos de captura P010 aguardam validação física.
+`--preview-p010` enables experimental P010 upload capture. The mode must specify BT.709 primaries and matrix, the nominal range, and an SDR transfer function. The window uses an 8-bit SDR surface by default. `--sdr-surface-10bit` requires an RGB10A2 sRGB surface and reports an error if the combination is unavailable. Physical P010 capture validation is pending.
 
 ```sh
 cargo run --release --locked -- --synthetic p010 --sdr-surface-10bit --seconds 10 --report p010.txt
 ```
 
-`--synthetic hdr-pq` exibe um padrão P010 de faixa limitada em uma superfície RGB10A2 com BT.2100 PQ explícito. O padrão tem degraus de cinza de 0 a 1.000 cd/m² codificados no sinal e patches de cor BT.2020. `--synthetic hdr-hlg` gera um padrão de luz relativa da cena e usa uma superfície BT.2100 HLG. As janelas HDR omitem a barra de controles SDR. **F11**, **Esc** e **1** continuam disponíveis. O relatório registra o espaço de cor aplicado e os dados de HDR informados pelo sistema.
+`--synthetic hdr-pq` displays limited-range P010 on an RGB10A2 surface with explicit BT.2100 PQ. The signal encodes grayscale steps from 0 to 1,000 cd/m² and BT.2020 color patches. `--synthetic hdr-hlg` generates a scene-relative light pattern on a BT.2100 HLG surface. The HDR window uses **F11**, **Esc**, and **1** for the preview controls. The report records the applied color space and the HDR data returned by the system.
 
-Em um backend com superfície PQ, `--hlg-to-pq` converte uma fonte HLG para PQ usando a tela de referência BT.2100 de 1.000 cd/m², preto de 0 cd/m² e gama 1,2. A conversão precisa ser solicitada explicitamente. [Recomendação ITU-R BT.2100](https://www.itu.int/rec/R-REC-BT.2100)
+On a backend with a PQ surface, `--hlg-to-pq` converts an HLG source to PQ using the BT.2100 reference display at 1,000 cd/m² peak luminance, 0 cd/m² black, and gamma 1.2. Request the conversion explicitly. [ITU-R BT.2100 recommendation](https://www.itu.int/rec/R-REC-BT.2100)
 
 ```sh
 cargo run --release --locked -- --synthetic hdr-pq --seconds 12 --report hdr-pq.txt
@@ -120,18 +122,18 @@ cargo run --release --locked -- --synthetic hdr-hlg --seconds 10 --report hdr-hl
 cargo run --release --locked -- --synthetic hdr-hlg --hlg-to-pq --seconds 10 --report hlg-to-pq.txt
 ```
 
-Na captura, `--capture-hdr pq` e `--capture-hdr hlg` habilitam a prévia experimental de modos P010 de faixa limitada com primárias BT.2020, matriz BT.2020 NCL e a transferência correspondente. Use `--list` para localizar o modo marcado com HDR. Para receber HLG e exibir em PQ, combine `--capture-hdr hlg --hlg-to-pq`. A captura HDR usa upload e depende de validação com uma placa HDMI real. Os metadados estáticos de masterização e a luminância efetiva do painel permanecem pendentes.
+For capture, `--capture-hdr pq` and `--capture-hdr hlg` enable experimental preview of limited-range P010 modes with BT.2020 primaries, a BT.2020 NCL matrix, and the matching transfer function. Use `--list` to find an HDR mode. To receive HLG and display PQ, combine `--capture-hdr hlg --hlg-to-pq`. HDR capture uses upload and awaits validation with HDMI capture hardware. Static mastering metadata and panel luminance also need validation.
 
-O relatório local inclui modo solicitado e negociado, timestamp e strides do primeiro sample submetido pela aplicação, contagem de quadros, descartes, bytes copiados, tempo de oclusão da janela e percentis das etapas observadas. Nas capturas IOSurface, também registra o tempo de importação e retenção e o pico de imagens retidas. A conclusão da GPU é aferida pelo callback de conclusão da fila. O scanout e a latência física permanecem sem medição.
+The report records the requested and negotiated modes, the first submitted sample's timestamp and strides, frame counts, drops, copied bytes, window occlusion, and stage percentiles. IOSurface reports also include import and retention times and peak retained images. Queue completion callbacks record GPU completion. Physical scanout and end-to-end latency require external measurement.
 
-Após dois segundos sem receber quadros, a prévia sinaliza **Sem sinal de vídeo**. Se os callbacks chegarem sem produzir quadros válidos, o aviso indica isso separadamente. A prévia também sinaliza timestamps repetidos e, nos caminhos por upload, imagem sem alterações detectadas. Uma cena estática pode gerar esse último aviso. As mudanças de estado aparecem no relatório e o título da janela acompanha o aviso.
+After two seconds without frames, the preview displays **No video signal**. A separate notice identifies callbacks that produce no valid frames. The preview also flags repeated timestamps and, on upload paths, an unchanged image. A static scene can cause the unchanged-image notice. State changes appear in the report and the window title.
 
 ```sh
 cargo run --release --locked -- --synthetic signal --seconds 17 --report signal.txt
 ```
 
-Com áudio ativo, o relatório inclui as duas taxas nativas, drift e correção em ppm, ocupação do ring, atraso configurado, descontinuidades e recuperações. Para uma sessão longa, use `--seconds 3600 --report clocks.txt`. O relatório registra a ocupação após o callback de saída em intervalos de aproximadamente um minuto.
+With audio running, the report includes both native rates, clock drift and correction in ppm, ring occupancy, configured delay, discontinuities, and recoveries. For a long run, use `--seconds 3600 --report clocks.txt`. The report samples occupancy after an output callback at roughly one-minute intervals.
 
-- [Pesquisa sobre OBS](docs/research/obs.md) e [Veyra](docs/research/veyra.md)
-- [Comparação de mecanismos](docs/research/comparison.md) e [decisões de arquitetura](docs/architecture/decisions.md)
-- [Matriz e protocolo de ensaio](docs/compatibility.md)
+- [OBS research](docs/research/obs.md) and [Veyra research](docs/research/veyra.md)
+- [Backend comparison](docs/research/comparison.md) and [architecture decisions](docs/architecture/decisions.md)
+- [Compatibility matrix and test protocol](docs/compatibility.md)

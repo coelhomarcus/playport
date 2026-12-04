@@ -1,17 +1,17 @@
-# Decisões a partir de OBS e Veyra
+# Design decisions from OBS and Veyra
 
-As observações vêm de leitura de código nos SHAs registrados nos relatórios do [OBS](obs.md) e do [Veyra](veyra.md). As decisões abaixo têm hipóteses de validação no [protocolo de compatibilidade](../compatibility.md).
+The [OBS](obs.md) and [Veyra](veyra.md) reports identify the source revisions for these observations. The [compatibility and test protocol](../compatibility.md) defines how to validate the decisions.
 
-| Mecanismo | Decisão | Evidência exigida |
+| Mechanism | Decision | Required evidence |
 | --- | --- | --- |
-| Callbacks de mídia separados | Adotar. Separar também inicialização, recuperação e geração. | Comparar frames e percentis durante troca, falha e retorno de áudio. |
-| Latest-frame sem buffering | Adaptar. Uma posição após decode e pool limitado independentemente da taxa de entrada. | Sob sobrecarga, contador de substituição cresce e a idade do frame volta ao basal. |
-| Políticas de formatos por custo | Excluir seleção silenciosa. Usar modo exato e denunciar negociação diferente. | Comparar solicitado, ativo e entregue em cada abertura. |
-| Decode por formato | Adaptar. MJPEG permite descartar imagens independentes. Codecs interframe exigem recuperação de dependências. | Injetar sobrecarga e descontinuidades e medir latência desde o pacote original. |
-| Redução de chroma/profundidade no decode | Excluir do perfil de preservação. | Padrões de chroma e degraus de precisão em todos os formatos anunciados. |
-| Upload nativo e IOSurface | Experimentar usando upload CPU→GPU como baseline. | Medir cópias, retenção do driver, fila e latência em cada GPU. |
-| Filas e pacing de vídeo | Começar sem retenção por timestamps. Acrescentar suavização apenas se a comparação justificar e permitir escolha explícita. | Medir irregularidade e atraso óptico em monitores com refresh igual e diferente da fonte. |
-| WASAPI por eventos e recuperação | Adotar como candidato Windows. Comparar API direta com biblioteca no macOS e Windows. | Medir período, ocupação, underruns e retomada. |
-| Correção de clocks e ajuste com vídeo | Adaptar com estimador de drift e relógio da saída. Offset tem calibração própria. | Simular ppm, jitter e saltos, depois rodar 60 minutos com dispositivos físicos. |
-| Autoalinhamento que depende da observação de vídeo | Excluir do caminho crítico de vídeo. Permitir atraso de áudio explícito. | Medir flash/clique e testar áudio desligado sem mudança de agendamento gráfico. |
-| Integração com libobs, código do Veyra ou SDK de fabricante | Usar como referências de implementação. | Rever licença e validar ganho de compatibilidade se algum componente vier a ser incorporado. |
+| Separate audio and video callbacks | Adopt separate startup, recovery, and stream generations as well. | Compare video frame counts and percentiles during audio switching, failure, and recovery. |
+| Unbuffered latest-frame preview | Adapt it to a one-slot mailbox after decoding and a bounded buffer pool. | Under overload, replacement counts should increase and frame age should return to baseline afterward. |
+| Format selection by processing cost | Require exact selection and report differences in negotiation. | Compare the requested, negotiated, and delivered format for each opening. |
+| Decode by format | Permit drops of independent MJPEG images. Use dependency recovery for interframe codecs. | Inject overload and discontinuities and measure latency from the original packet. |
+| Reduction in chroma or decode depth | Keep source chroma and precision in the fidelity profile. | Validate chroma patterns and precision steps for all advertised modes. |
+| Native upload and IOSurface | Evaluate native import against CPU-to-GPU upload. | Measure copies, driver retention, queue depth, and latency on each GPU. |
+| Video queueing and pacing | Start without timestamp-based holding. Make any cadence smoothing an explicit option after comparison. | Measure cadence and optical latency on displays with matching and different refresh rates. |
+| Event-driven WASAPI and recovery | Evaluate the Windows path and compare direct APIs with library backends on each platform. | Measure period, occupancy, underruns, and recovery. |
+| Clock correction and A/V alignment | Estimate drift against the output clock and calibrate A/V offset separately. | Simulate ppm differences, jitter, and discontinuities, then run 60-minute sessions with physical devices. |
+| Automatic alignment based on video timing | Keep it out of the critical video path. Allow an explicit audio delay. | Measure a synchronized flash and click and verify video cadence with audio disabled. |
+| Integration with libobs, Veyra code, or vendor SDKs | Use them as implementation references. | Review licenses and demonstrate a compatibility benefit before incorporating a component. |
