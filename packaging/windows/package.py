@@ -7,11 +7,11 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Gera o ZIP portátil do PlayPort para Windows x64."
+        description="Build the portable PlayPort archive for Windows x64."
     )
     parser.add_argument(
         "--target", choices=("msvc", "gnullvm"), default="msvc",
-        help="toolchain do executável (padrão: msvc)",
+        help="compiler toolchain (default: msvc)",
     )
     args = parser.parse_args()
 
@@ -27,8 +27,13 @@ def main():
         command.extend(["--", "-C", "target-feature=+crt-static"])
     subprocess.run(command, cwd=project, check=True)
 
+    package_id = subprocess.check_output(
+        ["cargo", "pkgid", "--locked"], cwd=project, text=True
+    ).strip()
+    version = package_id.rsplit("#", 1)[-1].rsplit("@", 1)[-1]
+    suffix = "" if args.target == "msvc" else "-gnullvm"
     executable = build_dir / target / "release" / "playport.exe"
-    archive = build_dir / "dist" / f"PlayPort-windows-x64-{args.target}.zip"
+    archive = build_dir / "dist" / f"playport-v{version}-windows-x64{suffix}.zip"
     archive.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=".playport-", dir=archive.parent) as staging_dir:
         staged_archive = Path(staging_dir) / archive.name

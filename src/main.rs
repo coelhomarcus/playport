@@ -11,13 +11,12 @@ mod permission;
 mod present;
 mod setup;
 mod signal;
-mod update;
 mod video;
 
 use std::{
     path::PathBuf,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, Ordering::Relaxed},
     },
     thread::{self, JoinHandle},
@@ -53,7 +52,6 @@ enum Event {
     FrameReady,
     GpuReady,
     Failed(String),
-    UpdateInstalled(semver::Version),
     VideoFailed(u64, anyhow::Error),
     AudioStatus(u64, String),
     SetupCatalog(u64, setup::Catalog),
@@ -71,7 +69,6 @@ enum Source {
 }
 
 enum Command {
-    Update,
     List,
     ListAudio,
     Setup {
@@ -93,7 +90,6 @@ enum Command {
 
 const HELP: &str = "PlayPort — diagnóstico de vídeo
   playport [--setup] [--profile arquivo]
-  playport --update
   playport --list
   playport --list-audio
   playport --capture <dispositivo> <modo> [--video-path upload|iosurface] [--preview-p010|--capture-hdr pq|hlg] [--seconds N] [--report arquivo] [--hide-controls]
@@ -137,10 +133,6 @@ fn parse_args() -> Result<Command> {
             return Ok(Command::Setup { force, path });
         }
         Some("--help" | "-h") => return Ok(Command::Help),
-        Some("--update") => {
-            ensure!(args.next().is_none(), "--update does not take arguments");
-            return Ok(Command::Update);
-        }
         Some("--list") => {
             ensure!(args.next().is_none(), "--list does not take arguments");
             return Ok(Command::List);
@@ -342,7 +334,6 @@ struct App {
     active_profile: Option<setup::Profile>,
     profile_dirty: bool,
     profile_status: Option<String>,
-    update_installed: Option<semver::Version>,
     proxy: EventLoopProxy<Event>,
     mailbox: Arc<ArrayQueue<Frame>>,
     metrics: Arc<Metrics>,
@@ -767,9 +758,7 @@ impl App {
     fn update_title(&self) {
         if let Some(presenter) = &self.presenter {
             let mut title = self.window_title().to_owned();
-            if let Some(version) = &self.update_installed {
-                title.push_str(&format!(" · v{version} instalada, reabra o PlayPort"));
-            } else if self.setup.is_none()
+            if self.setup.is_none()
                 && self.mode.is_some()
                 && self.video_signal != signal::State::Live
             {
@@ -932,10 +921,6 @@ impl ApplicationHandler<Event> for App {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: Event) {
         match event {
-            Event::UpdateInstalled(version) => {
-                self.update_installed = Some(version);
-                self.update_title();
-            }
             Event::SetupCatalog(request, catalog) => {
                 if request == self.catalog_request {
                     if let Some(setup) = &mut self.setup {
@@ -1012,7 +997,8 @@ impl ApplicationHandler<Event> for App {
                     self.video_recovering = false;
                     self.video_retry_at = None;
                     self.stop_video();
-                    let error = format!("{error:#}");
+                    let error = format!("Falha na prévia de vídeo · {error:#}");
+                    eprintln!("{error}");
                     if let Some(setup) = &mut self.setup {
                         setup.message = Some(error);
                         setup.allow_cancel = false;
@@ -1209,13 +1195,6 @@ fn main() -> Result<()> {
         requested_audio,
         setup_force,
     ) = match parse_args()? {
-        Command::Update => {
-            match update::run(None)? {
-                Some(version) => println!("PlayPort v{version} instalado. Reabra o aplicativo."),
-                None => println!("Nenhuma atualização disponível."),
-            }
-            return Ok(());
-        }
         Command::Help => {
             println!("{HELP}");
             return Ok(());
@@ -1289,7 +1268,6 @@ fn main() -> Result<()> {
         active_profile: None,
         profile_dirty: false,
         profile_status: None,
-        update_installed: None,
         duration,
         proxy: event_loop.create_proxy(),
         mailbox: Arc::new(ArrayQueue::new(1)),
@@ -1328,22 +1306,7 @@ fn main() -> Result<()> {
         occluded_since: None,
         occluded_total: Duration::ZERO,
     };
-    let update_open = Arc::new(Mutex::new(true));
-    if matches!(source, Source::Setup) && update::enabled() {
-        let proxy = app.proxy.clone();
-        let app_open = update_open.clone();
-        thread::spawn(move || match update::run(Some(&app_open)) {
-            Ok(Some(version)) => {
-                let _ = proxy.send_event(Event::UpdateInstalled(version));
-            }
-            Ok(None) => {}
-            Err(error) => eprintln!("Atualização adiada · {error:#}"),
-        });
-    }
     let run_result = event_loop.run_app(&mut app);
-    *update_open
-        .lock()
-        .unwrap_or_else(|error| error.into_inner()) = false;
     app.stop.store(true, Relaxed);
     app.audio_stop.store(true, Relaxed);
     app.save_profile();

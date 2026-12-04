@@ -2,7 +2,7 @@
 set -eu
 
 if [ "$(uname -s)" != Darwin ]; then
-    printf '%s\n' 'Execute este script no macOS com as ferramentas do Xcode instaladas.' >&2
+    printf '%s\n' 'Run this script on macOS with the Xcode command-line tools installed.' >&2
     exit 1
 fi
 
@@ -13,7 +13,6 @@ dist_dir="$build_dir/dist"
 plist="$project_dir/packaging/macos/Info.plist"
 arm_target=aarch64-apple-darwin
 intel_target=x86_64-apple-darwin
-package_name=PlayPort-macos-universal.zip
 
 plutil -lint "$plist"
 deployment_target=$(plutil -extract LSMinimumSystemVersion raw -o - "$plist")
@@ -21,6 +20,7 @@ executable=$(plutil -extract CFBundleExecutable raw -o - "$plist")
 version=$(cargo pkgid --locked)
 version=${version##*#}
 version=${version##*@}
+package_name="playport-v$version-macos-universal.zip"
 MACOSX_DEPLOYMENT_TARGET="$deployment_target" cargo build --release --locked \
     --target-dir "$build_dir" --target "$arm_target" --target "$intel_target"
 

@@ -2,7 +2,11 @@
 
 use std::{
     ptr,
-    sync::{Arc, OnceLock, atomic::Ordering::Relaxed, mpsc},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicUsize, Ordering::Relaxed},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 
@@ -263,6 +267,76 @@ fn video_mode(media: &IMFMediaType) -> Result<Mode> {
     }
 }
 
+fn confirm_video_mode(requested: &Mode, mut effective: Mode) -> Result<Mode> {
+    let same_aspect = requested
+        .pixel_aspect
+        .zip(effective.pixel_aspect)
+        .is_none_or(|((a, b), (c, d))| u64::from(a) * u64::from(d) == u64::from(b) * u64::from(c));
+    ensure!(
+        requested.width == effective.width
+            && requested.height == effective.height
+            && requested.packing == effective.packing
+            && requested.rate == effective.rate
+            && same_aspect,
+        "Media Foundation negotiated a different mode: {requested:?} -> {effective:?}"
+    );
+    effective.pixel_aspect = requested.pixel_aspect.or(effective.pixel_aspect);
+    if requested.packing == Packing::P010 {
+        ensure!(
+            requested.color == effective.color,
+            "Media Foundation changed P010 color metadata: {:?} -> {:?}",
+            requested.color,
+            effective.color
+        );
+    } else {
+        let native = &requested.color;
+        let current = &mut effective.color;
+        ensure!(
+            (native.range == Range::Unknown
+                || current.range == Range::Unknown
+                || native.range == current.range)
+                && (native.matrix == Matrix::Unknown
+                    || current.matrix == Matrix::Unknown
+                    || native.matrix == current.matrix)
+                && compatible_attribute(&native.primaries, &current.primaries)
+                && compatible_attribute(&native.transfer, &current.transfer)
+                && compatible_attribute(&native.chroma_location, &current.chroma_location),
+            "Media Foundation changed SDR color metadata: {native:?} -> {current:?}"
+        );
+        // The reader can omit optional SDR attributes advertised by the native type.
+        if current.range == Range::Unknown {
+            current.range = native.range;
+        }
+        if current.matrix == Matrix::Unknown {
+            current.matrix = native.matrix;
+        }
+        current.primaries = current
+            .primaries
+            .take()
+            .or_else(|| native.primaries.clone());
+        current.transfer = current.transfer.take().or_else(|| native.transfer.clone());
+        current.chroma_location = current
+            .chroma_location
+            .take()
+            .or_else(|| native.chroma_location.clone());
+    }
+    Ok(effective)
+}
+
+fn compatible_attribute(native: &Option<String>, current: &Option<String>) -> bool {
+    native
+        .as_ref()
+        .zip(current.as_ref())
+        .is_none_or(|(native, current)| native == current)
+}
+
+fn default_stride(media: &IMFMediaType) -> usize {
+    unsafe { media.GetUINT32(&MF_MT_DEFAULT_STRIDE) }
+        .ok()
+        .and_then(|value| usize::try_from(value as i32).ok())
+        .unwrap_or_default()
+}
+
 pub fn list() -> Result<()> {
     let _runtime = MediaFoundation::initialize()?;
     for (index, device) in devices()?.iter().enumerate() {
@@ -311,7 +385,7 @@ pub fn list() -> Result<()> {
 
 struct Ingress {
     publisher: Publisher,
-    default_stride: Option<usize>,
+    default_stride: AtomicUsize,
 }
 
 enum BufferLock<'a> {
@@ -378,11 +452,18 @@ impl Ingress {
                 self.publisher.publish_jpeg(bytes, timestamp, arrival);
                 return Ok(());
             }
-            ensure!(
-                sample.GetBufferCount()? == 1,
-                "expected one contiguous raw sample buffer"
-            );
-            let buffer = sample.GetBufferByIndex(0)?;
+            let buffer = if sample.GetBufferCount()? == 1 {
+                sample.GetBufferByIndex(0)?
+            } else {
+                let length = sample.GetTotalLength()?;
+                ensure!(length > 0, "empty raw sample");
+                let buffer = sample.ConvertToContiguousBuffer()?;
+                self.publisher
+                    .metrics
+                    .cpu_copy_bytes
+                    .fetch_add(u64::from(length), Relaxed);
+                buffer
+            };
             let two_dimensional = buffer.cast::<IMF2DBuffer2>().ok();
             let mut length = 0;
             let mut scanline = ptr::null_mut();
@@ -408,8 +489,9 @@ impl Ingress {
                 let stride = if length as usize == tight {
                     sizes[0].0
                 } else {
-                    self.default_stride
-                        .context("non-tight sample without a declared pitch")?
+                    let stride = self.default_stride.load(Relaxed);
+                    ensure!(stride > 0, "non-tight sample without a declared pitch");
+                    stride
                 };
                 (stride, lock)
             };
@@ -453,7 +535,12 @@ impl Ingress {
 #[implement(IMFSourceReaderCallback)]
 struct ReaderCallback {
     ingress: Arc<OnceLock<Ingress>>,
-    completed: mpsc::SyncSender<Result<()>>,
+    completed: mpsc::SyncSender<Result<ReadOutcome>>,
+}
+
+enum ReadOutcome {
+    Complete,
+    CheckMediaType,
 }
 
 impl IMFSourceReaderCallback_Impl for ReaderCallback_Impl {
@@ -467,7 +554,9 @@ impl IMFSourceReaderCallback_Impl for ReaderCallback_Impl {
     ) -> windows_core::Result<()> {
         let arrival = Instant::now();
         let result = (|| {
-            status.ok()?;
+            status
+                .ok()
+                .context("Media Foundation asynchronous video read")?;
             let ingress = self
                 .ingress
                 .get()
@@ -477,24 +566,33 @@ impl IMFSourceReaderCallback_Impl for ReaderCallback_Impl {
                 !has(MF_SOURCE_READERF_ERROR) && !has(MF_SOURCE_READERF_ENDOFSTREAM),
                 "Media Foundation stream stopped ({flags:#x})"
             );
-            ensure!(
-                !has(MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED)
-                    && !has(MF_SOURCE_READERF_NATIVEMEDIATYPECHANGED),
-                "Media Foundation reported a change of video mode ({flags:#x}); enumerate the device again"
-            );
             if has(MF_SOURCE_READERF_STREAMTICK) {
                 ingress.publisher.metrics.native_drops.fetch_add(1, Relaxed);
+            }
+            if has(MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED)
+                || has(MF_SOURCE_READERF_NATIVEMEDIATYPECHANGED)
+            {
+                // Let the reader worker confirm the format before interpreting another sample.
+                if sample.as_ref().is_some() {
+                    ingress.publisher.metrics.native_drops.fetch_add(1, Relaxed);
+                }
+                return Ok(ReadOutcome::CheckMediaType);
             }
             if let Some(sample) = sample.as_ref() {
                 ingress.publisher.record_arrival(arrival);
                 let result = ingress.publish(sample, timestamp, arrival);
                 ingress.publisher.record_callback(arrival);
-                if result.is_err() {
-                    ingress.publisher.metrics.invalid.fetch_add(1, Relaxed);
+                if let Err(error) = result {
+                    let previous = ingress.publisher.metrics.invalid.fetch_add(1, Relaxed);
+                    if error.is::<windows_core::Error>() {
+                        return Err(error).context("read Media Foundation video sample");
+                    }
+                    if previous == 0 {
+                        eprintln!("Quadro de vídeo descartado · {error:#}");
+                    }
                 }
-                result?;
             }
-            Ok(())
+            Ok(ReadOutcome::Complete)
         })();
         let _ = self.completed.try_send(result);
         Ok(())
@@ -551,8 +649,8 @@ fn profile_disconnected(selection: Selection<'_>) -> bool {
 }
 
 fn run_capture(selection: Selection<'_>, context: &Context) -> Result<()> {
-    let _runtime = MediaFoundation::initialize()?;
-    let available = devices()?;
+    let _runtime = MediaFoundation::initialize().context("initialize Media Foundation")?;
+    let available = devices().context("enumerate Media Foundation video devices")?;
     let device = match selection {
         Selection::Index(index, _) => available.into_iter().nth(index),
         Selection::Profile { device, .. } => available
@@ -563,7 +661,8 @@ fn run_capture(selection: Selection<'_>, context: &Context) -> Result<()> {
         "entrada de vídeo selecionada indisponível",
     ))?;
     let label = name(&device)?;
-    let source = CaptureSource::activate(&device)?;
+    let source =
+        CaptureSource::activate(&device).with_context(|| format!("open video device {label:?}"))?;
     let (completed, notifications) = mpsc::sync_channel(1);
     let ingress = Arc::new(OnceLock::new());
     let callback: IMFSourceReaderCallback = ReaderCallback {
@@ -571,10 +670,16 @@ fn run_capture(selection: Selection<'_>, context: &Context) -> Result<()> {
         ingress: ingress.clone(),
     }
     .into();
-    let reader = source.reader(Some(&callback))?;
+    let reader = source
+        .reader(Some(&callback))
+        .context("create Media Foundation video reader")?;
     let (requested, effective, stride) = unsafe {
-        reader.SetStreamSelection(ALL, false)?;
-        reader.SetStreamSelection(VIDEO, true)?;
+        reader
+            .SetStreamSelection(ALL, false)
+            .context("clear selected Media Foundation streams")?;
+        reader
+            .SetStreamSelection(VIDEO, true)
+            .context("select Media Foundation video stream")?;
         let native = match selection {
             Selection::Index(_, index) => {
                 reader.GetNativeMediaType(VIDEO, u32::try_from(index)?)?
@@ -587,41 +692,49 @@ fn run_capture(selection: Selection<'_>, context: &Context) -> Result<()> {
         };
         let requested = video_mode(&native)?;
         context.check_native_mode(&requested)?;
-        reader.SetCurrentMediaType(VIDEO, None, &native)?;
-        let current = reader.GetCurrentMediaType(VIDEO)?;
-        let effective = video_mode(&current)?;
-        ensure!(
-            requested.width == effective.width
-                && requested.height == effective.height
-                && requested.packing == effective.packing
-                && requested.rate == effective.rate
-                && requested.pixel_aspect == effective.pixel_aspect
-                && requested.color == effective.color,
-            "Media Foundation negotiated a different mode: {requested} -> {effective}"
-        );
-        let stride = current
-            .GetUINT32(&MF_MT_DEFAULT_STRIDE)
-            .ok()
-            .and_then(|value| usize::try_from(value as i32).ok())
-            .filter(|stride| *stride != 0);
-        (requested, effective, stride)
+        reader
+            .SetCurrentMediaType(VIDEO, None, &native)
+            .with_context(|| format!("select Media Foundation video mode {requested}"))?;
+        let current = reader
+            .GetCurrentMediaType(VIDEO)
+            .context("query negotiated Media Foundation video mode")?;
+        let effective = confirm_video_mode(&requested, video_mode(&current)?)?;
+        (requested, effective, default_stride(&current))
     };
     let _ = ingress.set(Ingress {
         publisher: context.publisher(effective.clone())?,
-        default_stride: stride,
+        default_stride: AtomicUsize::new(stride),
     });
-    context.configured(label, &requested, effective);
+    let ingress = ingress
+        .get()
+        .context("video sample receiver was not initialized")?;
+    context.configured(label, &requested, effective.clone());
 
     let result = (|| {
         while !context.stop.load(Relaxed) {
             unsafe {
-                reader.ReadSample(VIDEO, 0, None, None, None, None)?;
+                reader
+                    .ReadSample(VIDEO, 0, None, None, None, None)
+                    .context("request Media Foundation video sample")?;
             }
             let mut next_presence_check = Instant::now() + Duration::from_secs(2);
             while !context.stop.load(Relaxed) {
                 match notifications.recv_timeout(Duration::from_millis(100)) {
                     Ok(result) => {
-                        result?;
+                        if matches!(result?, ReadOutcome::CheckMediaType) {
+                            let current = unsafe { reader.GetCurrentMediaType(VIDEO) }.context(
+                                "recheck Media Foundation video mode after driver notification",
+                            )?;
+                            let confirmed = confirm_video_mode(&effective, video_mode(&current)?)?;
+                            ensure!(
+                                confirmed.pixel_aspect == effective.pixel_aspect
+                                    && confirmed.color == effective.color,
+                                "Media Foundation changed video metadata during capture; select the mode again"
+                            );
+                            ingress
+                                .default_stride
+                                .store(default_stride(&current), Relaxed);
+                        }
                         break;
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -655,6 +768,33 @@ fn run_capture(selection: Selection<'_>, context: &Context) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reader_can_omit_sdr_metadata_but_cannot_change_the_selected_mode() -> Result<()> {
+        let _platform = MediaFoundation::initialize()?;
+        unsafe {
+            let media = MFCreateMediaType()?;
+            media.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
+            media.SetUINT64(&MF_MT_FRAME_SIZE, (1280 << 32) | 720)?;
+            media.SetUINT64(&MF_MT_FRAME_RATE, (60 << 32) | 1)?;
+            media.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1 << 32) | 1)?;
+            media.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
+            media.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
+            let requested = video_mode(&media)?;
+            media.DeleteItem(&MF_MT_VIDEO_NOMINAL_RANGE)?;
+            media.DeleteItem(&MF_MT_YUV_MATRIX)?;
+            media.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (2 << 32) | 2)?;
+            let confirmed = confirm_video_mode(&requested, video_mode(&media)?)?;
+            assert_eq!(confirmed.color, requested.color);
+            assert_eq!(confirmed.pixel_aspect, requested.pixel_aspect);
+            media.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_0_255.0 as u32)?;
+            assert!(confirm_video_mode(&requested, video_mode(&media)?).is_err());
+            media.DeleteItem(&MF_MT_VIDEO_NOMINAL_RANGE)?;
+            media.SetUINT64(&MF_MT_FRAME_RATE, (60000 << 32) | 1001)?;
+            assert!(confirm_video_mode(&requested, video_mode(&media)?).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn media_type_requires_complete_p010_hdr_attributes() -> Result<()> {
