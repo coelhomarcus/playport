@@ -51,7 +51,7 @@ use winit::{
 
 use crate::{
     metrics::Metrics,
-    present::{Controls, DisplayOutput, FrameObservation, Presenter},
+    present::{Controls, DisplayOutput, FrameObservation, Presenter, ScaleMode},
     video::{Frame, HdrTransfer, Mode, Packing, VideoPath},
 };
 
@@ -384,7 +384,7 @@ struct App {
     finished: Option<Instant>,
     duration: Option<Duration>,
     failure: Option<String>,
-    one_to_one: bool,
+    scale: ScaleMode,
     fullscreen: bool,
     preview_menu_enabled: bool,
     menu_open: bool,
@@ -478,7 +478,7 @@ impl App {
         let was_menu_open = self.menu_open;
         let previous_mix = self.audio.as_ref().map(audio::Monitor::mix);
         let mut mix = previous_mix;
-        let mut go_home = false;
+        let mut open_page = None;
         self.ui_dirty = false;
         let frame = presenter.draw(
             self.mode.as_ref(),
@@ -500,7 +500,7 @@ impl App {
                         .as_ref()
                         .is_some_and(audio::Monitor::has_alternate),
                 },
-                one_to_one: &mut self.one_to_one,
+                scale: &mut self.scale,
                 fullscreen: &mut self.fullscreen,
                 menu_open: &mut self.menu_open,
                 show_picture: !matches!(
@@ -509,7 +509,7 @@ impl App {
                 ),
                 setup: self.setup.as_mut(),
                 mix: mix.as_mut(),
-                go_home: &mut go_home,
+                open_page: &mut open_page,
             },
         )?;
         if was_menu_open != self.menu_open {
@@ -569,8 +569,8 @@ impl App {
         {
             self.load_catalog()?;
         }
-        if go_home {
-            self.open_setup(None, true)?;
+        if let Some(page) = open_page {
+            self.open_setup(page, None, true)?;
         }
         if self.setup.as_ref().is_some_and(|setup| setup.cancel) {
             self.close_setup();
@@ -752,7 +752,12 @@ impl App {
         Ok(())
     }
 
-    fn open_setup(&mut self, message: Option<String>, allow_cancel: bool) -> Result<()> {
+    fn open_setup(
+        &mut self,
+        page: setup::SetupPage,
+        message: Option<String>,
+        allow_cancel: bool,
+    ) -> Result<()> {
         diagnostics::event(
             "setup",
             format_args!("Opening device selection message={message:?}"),
@@ -760,7 +765,10 @@ impl App {
         let mut setup = setup::Setup::new(self.active_profile.as_ref(), message);
         setup.allow_cancel = allow_cancel;
         setup.catalog = self.cached_catalog.take();
-        let scan = setup.catalog.is_none();
+        setup.open_page(page);
+        // After the first request, an absent catalog means a scan is still in flight.
+        let scan = std::mem::take(&mut setup.refresh)
+            || (setup.catalog.is_none() && self.catalog_request == 0);
         self.setup = Some(setup);
         self.update_title();
         self.menu_open = false;
@@ -1207,7 +1215,9 @@ impl ApplicationHandler<Event> for App {
                     if let Some(setup) = &mut self.setup {
                         setup.message = Some(error);
                         setup.allow_cancel = false;
-                    } else if let Err(error) = self.open_setup(Some(error), false) {
+                    } else if let Err(error) =
+                        self.open_setup(setup::SetupPage::Menu, Some(error), false)
+                    {
                         self.fail(event_loop, format!("{error:#}"));
                     }
                 } else {
@@ -1240,7 +1250,7 @@ impl ApplicationHandler<Event> for App {
         };
         if self.setup.is_none()
             && self.preview_menu_enabled
-            && let Some(toggle) = preview_pointer::menu_toggle(&event)
+            && let Some(toggle) = preview_pointer::menu_toggle(&event, self.menu_open)
         {
             if toggle {
                 self.menu_open = !self.menu_open;
@@ -1322,12 +1332,18 @@ impl ApplicationHandler<Event> for App {
                     Key::Character("c" | "C")
                         if self.preview_menu_enabled && self.setup.is_none() =>
                     {
-                        if let Err(error) = self.open_setup(None, true) {
+                        if let Err(error) = self.open_setup(setup::SetupPage::Menu, None, true) {
                             self.fail(event_loop, format!("{error:#}"));
                         }
                         return;
                     }
-                    Key::Character("1") => self.one_to_one = !self.one_to_one,
+                    Key::Character("1") if self.setup.is_none() => {
+                        self.scale = if self.scale == ScaleMode::OneToOne {
+                            ScaleMode::Fit
+                        } else {
+                            ScaleMode::OneToOne
+                        };
+                    }
                     _ => return,
                 }
                 presenter
@@ -1628,7 +1644,7 @@ fn run() -> Result<()> {
         started: None,
         finished: None,
         failure: None,
-        one_to_one: false,
+        scale: ScaleMode::Fit,
         fullscreen: false,
         preview_menu_enabled,
         menu_open: false,

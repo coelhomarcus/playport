@@ -100,6 +100,13 @@ pub struct Presenter {
     pub ui_repaint_at: Option<Instant>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScaleMode {
+    Fit,
+    OneToOne,
+    Stretch,
+}
+
 #[derive(Clone, Copy)]
 pub enum DisplayOutput {
     Sdr8,
@@ -152,13 +159,13 @@ struct RenderedIosurface {
 pub struct Controls<'a> {
     pub language: &'a mut crate::i18n::Language,
     pub session: crate::setup::SessionInfo<'a>,
-    pub one_to_one: &'a mut bool,
+    pub scale: &'a mut ScaleMode,
     pub fullscreen: &'a mut bool,
     pub menu_open: &'a mut bool,
     pub show_picture: bool,
     pub setup: Option<&'a mut crate::setup::Setup>,
     pub mix: Option<&'a mut crate::audio::Mix>,
-    pub go_home: &'a mut bool,
+    pub open_page: &'a mut Option<crate::setup::SetupPage>,
 }
 
 fn preview_menu(ui: &mut egui::Ui, controls: &mut Controls<'_>) {
@@ -171,26 +178,35 @@ fn preview_menu(ui: &mut egui::Ui, controls: &mut Controls<'_>) {
         .auto_shrink([false, true])
         .show(ui, |ui| {
             ui::section(ui, lang.text("IMAGE SCALE", "ESCALA DA IMAGEM"));
-            ui.columns(2, |columns| {
-                for (column, (value, label)) in columns.iter_mut().zip([
-                    (false, lang.text("FIT TO WINDOW", "AJUSTAR")),
-                    (true, lang.text("1:1 PIXELS", "PIXELS 1:1")),
-                ]) {
-                    let button = egui::Button::selectable(*controls.one_to_one == value, label);
-                    if column
-                        .add_sized(egui::vec2(column.available_width(), 36.0), button)
-                        .clicked()
-                    {
-                        *controls.one_to_one = value;
-                    }
-                }
-            });
+            if let Some(mode) = ui::picker(
+                ui,
+                lang,
+                "preview scale",
+                Some(*controls.scale),
+                [
+                    (ScaleMode::Fit, lang.text("FIT TO WINDOW", "AJUSTAR")),
+                    (ScaleMode::OneToOne, lang.text("1:1 PIXELS", "PIXELS 1:1")),
+                    (ScaleMode::Stretch, lang.text("STRETCH", "ESTICAR")),
+                ]
+                .into_iter(),
+            ) {
+                *controls.scale = mode;
+            }
             ui::toggle(
                 ui,
                 controls.fullscreen,
                 lang.text("Fullscreen", "Tela cheia"),
                 lang,
             );
+            if ui
+                .add_sized(
+                    egui::vec2(ui.available_width(), 30.0),
+                    egui::Button::new(lang.text("CHANGE VIDEO INPUT", "TROCAR ENTRADA DE VÍDEO")),
+                )
+                .clicked()
+            {
+                *controls.open_page = Some(crate::setup::SetupPage::Video);
+            }
             if let Some(mix) = controls.mix.as_deref_mut() {
                 ui.separator();
                 ui::section(ui, lang.text("AUDIO", "ÁUDIO"));
@@ -205,8 +221,7 @@ fn preview_menu(ui: &mut egui::Ui, controls: &mut Controls<'_>) {
         )
         .clicked()
     {
-        *controls.go_home = true;
-        *controls.menu_open = false;
+        *controls.open_page = Some(crate::setup::SetupPage::Menu);
     }
 }
 
@@ -525,7 +540,7 @@ impl Presenter {
                 self.observed_color.as_deref().unwrap_or(&mode.color),
                 size.width,
                 size.height,
-                *controls.one_to_one,
+                *controls.scale,
                 self.config.format.is_srgb(),
             );
             uniforms.color[3] = f32::from(matches!(self.output, DisplayOutput::HlgAsPq));
@@ -675,18 +690,20 @@ fn uniforms(
     color: &video::Color,
     width: u32,
     height: u32,
-    one_to_one: bool,
+    scale: ScaleMode,
     srgb_target: bool,
 ) -> Uniforms {
     let area = [width as f32, height as f32];
     let source = [mode.width as f32, mode.height as f32];
-    let (horizontal, vertical) = mode.pixel_aspect.unwrap_or((1, 1));
-    let picture = [source[0] * horizontal as f32 / vertical as f32, source[1]];
-    let fit = (area[0] / picture[0]).min(area[1] / picture[1]);
-    let size = if one_to_one {
-        source
-    } else {
-        [(picture[0] * fit).round(), (picture[1] * fit).round()]
+    let size = match scale {
+        ScaleMode::Fit => {
+            let (horizontal, vertical) = mode.pixel_aspect.unwrap_or((1, 1));
+            let picture = [source[0] * horizontal as f32 / vertical as f32, source[1]];
+            let fit = (area[0] / picture[0]).min(area[1] / picture[1]);
+            [(picture[0] * fit).round(), (picture[1] * fit).round()]
+        }
+        ScaleMode::OneToOne => source,
+        ScaleMode::Stretch => area,
     };
     let left = ((area[0] - size[0]) * 0.5).floor();
     let y = ((area[1] - size[1]) * 0.5).floor();

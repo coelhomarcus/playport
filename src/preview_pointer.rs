@@ -12,10 +12,11 @@ const CLICK_DISTANCE: f64 = 6.0;
 
 type Position = LogicalPosition<f64>;
 
-pub fn menu_toggle(event: &WindowEvent) -> Option<bool> {
+pub fn menu_toggle(event: &WindowEvent, menu_open: bool) -> Option<bool> {
     match event {
         WindowEvent::KeyboardInput { event, .. }
-            if event.logical_key == Key::Named(NamedKey::Escape) =>
+            // An open modal handles Escape itself, closing its dropdown first.
+            if !menu_open && event.logical_key == Key::Named(NamedKey::Escape) =>
         {
             Some(event.state == ElementState::Pressed && !event.repeat)
         }
@@ -157,10 +158,10 @@ mod tests {
         let left_release = mouse(MouseButton::Left, ElementState::Released);
         let mut open = false;
         for expected in [true, false] {
-            assert_eq!(menu_toggle(&right_press), Some(false));
-            open ^= menu_toggle(&right_release).unwrap();
+            assert_eq!(menu_toggle(&right_press, open), Some(false));
+            open ^= menu_toggle(&right_release, open).unwrap();
             assert_eq!(open, expected);
         }
-        assert_eq!(menu_toggle(&left_release), None);
+        assert_eq!(menu_toggle(&left_release, open), None);
     }
 }

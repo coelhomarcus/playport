@@ -381,6 +381,72 @@ pub fn preview_modal(
     modal.should_close()
 }
 
+pub fn picker<'a, T: Copy>(
+    ui: &mut egui::Ui,
+    lang: Language,
+    salt: &str,
+    selected: Option<impl PartialEq<T>>,
+    choices: impl Iterator<Item = (T, &'a str)> + Clone,
+) -> Option<T> {
+    let caption = choices
+        .clone()
+        .find(|(id, _)| selected.as_ref().is_some_and(|s| s == id))
+        .map_or(
+            if selected.is_some() {
+                lang.text("Selection unavailable", "Seleção indisponível")
+            } else {
+                lang.text("Choose…", "Selecionar…")
+            },
+            |(_, label)| label,
+        );
+    let filter_id = ui.make_persistent_id(("filter", salt));
+    let mut picked = None;
+    let width = ui.available_width();
+    let response = egui::ComboBox::from_id_salt(salt)
+        .width(width)
+        .truncate()
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .selected_text(caption)
+        .show_ui(ui, |ui| {
+            ui.set_width((width - 20.0).max(1.0));
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+            let mut filter = String::new();
+            if choices.clone().take(9).count() > 8 {
+                filter = ui
+                    .data_mut(|data| data.get_temp(filter_id))
+                    .unwrap_or_default();
+                ui.add(
+                    egui::TextEdit::singleline(&mut filter)
+                        .hint_text(lang.text("Filter options…", "Filtrar opções…"))
+                        .desired_width(ui.available_width()),
+                );
+                ui.data_mut(|data| data.insert_temp(filter_id, filter.clone()));
+                filter = filter.to_lowercase();
+            }
+            let mut any = false;
+            for (id, label) in choices
+                .filter(|(_, label)| filter.is_empty() || label.to_lowercase().contains(&filter))
+            {
+                any = true;
+                let row =
+                    egui::Button::selectable(selected.as_ref().is_some_and(|s| s == &id), label)
+                        .min_size(vec2(ui.available_width(), ui.spacing().interact_size.y));
+                if ui.add(row).clicked() {
+                    picked = Some(id);
+                    ui.close();
+                }
+            }
+            if !any {
+                ui.weak(lang.text("No matching options", "Nenhuma opção encontrada"));
+            }
+        });
+    if response.inner.is_none() {
+        ui.data_mut(|data| data.remove::<String>(filter_id));
+    }
+    response.response.on_hover_text(caption);
+    picked
+}
+
 pub fn primary(label: &str) -> egui::Button<'_> {
     egui::Button::new(RichText::new(label.to_uppercase()).color(BLACK))
         .fill(ACCENT)

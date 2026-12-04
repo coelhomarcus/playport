@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::i18n::Language;
+use crate::{i18n::Language, ui::picker};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
@@ -152,7 +152,7 @@ impl AudioCatalog {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum SetupPage {
+pub enum SetupPage {
     Menu,
     Shortcuts,
     Signal,
@@ -260,6 +260,13 @@ impl Setup {
         ))
     }
 
+    pub fn open_page(&mut self, page: SetupPage) {
+        self.page = page;
+        if page == SetupPage::Video && self.allow_cancel && self.catalog.is_some() {
+            self.refresh = true;
+        }
+    }
+
     pub fn is_home(&self) -> bool {
         self.page == SetupPage::Menu
     }
@@ -319,7 +326,7 @@ impl Setup {
                 lang.text("MOUSE  : LEFT CLICK", "MOUSE      : CLIQUE ESQUERDO")
             };
             match crate::ui::menu(ui, &items, end_hint, lang) {
-                Some(0) => self.page = SetupPage::Video,
+                Some(0) => self.open_page(SetupPage::Video),
                 Some(1) => self.page = SetupPage::Audio,
                 Some(2) => self.page = SetupPage::Startup,
                 Some(3) => self.refresh = true,
@@ -389,6 +396,15 @@ impl Setup {
         for message in &catalog.messages {
             ui.weak(lang.status(message));
         }
+        ui.horizontal_wrapped(|ui| {
+            ui.weak(lang.text("CAPTURE DEVICE", "DISPOSITIVO DE CAPTURA"));
+            if ui
+                .small_button(lang.text("REFRESH DEVICES", "ATUALIZAR DISPOSITIVOS"))
+                .clicked()
+            {
+                self.refresh = true;
+            }
+        });
         if catalog.video.is_empty() {
             ui.label(lang.text(
                 "Connect a capture device, then refresh.",
@@ -396,7 +412,6 @@ impl Setup {
             ));
             return;
         }
-        ui.weak(lang.text("CAPTURE DEVICE", "DISPOSITIVO DE CAPTURA"));
         let previous = self.video_id.clone();
         choose(
             ui,
@@ -423,6 +438,18 @@ impl Setup {
                 self.video_id != previous,
                 lang,
             );
+        }
+        if self.allow_cancel {
+            let selection = self.selection();
+            if ui
+                .add_enabled(
+                    selection.is_some(),
+                    crate::ui::primary(lang.text("APPLY CHANGES", "APLICAR ALTERAÇÕES")),
+                )
+                .clicked()
+            {
+                self.start = selection;
+            }
         }
     }
 
@@ -811,88 +838,127 @@ fn choose<'a>(
     }
 }
 
-fn picker<'a, T: Copy>(
-    ui: &mut egui::Ui,
-    lang: Language,
-    salt: &str,
-    selected: Option<impl PartialEq<T>>,
-    choices: impl Iterator<Item = (T, &'a str)> + Clone,
-) -> Option<T> {
-    let mut first_two = choices.clone().take(2);
-    if let Some((id, label)) = first_two.next()
-        && first_two.next().is_none()
-        && selected.as_ref().is_some_and(|s| s == &id)
-    {
-        ui.add_sized(
-            egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
-            egui::Label::new(label).halign(egui::Align::Min).truncate(),
-        )
-        .on_hover_text(label);
-        return None;
-    }
-    let caption = choices
-        .clone()
-        .find(|(id, _)| selected.as_ref().is_some_and(|s| s == id))
-        .map_or(
-            if selected.is_some() {
-                lang.text("Selection unavailable", "Seleção indisponível")
-            } else {
-                lang.text("Choose…", "Selecionar…")
-            },
-            |(_, label)| label,
-        );
-    let filter_id = ui.make_persistent_id(("filter", salt));
-    let mut picked = None;
-    let width = ui.available_width();
-    let response = egui::ComboBox::from_id_salt(salt)
-        .width(width)
-        .truncate()
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .selected_text(caption)
-        .show_ui(ui, |ui| {
-            ui.set_width((width - 20.0).max(1.0));
-            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-            let mut filter = String::new();
-            if choices.clone().take(9).count() > 8 {
-                filter = ui
-                    .data_mut(|data| data.get_temp(filter_id))
-                    .unwrap_or_default();
-                ui.add(
-                    egui::TextEdit::singleline(&mut filter)
-                        .hint_text(lang.text("Filter options…", "Filtrar opções…"))
-                        .desired_width(ui.available_width()),
-                );
-                ui.data_mut(|data| data.insert_temp(filter_id, filter.clone()));
-                filter = filter.to_lowercase();
-            }
-            let mut any = false;
-            for (id, label) in choices
-                .filter(|(_, label)| filter.is_empty() || label.to_lowercase().contains(&filter))
-            {
-                any = true;
-                if ui
-                    .selectable_label(selected.as_ref().is_some_and(|s| s == &id), label)
-                    .clicked()
-                {
-                    picked = Some(id);
-                    ui.close();
-                }
-            }
-            if !any {
-                ui.weak(lang.text("No matching options", "Nenhuma opção encontrada"));
-            }
-        });
-    if response.inner.is_none() {
-        ui.data_mut(|data| data.remove::<String>(filter_id));
-    }
-    response.response.on_hover_text(caption);
-    picked
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::video::{Color, Mode, Rate};
+
+    #[test]
+    fn can_replace_the_selected_capture_device() -> Result<()> {
+        let mode = Mode {
+            width: 1280,
+            height: 720,
+            packing: Packing::Nv12,
+            rate: Rate::new(60, 1)?,
+            color: Color::default(),
+            pixel_aspect: None,
+        };
+        let camera = |name: &str| DeviceModes {
+            id: name.into(),
+            name: name.into(),
+            modes: vec![mode.clone()],
+        };
+        let catalog = |video| Catalog {
+            video,
+            audio: None,
+            messages: vec![],
+        };
+        let mut setup = Setup::new(None, None);
+        setup.restore(catalog(vec![camera("Camera A")]), false);
+        let profile = setup.selection().unwrap().0;
+        let mut setup = Setup::new(Some(&profile), None);
+        setup.allow_cancel = true;
+        setup.restore(catalog(vec![camera("Camera A")]), false);
+
+        let session = SessionInfo {
+            source: Some("Camera A"),
+            signal: Default::default(),
+            recovering: false,
+            invalid_reason: None,
+            ten_bit_output: false,
+            audio_status: "",
+            profile_status: None,
+            alternate_audio: false,
+        };
+        let ctx = egui::Context::default();
+        let textures = crate::ui::configure(&ctx);
+        let lang = Language::Portuguese;
+        let frame = |setup: &mut Setup, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1100., 690.),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |root| {
+                crate::ui::screen(
+                    root,
+                    &textures,
+                    setup.title(lang),
+                    setup.is_home(),
+                    lang,
+                    |ui| setup.draw(ui, &session, Some(&mode), lang),
+                );
+            });
+            out.textures_delta.clear();
+            out.shapes
+        };
+        let click_at = |setup: &mut Setup, label: &str, offset: f32| {
+            frame(setup, vec![]);
+            let shapes = frame(setup, vec![]);
+            let pos = shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        Some(text.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {label}"))
+                + egui::vec2(offset, 0.0);
+            frame(setup, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(
+                    setup,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    }],
+                );
+            }
+        };
+
+        let click = |setup: &mut Setup, label: &str| click_at(setup, label, 0.0);
+        click(&mut setup, "CONFIGURAR VÍDEO");
+        assert!(std::mem::take(&mut setup.refresh));
+        setup.restore(catalog(vec![camera("Camera A")]), false);
+        click(&mut setup, "Camera A");
+        assert!(egui::Popup::is_any_open(&ctx));
+        click(&mut setup, "Camera A");
+        click(&mut setup, "ATUALIZAR DISPOSITIVOS");
+        assert!(std::mem::take(&mut setup.refresh));
+        let mut second = camera("Camera B");
+        second.modes[0].rate = Rate::new(30, 1)?;
+        let second_mode = profile_mode_key(&second.modes[0]);
+        setup.restore(catalog(vec![camera("Camera A"), second]), false);
+        click(&mut setup, "Camera A");
+        // A click in the row, well beyond the device name, must also select it.
+        click_at(&mut setup, "Camera B", 140.0);
+        click(&mut setup, "APLICAR ALTERAÇÕES");
+        assert_eq!(
+            setup.start.unwrap().0,
+            Profile {
+                video_device: "Camera B".into(),
+                video_mode: second_mode,
+                ..profile
+            }
+        );
+        Ok(())
+    }
 
     #[test]
     fn profile_round_trips_and_can_be_replaced() -> Result<()> {

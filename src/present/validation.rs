@@ -4,6 +4,27 @@ use super::*;
 use crate::video::{Color as SourceColor, Rate};
 
 #[test]
+fn stretch_fills_the_surface_for_wide_and_tall_windows() -> Result<()> {
+    let mode = Mode {
+        width: 720,
+        height: 480,
+        rate: Rate::new(30, 1)?,
+        packing: Packing::Nv12,
+        color: SourceColor::default(),
+        pixel_aspect: Some((8, 9)),
+    };
+    let rect = |w, h, scale| uniforms(&mode, &mode.color, w, h, scale, false).rect;
+    assert_eq!(rect(1920, 1080, ScaleMode::Stretch), [0., 0., 1920., 1080.]);
+    assert_eq!(rect(341, 689, ScaleMode::Stretch), [0., 0., 341., 689.]);
+    assert_eq!(rect(1920, 1080, ScaleMode::Fit), [240., 0., 1440., 1080.]);
+    assert_eq!(
+        rect(640, 360, ScaleMode::OneToOne),
+        [-40., -60., 720., 480.]
+    );
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires a physical Metal or DX12 adapter"]
 fn gpu_yuv_layout_and_range() -> Result<()> {
     let instance = Instance::new(InstanceDescriptor::new_without_display_handle());
@@ -83,7 +104,14 @@ fn gpu_yuv_layout_and_range() -> Result<()> {
                     }
                     Packing::P010 => unreachable!(),
                 }
-                let settings = uniforms(&mode, &mode.color, 4, 2, true, target_format.is_srgb());
+                let settings = uniforms(
+                    &mode,
+                    &mode.color,
+                    4,
+                    2,
+                    ScaleMode::OneToOne,
+                    target_format.is_srgb(),
+                );
                 queue.write_buffer(&uniform, 0, bytemuck::bytes_of(&settings));
                 validate_pixels(
                     &device,
@@ -155,7 +183,7 @@ fn gpu_p010_preserves_low_bits_and_converts_sdr_range() -> Result<()> {
         let luma = [black, white, 509, 510, 509, 510, 509, 510];
         textures.planes[0].upload(&queue, &p010_words(&luma));
         textures.planes[1].upload(&queue, &p010_words(&[512, 512, 448, 596]));
-        let settings = uniforms(&mode, &mode.color, 4, 2, true, false);
+        let settings = uniforms(&mode, &mode.color, 4, 2, ScaleMode::OneToOne, false);
         queue.write_buffer(&uniform, 0, bytemuck::bytes_of(&settings));
         let rows = read_pixels(&device, &queue, &pipeline, &textures.bind, target, ())?;
         let pixels = rgb10_pixels(rows);
@@ -264,7 +292,7 @@ fn check_hdr_p010(luma: [u16; 8], cases: &[(bool, [[u32; 3]; 8])]) -> Result<()>
     textures.planes[0].upload(&queue, &p010_words(&luma));
     textures.planes[1].upload(&queue, &p010_words(&[512, 512, 448, 740]));
     for &(hlg_to_pq, expected) in cases {
-        let mut settings = uniforms(&mode, &mode.color, 4, 2, true, false);
+        let mut settings = uniforms(&mode, &mode.color, 4, 2, ScaleMode::OneToOne, false);
         settings.color[3] = f32::from(hlg_to_pq);
         queue.write_buffer(&uniform, 0, bytemuck::bytes_of(&settings));
         let rows = read_pixels(&device, &queue, &pipeline, &textures.bind, target, ())?;
@@ -382,10 +410,10 @@ fn preview_controls_fit_inside_the_window_with_and_without_audio() {
     let ctx = egui::Context::default();
     let textures = ui::configure(&ctx);
     let mut mix = crate::audio::Mix::default();
-    let mut home = false;
+    let mut page = None;
     let mut open = true;
     let mut fullscreen = false;
-    let mut scale = false;
+    let mut scale = ScaleMode::Fit;
     for (mut language, with_audio) in [
         (crate::i18n::Language::English, true),
         (crate::i18n::Language::English, false),
@@ -404,13 +432,13 @@ fn preview_controls_fit_inside_the_window_with_and_without_audio() {
                 profile_status: None,
                 alternate_audio: true,
             },
-            one_to_one: &mut scale,
+            scale: &mut scale,
             fullscreen: &mut fullscreen,
             menu_open: &mut open,
             show_picture: true,
             setup: None,
             mix: with_audio.then_some(&mut mix),
-            go_home: &mut home,
+            open_page: &mut page,
         };
         for size in [egui::vec2(1100.0, 690.0), egui::vec2(340.0, 240.0)] {
             let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
