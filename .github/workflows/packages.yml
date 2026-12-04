@@ -1,0 +1,92 @@
+name: Testes e pacotes
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: cargo fmt --check
+      - run: cargo test --locked
+      - run: sh packaging/macos/package.sh
+        env:
+          PLAYPORT_RELEASE_BUILD: ${{ startsWith(github.ref, 'refs/tags/v') && '1' || '0' }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: PlayPort-macos-universal
+          path: target/dist/PlayPort-macos-universal.zip
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - run: rustup target add x86_64-pc-windows-msvc
+      - run: cargo test --locked --target x86_64-pc-windows-msvc
+      - run: python packaging/windows/package.py
+        env:
+          PLAYPORT_RELEASE_BUILD: ${{ startsWith(github.ref, 'refs/tags/v') && '1' || '0' }}
+      - name: Abrir o executável extraído
+        shell: pwsh
+        run: |
+          $smokeDir = Join-Path $env:RUNNER_TEMP playport-smoke
+          Expand-Archive -Path target/dist/PlayPort-windows-x64-msvc.zip -DestinationPath $smokeDir
+          & (Join-Path $smokeDir PlayPort.exe) --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Preparar executável para atualizações
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: Copy-Item target/x86_64-pc-windows-msvc/release/playport.exe target/dist/PlayPort-windows-x64.exe
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: PlayPort-windows-x64-msvc
+          path: |
+            target/dist/PlayPort-windows-x64-msvc.zip
+            target/dist/PlayPort-windows-x64.exe
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [macos, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ github.ref }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Conferir tag e versão
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import tomllib
+
+          with open('Cargo.toml', 'rb') as manifest:
+              version = tomllib.load(manifest)['package']['version']
+          if not re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', version) or os.environ['GITHUB_REF_NAME'] != f'v{version}':
+              raise SystemExit('A tag deve corresponder à versão estável do Cargo.toml.')
+          PY
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: PlayPort-*
+          path: packages
+          merge-multiple: true
+      - name: Publicar GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --latest --generate-notes \
+            packages/PlayPort-macos-universal.zip \
+            packages/PlayPort-windows-x64-msvc.zip \
+            'packages/PlayPort-windows-x64.exe#Executável para atualização automática'

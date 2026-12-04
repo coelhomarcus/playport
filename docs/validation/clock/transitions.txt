@@ -1,0 +1,177 @@
+video_started_since_open_s=2.680
+source=FaceTime HD Camera
+requested=1280×720 · 30/1 fps · NV12 · 8-bit · Limited · Unknown
+negotiated=1280×720 · 30/1 fps · NV12 · 8-bit · Limited · Unknown
+pixel_aspect=None
+primaries=None
+transfer=None
+chroma_location=None
+display_pixel_aspect=1:1 (inferred)
+renderer=Apple M1 (Metal); Bgra8Unorm/Auto; FIFO; desired latency 1
+first_submitted_sample sequence=2 origin=14247284146/100000s, epoch 0, AVFoundation sample PTS source_strides=[1280, 1280]
+received_color=Color { range: Limited, matrix: Bt709, primaries: Some("ITU_R_709_2"), transfer: Some("ITU_R_709_2"), chroma_location: Some("TopLeft"), unsupported_transfer: false }
+toolbar_visible_at_exit=true
+video_path=upload
+mailbox_capacity=1
+cpu_pool_capacity=3
+application_gpu_submissions_in_flight_limit=1
+elapsed_seconds=25.154
+received=758
+invalid=0
+native_drops_observed=0
+avfoundation_late=0
+avfoundation_out_of_buffers=0
+avfoundation_discontinuities=0
+avfoundation_unknown_drops=0
+pool_drops=0
+mailbox_replaced=9
+video_submitted=748
+video_gpu_completed_observed=748
+surface_present_calls_including_ui=760
+surface_misses=0
+cpu_copy_bytes=1047859200
+upload_bytes=1034035200
+iosurface_imports=0
+iosurface_retained_at_report=0
+iosurface_peak_retained=0
+received_fps=30.13
+submitted_fps=29.74
+callback_observed_ms n=758 p50=<0.250 p95=<0.625 p99=<0.750
+sample_arrival_interval_ms n=757 p50=<33.375 p95=<34.375 p99=<36.500
+mailbox_replaced_arrival_interval_ms n=9 p50=<33.125 p95=<34.125 p99=<34.125
+cpu_plane_copy_ms n=758 p50=<0.250 p95=<0.500 p99=<0.625
+texture_upload_api_ms n=748 p50=<0.375 p95=<0.875 p99=<0.875
+iosurface_import_ms unobserved
+iosurface_retention_ms unobserved
+surface_acquire_ms n=760 p50=<0.125 p95=<0.125 p99=<1.625
+arrival_to_submit_ms n=748 p50=<1.000 p95=<2.625 p99=<5.875
+video_submit_interval_ms n=747 p50=<33.375 p95=<34.875 p99=<39.250
+arrival_to_gpu_completion_observed_ms n=748 p50=<4.125 p95=<6.500 p99=<13.625
+submit_to_gpu_completion_observed_ms n=748 p50=<3.125 p95=<3.625 p99=<7.750
+video_max_submit_interval_us=69877
+physical_display_time=unobserved
+video_at_audio_event_since_open_s=1.146 submitted=0 Áudio desativado
+video_at_audio_event_since_open_s=3.124 submitted=12 Abrindo áudio
+video_at_audio_event_since_open_s=3.294 submitted=17 Áudio ativo · "MacBook Air Microphone" → "MacBook Air Speakers", 48000→48000 Hz, 1 F32 → 2 F32, mono→estéreo, buffers=512/512 frames
+video_at_audio_event_since_open_s=7.169 submitted=132 Abrindo áudio
+video_at_audio_event_since_open_s=7.320 submitted=137 Áudio ativo · "MacBook Air Microphone" → "Steam Streaming Speakers", 48000→44100 Hz, 1 F32 → 2 F32, mono→estéreo, buffers=512/512 frames
+video_at_audio_event_since_open_s=11.111 submitted=250 Desconexão de áudio simulada · nova tentativa
+video_at_audio_event_since_open_s=12.277 submitted=285 Áudio ativo · "MacBook Air Microphone" → "Steam Streaming Speakers", 48000→44100 Hz, 1 F32 → 2 F32, mono→estéreo, buffers=512/512 frames
+video_at_audio_event_since_open_s=15.108 submitted=370 Áudio desativado
+video_at_audio_event_since_open_s=18.107 submitted=460 Abrindo áudio
+video_at_audio_event_since_open_s=18.197 submitted=463 Áudio ativo · "MacBook Air Microphone" → "Steam Streaming Speakers", 48000→44100 Hz, 1 F32 → 2 F32, mono→estéreo, buffers=512/512 frames
+audio_sessions=4
+audio_muted=true
+audio_exercise=true
+audio_bypass=false
+audio_added_delay_ms=0
+audio_event_s=0.000 Áudio desativado
+audio_event_s=2.084 Abrindo áudio
+audio_event_s=2.254 Áudio ativo · "MacBook Air Microphone" → "MacBook Air Speakers", 48000→48000 Hz, 1 F32 → 2 F32, mono→estéreo, buffers=512/512 frames
+audio_event_s=6.129 Abrindo áudio
+audio_event_s=6.280 Áudio ativo · "MacBook Air Microphone" → "Steam Streaming Speakers", 48000→44100 Hz, 1 F32 → 2 F32, mono→estéreo, buffers=512/512 frames
+audio_event_s=10.071 Desconexão de áudio simulada · nova tentativa
+audio_event_s=11.236 Áudio ativo · "MacBook Air Microphone" → "Steam Streaming Speakers", 48000→44100 Hz, 1 F32 → 2 F32, mono→estéreo, buffers=512/512 frames
+audio_event_s=14.068 Áudio desativado
+audio_event_s=17.067 Abrindo áudio
+audio_event_s=17.156 Áudio ativo · "MacBook Air Microphone" → "Steam Streaming Speakers", 48000→44100 Hz, 1 F32 → 2 F32, mono→estéreo, buffers=512/512 frames
+audio_generation=1 "MacBook Air Microphone" → "MacBook Air Speakers", 48000→48000 Hz, 1 F32 → 2 F32, mono→estéreo, buffers=512/512 frames
+audio_input_frames=185344
+audio_output_frames=185344
+audio_monitored_frames=183296
+audio_silence_frames=2048
+audio_underruns=0
+audio_overflows=0
+audio_discarded_frames=0
+audio_backend_xruns=1
+audio_ring_capacity_frames=24000 ms=500.000
+audio_ring_limit_frames=2048 ms=42.667
+audio_ring_occupancy_last_output_frames=511 ms=10.646
+audio_ring_occupancy_peak_frames=2047 ms=42.646
+audio_input_callback_max_frames=512 ms=10.667
+audio_ring_prefill_frames=1024 ms=21.333
+audio_ring_target_after_output_frames=512 ms=10.667
+audio_output_callback_max_frames=512 ms=10.667
+audio_resampler=sinc delay_output_frames=64 ms=1.333
+audio_clock_input_ppm=0.329 estimates=1 last_media_host_ms=3853.530 anchor_bracket_half_us=0.250
+audio_clock_output_ppm=0.226 estimates=1 last_media_host_ms=3911.468 anchor_bracket_half_us=0.042
+audio_drift_ppm=0.103 correction_ppm=0.103 peak_abs_correction_ppm=0.103 discontinuities=0
+audio_queue_after_output_at_s=0 input_frames=511
+audio_capture_to_callback_ms n=362 p50=<13.125 p95=<13.125 p99=<13.125
+audio_callback_to_predicted_playback_ms n=362 p50=<14.500 p95=<14.500 p99=<14.500
+
+audio_generation=2 "MacBook Air Microphone" → "Steam Streaming Speakers", 48000→44100 Hz, 1 F32 → 2 F32, mono→estéreo, buffers=512/512 frames
+audio_input_frames=181760
+audio_output_frames=166912
+audio_monitored_frames=163840
+audio_silence_frames=3072
+audio_underruns=0
+audio_overflows=3
+audio_discarded_frames=1536
+audio_backend_xruns=0
+audio_ring_capacity_frames=24000 ms=500.000
+audio_ring_limit_frames=2232 ms=46.500
+audio_ring_occupancy_last_output_frames=1316 ms=27.417
+audio_ring_occupancy_peak_frames=2048 ms=42.667
+audio_input_callback_max_frames=512 ms=10.667
+audio_ring_prefill_frames=1116 ms=23.250
+audio_ring_target_after_output_frames=558 ms=11.625
+audio_output_callback_max_frames=512 ms=11.610
+audio_resampler=sinc delay_output_frames=58 ms=1.315
+audio_clock_input_ppm=6.938 estimates=1 last_media_host_ms=3738.046 anchor_bracket_half_us=0.479
+audio_clock_output_ppm=0.004 estimates=1 last_media_host_ms=3792.107 anchor_bracket_half_us=0.042
+audio_drift_ppm=6.934 correction_ppm=728.560 peak_abs_correction_ppm=728.560 discontinuities=0
+audio_queue_after_output_at_s=0 input_frames=1263
+audio_capture_to_callback_ms n=355 p50=<13.125 p95=<13.125 p99=<13.125
+audio_callback_to_predicted_playback_ms n=326 p50=<11.625 p95=<11.625 p99=<11.625
+
+audio_generation=3 "MacBook Air Microphone" → "Steam Streaming Speakers", 48000→44100 Hz, 1 F32 → 2 F32, mono→estéreo, buffers=512/512 frames
+audio_input_frames=135680
+audio_output_frames=124416
+audio_monitored_frames=121856
+audio_silence_frames=2560
+audio_underruns=0
+audio_overflows=2
+audio_discarded_frames=1024
+audio_backend_xruns=0
+audio_ring_capacity_frames=24000 ms=500.000
+audio_ring_limit_frames=2232 ms=46.500
+audio_ring_occupancy_last_output_frames=998 ms=20.792
+audio_ring_occupancy_peak_frames=2022 ms=42.125
+audio_input_callback_max_frames=512 ms=10.667
+audio_ring_prefill_frames=1116 ms=23.250
+audio_ring_target_after_output_frames=558 ms=11.625
+audio_output_callback_max_frames=512 ms=11.610
+audio_resampler=sinc delay_output_frames=58 ms=1.315
+audio_clock_input_ppm=11.184 estimates=1 last_media_host_ms=2739.636 anchor_bracket_half_us=0.146
+audio_clock_output_ppm=0.016 estimates=1 last_media_host_ms=2791.373 anchor_bracket_half_us=0.021
+audio_drift_ppm=11.169 correction_ppm=11.169 peak_abs_correction_ppm=11.169 discontinuities=0
+audio_queue_after_output_at_s=0 input_frames=706
+audio_capture_to_callback_ms n=265 p50=<13.125 p95=<13.125 p99=<13.125
+audio_callback_to_predicted_playback_ms n=243 p50=<11.625 p95=<11.625 p99=<11.625
+
+audio_generation=4 "MacBook Air Microphone" → "Steam Streaming Speakers", 48000→44100 Hz, 1 F32 → 2 F32, mono→estéreo, buffers=512/512 frames
+audio_input_frames=468992
+audio_output_frames=431104
+audio_monitored_frames=428544
+audio_silence_frames=2560
+audio_underruns=0
+audio_overflows=1
+audio_discarded_frames=512
+audio_backend_xruns=0
+audio_ring_capacity_frames=24000 ms=500.000
+audio_ring_limit_frames=2232 ms=46.500
+audio_ring_occupancy_last_output_frames=1007 ms=20.979
+audio_ring_occupancy_peak_frames=2031 ms=42.312
+audio_input_callback_max_frames=512 ms=10.667
+audio_ring_prefill_frames=1116 ms=23.250
+audio_ring_target_after_output_frames=558 ms=11.625
+audio_output_callback_max_frames=512 ms=11.610
+audio_resampler=sinc delay_output_frames=58 ms=1.315
+audio_clock_input_ppm=12.956 estimates=4 last_media_host_ms=9671.961 anchor_bracket_half_us=0.542
+audio_clock_output_ppm=0.002 estimates=4 last_media_host_ms=9723.918 anchor_bracket_half_us=0.042
+audio_drift_ppm=12.954 correction_ppm=12.954 peak_abs_correction_ppm=14.046 discontinuities=0
+audio_queue_after_output_at_s=0 input_frames=751
+audio_capture_to_callback_ms n=916 p50=<13.125 p95=<13.125 p99=<13.125
+audio_callback_to_predicted_playback_ms n=842 p50=<11.625 p95=<11.625 p99=<11.625
+

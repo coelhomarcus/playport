@@ -1,0 +1,55 @@
+video_started_since_open_s=0.071
+source=Padrão sintético
+requested=1280×720 · 60/1 fps · YUY2 · 8-bit · Limited · Bt709
+negotiated=1280×720 · 60/1 fps · YUY2 · 8-bit · Limited · Bt709
+pixel_aspect=Some((1, 1))
+primaries=Some("BT.709")
+transfer=Some("BT.709 SDR")
+chroma_location=None
+renderer=Apple M1 (Metal); Bgra8Unorm/Auto; FIFO; desired latency 1
+first_submitted_sample sequence=3 origin=2/60s, epoch 0, synthetic timeline source_strides=[2560, 0]
+received_color=Color { range: Limited, matrix: Bt709, primaries: Some("BT.709"), transfer: Some("BT.709 SDR"), chroma_location: None, unsupported_transfer: false }
+toolbar_visible_at_exit=true
+video_window_occluded_since_open_s=0.000
+video_path=upload
+mailbox_capacity=1
+cpu_pool_capacity=3
+application_gpu_submissions_in_flight_limit=1
+elapsed_seconds=8.020
+received=481
+jpeg_decoded=0
+jpeg_decode_errors=0
+invalid=0
+native_drops_observed=0
+avfoundation_late=0
+avfoundation_out_of_buffers=0
+avfoundation_discontinuities=0
+avfoundation_unknown_drops=0
+pool_drops=0
+mailbox_replaced=3
+video_submitted=477
+video_gpu_completed_observed=477
+surface_present_calls_including_ui=477
+surface_misses=0
+cpu_copy_bytes=886579200
+upload_bytes=879206400
+iosurface_imports=0
+iosurface_retained_at_report=0
+iosurface_peak_retained=0
+received_fps=59.98
+submitted_fps=59.48
+callback_observed_ms n=481 p50=<0.250 p95=<0.250 p99=<0.375
+jpeg_decode_ms unobserved
+sample_arrival_interval_ms n=480 p50=<16.750 p95=<19.625 p99=<20.750
+mailbox_replaced_arrival_interval_ms n=3 p50=<16.500 p95=<20.875 p99=<20.875
+cpu_plane_copy_ms n=481 p50=<0.250 p95=<0.250 p99=<0.375
+texture_upload_api_ms n=477 p50=<0.625 p95=<0.750 p99=<1.000
+iosurface_import_ms unobserved
+iosurface_retention_ms unobserved
+surface_acquire_ms n=477 p50=<0.250 p95=<2.625 p99=<3.375
+arrival_to_submit_ms n=477 p50=<2.000 p95=<4.625 p99=<5.250
+video_submit_interval_ms n=476 p50=<16.750 p95=<17.625 p99=<19.875
+arrival_to_gpu_completion_observed_ms n=477 p50=<4.750 p95=<7.500 p99=<8.875
+submit_to_gpu_completion_observed_ms n=477 p50=<2.750 p95=<3.250 p99=<5.125
+video_max_submit_interval_us=29316
+physical_display_time=unobserved

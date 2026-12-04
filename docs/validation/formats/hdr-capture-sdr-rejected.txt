@@ -1,0 +1,47 @@
+renderer=Apple M1 (Metal); Rgb10a2Unorm/Bt2100Pq; FIFO; desired latency 1
+display_hdr_at_report=DisplayHdrInfo { luminance: None, headroom: Some(DisplayHeadroom { current: Some(1.0051018), potential: Some(2.0), reference: None }), chromaticity: None, coarse: Some(DisplayCoarseRange { high_dynamic_range: Some(true), gamut: None }), bits_per_color: None }
+failure=--capture-hdr pq requires that the device advertise P010 PQ metadata. Selected 1280×720 · 30/1 fps · NV12 · 8-bit · Limited · Unknown, transfer=None
+toolbar_visible_at_exit=false
+video_window_occluded_since_open_s=0.000
+video_path=upload
+mailbox_capacity=1
+cpu_pool_capacity=3
+application_gpu_submissions_in_flight_limit=1
+elapsed_seconds=0.518
+received=0
+jpeg_decoded=0
+jpeg_decode_errors=0
+invalid=0
+native_drops_observed=0
+avfoundation_late=0
+avfoundation_out_of_buffers=0
+avfoundation_discontinuities=0
+avfoundation_unknown_drops=0
+pool_drops=0
+mailbox_replaced=0
+video_submitted=0
+video_gpu_completed_observed=0
+surface_present_calls_including_ui=1
+surface_misses=0
+cpu_copy_bytes=0
+upload_bytes=0
+iosurface_imports=0
+iosurface_retained_at_report=0
+iosurface_peak_retained=0
+received_fps=0.00
+submitted_fps=0.00
+callback_observed_ms unobserved
+jpeg_decode_ms unobserved
+sample_arrival_interval_ms unobserved
+mailbox_replaced_arrival_interval_ms unobserved
+cpu_plane_copy_ms unobserved
+texture_upload_api_ms unobserved
+iosurface_import_ms unobserved
+iosurface_retention_ms unobserved
+surface_acquire_ms n=1 p50=<1.000 p95=<1.000 p99=<1.000
+arrival_to_submit_ms unobserved
+video_submit_interval_ms unobserved
+arrival_to_gpu_completion_observed_ms unobserved
+submit_to_gpu_completion_observed_ms unobserved
+video_max_submit_interval_us=0
+physical_display_time=unobserved

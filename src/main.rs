@@ -1,0 +1,1388 @@
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+compile_error!("PlayPort currently targets Windows and macOS.");
+
+mod audio;
+mod capture;
+#[cfg(target_os = "macos")]
+mod metal_video;
+mod metrics;
+#[cfg(target_os = "macos")]
+mod permission;
+mod present;
+mod setup;
+mod signal;
+mod update;
+mod video;
+
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use crossbeam_queue::ArrayQueue;
+use winit::{
+    application::ApplicationHandler,
+    dpi::LogicalSize,
+    event::{ElementState, WindowEvent},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
+    keyboard::{Key, NamedKey},
+    window::{Fullscreen, Window, WindowId},
+};
+
+use crate::{
+    metrics::Metrics,
+    present::{Controls, DisplayOutput, FrameObservation, Presenter},
+    video::{Frame, HdrTransfer, Mode, Packing, VideoPath},
+};
+
+#[derive(Debug)]
+enum Event {
+    Configured {
+        generation: u64,
+        source: String,
+        started: Instant,
+        requested: String,
+        effective: Mode,
+    },
+    FrameReady,
+    GpuReady,
+    Failed(String),
+    UpdateInstalled(semver::Version),
+    VideoFailed(u64, anyhow::Error),
+    AudioStatus(u64, String),
+    SetupCatalog(u64, setup::Catalog),
+    SetupAudio(u64, setup::AudioCatalog),
+}
+
+#[derive(Clone, Copy)]
+enum Source {
+    Synthetic(Packing),
+    SyntheticSignal,
+    SyntheticReconnect,
+    SyntheticHdr(HdrTransfer),
+    Device(usize, usize),
+    Setup,
+}
+
+enum Command {
+    Update,
+    List,
+    ListAudio,
+    Setup {
+        force: bool,
+        path: Option<PathBuf>,
+    },
+    Preview {
+        source: Source,
+        video_path: VideoPath,
+        preview_p010: bool,
+        display_output: DisplayOutput,
+        duration: Option<Duration>,
+        report: Option<PathBuf>,
+        show_toolbar: bool,
+        audio: Option<audio::Options>,
+    },
+    Help,
+}
+
+const HELP: &str = "PlayPort — diagnóstico de vídeo
+  playport [--setup] [--profile arquivo]
+  playport --update
+  playport --list
+  playport --list-audio
+  playport --capture <dispositivo> <modo> [--video-path upload|iosurface] [--preview-p010|--capture-hdr pq|hlg] [--seconds N] [--report arquivo] [--hide-controls]
+  playport --synthetic [nv12|yuy2|uyvy|mjpeg|p010|hdr-pq|hdr-hlg|signal|reconnect] [--seconds N] [--report arquivo] [--hide-controls]
+
+Áudio opcional nas prévias
+  --audio-input ID|default --audio-output ID|default
+  --audio-alternate ID|default --audio-volume 0..100 --audio-muted --audio-exercise
+  --audio-bypass --audio-delay-ms N
+  M silencia/reativa som · A ativa/desativa · O alterna saídas · R reabre áudio
+  C abre a seleção de dispositivos na prévia por perfil
+
+--sdr-surface-10bit seleciona saída sRGB RGB10A2 quando disponível
+--hlg-to-pq converte uma fonte HLG para uma superfície PQ
+iosurface requer captura NV12 nativa no macOS
+F11 tela cheia · Esc sair da tela cheia · 1 alternar 1:1 · Tab alternar controles";
+
+fn parse_args() -> Result<Command> {
+    let mut args = std::env::args().skip(1).peekable();
+    let source = match args.next().as_deref() {
+        None => {
+            return Ok(Command::Setup {
+                force: false,
+                path: None,
+            });
+        }
+        Some(option @ ("--setup" | "--profile")) => {
+            let force = option == "--setup";
+            let path = if force && args.peek().is_some() {
+                ensure!(
+                    args.next().as_deref() == Some("--profile"),
+                    "expected --profile after --setup"
+                );
+                Some(args.next().context("missing profile filename")?.into())
+            } else if force {
+                None
+            } else {
+                Some(args.next().context("missing profile filename")?.into())
+            };
+            ensure!(args.next().is_none(), "unexpected profile argument");
+            return Ok(Command::Setup { force, path });
+        }
+        Some("--help" | "-h") => return Ok(Command::Help),
+        Some("--update") => {
+            ensure!(args.next().is_none(), "--update does not take arguments");
+            return Ok(Command::Update);
+        }
+        Some("--list") => {
+            ensure!(args.next().is_none(), "--list does not take arguments");
+            return Ok(Command::List);
+        }
+        Some("--list-audio") => {
+            ensure!(
+                args.next().is_none(),
+                "--list-audio does not take arguments"
+            );
+            return Ok(Command::ListAudio);
+        }
+        Some("--capture") => Source::Device(
+            args.next().context("missing device index")?.parse()?,
+            args.next().context("missing mode index")?.parse()?,
+        ),
+        Some("--synthetic") => {
+            match args
+                .next_if(|argument| !argument.starts_with('-'))
+                .as_deref()
+            {
+                None | Some("nv12") => Source::Synthetic(Packing::Nv12),
+                Some("yuy2") => Source::Synthetic(Packing::Yuy2),
+                Some("uyvy") => Source::Synthetic(Packing::Uyvy),
+                Some("mjpeg") => Source::Synthetic(Packing::Mjpeg),
+                Some("p010") => Source::Synthetic(Packing::P010),
+                Some("hdr-pq") => Source::SyntheticHdr(HdrTransfer::Pq),
+                Some("hdr-hlg") => Source::SyntheticHdr(HdrTransfer::Hlg),
+                Some("signal") => Source::SyntheticSignal,
+                Some("reconnect") => Source::SyntheticReconnect,
+                Some(other) => bail!("unknown synthetic packing: {other}"),
+            }
+        }
+        Some(other) => bail!("unknown command: {other}\n{HELP}"),
+    };
+    let mut duration = None;
+    let mut report = None;
+    let mut show_toolbar = true;
+    let mut video_path = VideoPath::Upload;
+    let mut preview_p010 = false;
+    let mut sdr_surface_10bit = false;
+    let mut capture_hdr = None;
+    let mut hlg_to_pq = false;
+    let mut audio_in = None;
+    let mut audio_out = None;
+    let mut audio_alt = None;
+    let mut audio_muted = false;
+    let mut audio_volume = None;
+    let mut audio_exercise = false;
+    let mut audio_bypass = false;
+    let mut audio_delay = None;
+    while let Some(option) = args.next() {
+        match option.as_str() {
+            "--seconds" => {
+                let seconds: u32 = args.next().context("missing number of seconds")?.parse()?;
+                ensure!(seconds > 0, "duration must be positive");
+                duration = Some(Duration::from_secs(seconds.into()));
+            }
+            "--hide-controls" => show_toolbar = false,
+            "--preview-p010" => preview_p010 = true,
+            "--sdr-surface-10bit" => sdr_surface_10bit = true,
+            "--hlg-to-pq" => hlg_to_pq = true,
+            "--capture-hdr" => {
+                ensure!(
+                    matches!(source, Source::Device(..)),
+                    "--capture-hdr requires --capture"
+                );
+                capture_hdr = Some(match args.next().as_deref() {
+                    Some("pq") => HdrTransfer::Pq,
+                    Some("hlg") => HdrTransfer::Hlg,
+                    _ => bail!("--capture-hdr requires pq or hlg"),
+                });
+            }
+            "--video-path" => {
+                video_path = match args.next().context("missing video path")?.as_str() {
+                    "upload" => VideoPath::Upload,
+                    #[cfg(target_os = "macos")]
+                    "iosurface" => {
+                        ensure!(
+                            matches!(source, Source::Device(..)),
+                            "iosurface requires native capture"
+                        );
+                        VideoPath::Iosurface
+                    }
+                    #[cfg(target_os = "windows")]
+                    "iosurface" => bail!("iosurface requires macOS"),
+                    other => bail!("unknown video path: {other}"),
+                };
+            }
+            "--audio-input" => {
+                audio_in = Some(audio::Endpoint::parse(
+                    &args.next().context("missing audio input")?,
+                )?)
+            }
+            "--audio-output" => {
+                audio_out = Some(audio::Endpoint::parse(
+                    &args.next().context("missing audio output")?,
+                )?)
+            }
+            "--audio-alternate" => {
+                audio_alt = Some(audio::Endpoint::parse(
+                    &args.next().context("missing alternate audio output")?,
+                )?)
+            }
+            "--audio-muted" => audio_muted = true,
+            "--audio-volume" => {
+                let percent: u8 = args
+                    .next()
+                    .context("missing audio volume percentage")?
+                    .parse()?;
+                ensure!(percent <= 100, "audio volume must be between 0 and 100");
+                audio_volume = Some(percent);
+            }
+            "--audio-exercise" => audio_exercise = true,
+            "--audio-bypass" => audio_bypass = true,
+            "--audio-delay-ms" => {
+                let ms = args
+                    .next()
+                    .context("missing audio delay in milliseconds")?
+                    .parse()?;
+                ensure!(
+                    ms <= audio::MAX_DELAY_MS,
+                    "audio delay must be at most {} ms",
+                    audio::MAX_DELAY_MS
+                );
+                audio_delay = Some(ms);
+            }
+            "--report" => report = Some(args.next().context("missing report filename")?.into()),
+            other => bail!("unknown option: {other}"),
+        }
+    }
+    let audio_enabled = audio_in.is_some() || audio_out.is_some();
+    let hdr = match source {
+        Source::SyntheticHdr(transfer) => Some(transfer),
+        _ => capture_hdr,
+    };
+    ensure!(
+        !hlg_to_pq || hdr == Some(HdrTransfer::Hlg),
+        "--hlg-to-pq requires an HLG source"
+    );
+    ensure!(
+        hdr.is_none() || !(sdr_surface_10bit || preview_p010),
+        "HDR requires an HDR surface and its own input mode"
+    );
+    #[cfg(target_os = "macos")]
+    ensure!(
+        hdr.is_none() || matches!(video_path, VideoPath::Upload),
+        "HDR requires --video-path upload"
+    );
+    let display_output = match hdr {
+        Some(HdrTransfer::Hlg) if hlg_to_pq => DisplayOutput::HlgAsPq,
+        Some(transfer) => DisplayOutput::Hdr(transfer),
+        None if sdr_surface_10bit => DisplayOutput::Sdr10,
+        None => DisplayOutput::Sdr8,
+    };
+    ensure!(
+        audio_enabled
+            || !(audio_muted
+                || audio_volume.is_some()
+                || audio_exercise
+                || audio_alt.is_some()
+                || audio_bypass
+                || audio_delay.is_some()),
+        "select --audio-input or --audio-output to configure audio"
+    );
+    let audio = audio_enabled.then(|| audio::Options {
+        input: audio_in.unwrap_or_default(),
+        output: audio_out.unwrap_or_default(),
+        alternate: audio_alt,
+        mix: audio::Mix {
+            volume: audio_volume.unwrap_or(100),
+            muted: audio_muted,
+        },
+        exercise: audio_exercise,
+        bypass: audio_bypass,
+        delay_ms: audio_delay.unwrap_or_default(),
+    });
+    Ok(Command::Preview {
+        source,
+        video_path,
+        preview_p010,
+        display_output,
+        duration,
+        report,
+        show_toolbar: show_toolbar && hdr.is_none(),
+        audio,
+    })
+}
+
+struct App {
+    source: Source,
+    video_path: VideoPath,
+    preview_p010: bool,
+    display_output: DisplayOutput,
+    setup: Option<setup::Setup>,
+    cached_catalog: Option<setup::Catalog>,
+    setup_auto: bool,
+    catalog_request: u64,
+    profile_path: Option<PathBuf>,
+    active_profile: Option<setup::Profile>,
+    profile_dirty: bool,
+    profile_status: Option<String>,
+    update_installed: Option<semver::Version>,
+    proxy: EventLoopProxy<Event>,
+    mailbox: Arc<ArrayQueue<Frame>>,
+    metrics: Arc<Metrics>,
+    stop: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
+    video_generation: u64,
+    pending_video: Option<setup::Profile>,
+    video_retry_at: Option<Instant>,
+    video_recovering: bool,
+    video_reconnect_attempts: u64,
+    video_reconnects: u64,
+    requested_audio: Option<audio::Options>,
+    audio: Option<audio::Monitor>,
+    audio_stop: Arc<AtomicBool>,
+    audio_revision: u64,
+    retiring_audio: Option<audio::Monitor>,
+    previous_audio_reports: std::collections::VecDeque<String>,
+    audio_status: String,
+    audio_video_marks: std::collections::VecDeque<String>,
+    presenter: Option<Presenter>,
+    mode: Option<Mode>,
+    source_name: Option<String>,
+    requested: Option<String>,
+    first_sample: Option<FrameObservation>,
+    video_signal: signal::State,
+    video_signal_marks: std::collections::VecDeque<(Duration, signal::State)>,
+    opened: Instant,
+    started: Option<Instant>,
+    finished: Option<Instant>,
+    duration: Option<Duration>,
+    failure: Option<String>,
+    one_to_one: bool,
+    fullscreen: bool,
+    show_toolbar: bool,
+    ui_dirty: bool,
+    occluded_since: Option<Instant>,
+    occluded_total: Duration,
+}
+
+impl App {
+    fn fail(&mut self, event_loop: &ActiveEventLoop, error: impl ToString) {
+        self.failure = Some(error.to_string());
+        event_loop.exit();
+    }
+
+    fn update_mix(&mut self, mix: audio::Mix) {
+        if let Some(audio) = &self.audio {
+            audio.set_mix(mix);
+            if let Some(profile) = &mut self.active_profile {
+                profile.mix = mix;
+                self.profile_dirty = true;
+            }
+            self.ui_dirty = true;
+        }
+    }
+
+    fn save_profile(&mut self) {
+        if !self.profile_dirty || self.first_sample.is_none() {
+            return;
+        }
+        if let (Some(profile), Some(path)) = (&self.active_profile, &self.profile_path) {
+            match profile.save(path) {
+                Ok(()) => self.profile_dirty = false,
+                Err(error) => {
+                    let message = format!("Perfil não salvo · {error:#}");
+                    eprintln!("{message}");
+                    self.profile_status = Some(message);
+                }
+            }
+        }
+    }
+
+    fn redraw(&mut self) -> Result<()> {
+        let Some(presenter) = &mut self.presenter else {
+            return Ok(());
+        };
+        let mut status = match (&self.mode, &self.source_name) {
+            (Some(mode), Some(name)) => format!("{name} · {mode}"),
+            _ if self.video_recovering => "Aguardando reconexão da entrada de vídeo…".into(),
+            _ => "Abrindo a entrada de vídeo…".into(),
+        };
+        if self.mode.is_some() && self.video_signal != signal::State::Live {
+            status.push_str(" · ");
+            status.push_str(self.video_signal.label());
+        }
+        if self
+            .mode
+            .as_ref()
+            .is_some_and(|mode| mode.packing == Packing::P010)
+        {
+            status.push_str(if matches!(self.display_output, DisplayOutput::Sdr10) {
+                " · Superfície sRGB de 10 bits"
+            } else {
+                " · Saída SDR de 8 bits"
+            });
+        }
+        if !self.audio_status.is_empty() {
+            status.push_str(" · ");
+            status.push_str(&self.audio_status);
+        }
+        if let Some(message) = &self.profile_status {
+            status.push_str(" · ");
+            status.push_str(message);
+        }
+        let was_fullscreen = self.fullscreen;
+        let previous_mix = self.audio.as_ref().map(audio::Monitor::mix);
+        let mut mix = previous_mix;
+        let mut change_devices = false;
+        self.ui_dirty = false;
+        let frame = presenter.draw(
+            self.mode.as_ref(),
+            self.video_generation,
+            &self.mailbox,
+            &self.metrics,
+            Controls {
+                status: &status,
+                one_to_one: &mut self.one_to_one,
+                fullscreen: &mut self.fullscreen,
+                show_toolbar: self.show_toolbar,
+                show_picture: !matches!(
+                    self.video_signal,
+                    signal::State::NoSignal | signal::State::NoValidFrame
+                ),
+                setup: self.setup.as_mut(),
+                mix: mix.as_mut(),
+                change_devices: (matches!(self.source, Source::Setup)
+                    && self.active_profile.is_some()
+                    && self.pending_video.is_none())
+                .then_some(&mut change_devices),
+            },
+        )?;
+        if was_fullscreen != self.fullscreen {
+            presenter
+                .window
+                .set_fullscreen(self.fullscreen.then_some(Fullscreen::Borderless(None)));
+        }
+        if let Some(mix) = mix
+            && Some(mix) != previous_mix
+        {
+            self.update_mix(mix);
+        }
+        if let Some(frame) = frame
+            && self.first_sample.is_none()
+        {
+            self.first_sample = Some(frame);
+            if std::mem::take(&mut self.video_recovering) {
+                self.video_reconnects += 1;
+                self.update_title();
+            }
+            self.ui_dirty = true;
+            self.save_profile();
+        }
+        if let Some(setup) = &mut self.setup
+            && std::mem::take(&mut setup.refresh)
+        {
+            self.load_catalog()?;
+        }
+        if change_devices {
+            self.open_setup(None, true)?;
+        }
+        if self.setup.as_ref().is_some_and(|setup| setup.cancel) {
+            self.close_setup();
+        }
+        self.activate_setup()?;
+        Ok(())
+    }
+
+    fn start_preview(&mut self, profile: Option<setup::Profile>) -> Result<()> {
+        let context = capture::Context {
+            mailbox: self.mailbox.clone(),
+            metrics: self.metrics.clone(),
+            proxy: self.proxy.clone(),
+            stop: self.stop.clone(),
+            generation: self.video_generation,
+            video_path: self.video_path,
+            preview_p010: self.preview_p010,
+            hdr_input: self.display_output.hdr_input(),
+        };
+        let source = self.source;
+        self.worker = Some(thread::Builder::new().name("video capture".into()).spawn(
+            move || {
+                let result = match source {
+                    Source::Synthetic(packing) => capture::synthetic(packing, &context, None),
+                    Source::SyntheticSignal => capture::synthetic(
+                        Packing::Nv12,
+                        &context,
+                        Some(capture::SyntheticExercise::Signal),
+                    ),
+                    Source::SyntheticReconnect => capture::synthetic(
+                        Packing::Nv12,
+                        &context,
+                        Some(capture::SyntheticExercise::Disconnect),
+                    ),
+                    Source::SyntheticHdr(transfer) => capture::synthetic_hdr(&context, transfer),
+                    Source::Device(device, mode) => {
+                        capture::run_native(capture::Selection::Index(device, mode), &context)
+                    }
+                    Source::Setup => {
+                        let profile = profile.expect("setup starts with a selected profile");
+                        capture::run_native(
+                            capture::Selection::Profile {
+                                device: &profile.video_device,
+                                mode: &profile.video_mode,
+                            },
+                            &context,
+                        )
+                    }
+                };
+                if let Err(error) = result
+                    && !context.stop.load(Relaxed)
+                {
+                    let _ = context
+                        .proxy
+                        .send_event(Event::VideoFailed(context.generation, error));
+                }
+            },
+        )?);
+        Ok(())
+    }
+
+    fn load_catalog(&mut self) -> Result<()> {
+        let active = if self.mode.is_some()
+            && let Some(profile) = &self.active_profile
+            && let Some(catalog) = self.setup.as_ref().and_then(|setup| setup.catalog.as_ref())
+        {
+            catalog
+                .video
+                .iter()
+                .find(|device| device.id == profile.video_device)
+                .cloned()
+        } else {
+            None
+        };
+        if let Some(setup) = &mut self.setup {
+            setup.catalog = None;
+        }
+        self.catalog_request += 1;
+        let request = self.catalog_request;
+        let proxy = self.proxy.clone();
+        thread::Builder::new()
+            .name("device catalog".into())
+            .spawn(move || {
+                if proxy
+                    .send_event(Event::SetupCatalog(
+                        request,
+                        setup::Catalog::load_video(active.as_ref()),
+                    ))
+                    .is_ok()
+                {
+                    let _ =
+                        proxy.send_event(Event::SetupAudio(request, setup::AudioCatalog::load()));
+                }
+            })?;
+        Ok(())
+    }
+
+    fn activate_setup(&mut self) -> Result<()> {
+        let Some((profile, p010)) = self.setup.as_mut().and_then(|setup| setup.start.take()) else {
+            return Ok(());
+        };
+        let options = match profile.audio_options() {
+            Ok(options) => options,
+            Err(error) => {
+                if let Some(setup) = &mut self.setup {
+                    setup.message = Some(format!("Configuração de áudio inválida · {error:#}"));
+                }
+                self.ui_dirty = true;
+                return Ok(());
+            }
+        };
+        let change_video = self.mode.is_none()
+            || self
+                .active_profile
+                .as_ref()
+                .is_none_or(|previous| !previous.same_video(&profile));
+        let change_audio = self
+            .active_profile
+            .as_ref()
+            .is_none_or(|previous| !previous.same_audio(&profile));
+        self.save_profile();
+        if change_audio {
+            self.stop_audio();
+            self.requested_audio = options;
+        } else if let Some(monitor) = &self.audio {
+            monitor.set_mix(profile.mix);
+        } else if let Some(options) = &mut self.requested_audio {
+            options.mix = profile.mix;
+        }
+        if change_video {
+            self.video_retry_at = None;
+            self.video_recovering = false;
+            if self.worker.is_some() || self.mode.is_some() {
+                self.stop_video();
+            }
+            self.preview_p010 = p010;
+            self.pending_video = Some(profile.clone());
+        }
+        self.active_profile = Some(profile);
+        self.profile_dirty = true;
+        self.close_setup();
+        self.advance_preview()?;
+        self.save_profile();
+        Ok(())
+    }
+
+    fn open_setup(&mut self, message: Option<String>, allow_cancel: bool) -> Result<()> {
+        let mut setup = setup::Setup::new(self.active_profile.as_ref(), message);
+        setup.allow_cancel = allow_cancel;
+        setup.catalog = self.cached_catalog.take();
+        let scan = setup.catalog.is_none();
+        self.setup = Some(setup);
+        self.update_title();
+        self.show_toolbar = true;
+        self.ui_dirty = true;
+        if scan {
+            self.load_catalog()?;
+        }
+        Ok(())
+    }
+
+    fn close_setup(&mut self) {
+        if let Some(setup) = self.setup.take() {
+            self.cached_catalog = setup.catalog;
+        }
+        self.update_title();
+        self.ui_dirty = true;
+    }
+
+    fn stop_video(&mut self) {
+        self.stop.store(true, Relaxed);
+        self.stop = Arc::default();
+        self.video_generation += 1;
+        self.mailbox = Arc::new(ArrayQueue::new(1));
+        self.metrics = Arc::default();
+        self.mode = None;
+        self.source_name = None;
+        self.requested = None;
+        self.first_sample = None;
+        self.started = None;
+        self.video_signal = Default::default();
+        self.video_signal_marks.clear();
+        if let Some(presenter) = &mut self.presenter {
+            presenter.clear_video();
+        }
+        self.update_title();
+        self.ui_dirty = true;
+    }
+
+    fn stop_audio(&mut self) {
+        self.audio_stop.store(true, Relaxed);
+        self.audio_stop = Arc::default();
+        self.audio_revision += 1;
+        if let Some(monitor) = self.audio.take() {
+            self.retiring_audio = Some(monitor);
+        }
+        self.audio_status.clear();
+    }
+
+    fn advance_preview(&mut self) -> Result<()> {
+        let retry_due =
+            self.setup.is_none() && self.video_retry_at.is_some_and(|at| Instant::now() >= at);
+        if (self.pending_video.is_some() || retry_due)
+            && self.worker.as_ref().is_none_or(JoinHandle::is_finished)
+        {
+            if let Some(worker) = self.worker.take() {
+                worker
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("video worker panicked"))?;
+            }
+            let profile = if retry_due {
+                self.video_retry_at = None;
+                self.video_reconnect_attempts += 1;
+                self.active_profile.clone()
+            } else {
+                self.pending_video.take()
+            };
+            self.start_preview(profile)?;
+        }
+        if self
+            .retiring_audio
+            .as_ref()
+            .is_some_and(audio::Monitor::is_finished)
+            && let Some(monitor) = self.retiring_audio.take()
+        {
+            if self.previous_audio_reports.len() == 8 {
+                self.previous_audio_reports.pop_front();
+            }
+            self.previous_audio_reports.push_back(monitor.finish());
+        }
+        if self.retiring_audio.is_none()
+            && let Some(options) = self.requested_audio.take()
+        {
+            match audio::Monitor::start(
+                options,
+                self.audio_stop.clone(),
+                self.proxy.clone(),
+                self.audio_revision,
+            ) {
+                Ok(monitor) => self.audio = Some(monitor),
+                Err(error) => self.audio_status = format!("Áudio indisponível · {error:#}"),
+            }
+            self.ui_dirty = true;
+        }
+        Ok(())
+    }
+
+    fn window_title(&self) -> &'static str {
+        if self.setup.is_some() {
+            return "PlayPort · Configurar prévia";
+        }
+        if self.video_recovering {
+            return "PlayPort · Aguardando reconexão do vídeo";
+        }
+        match self.display_output {
+            DisplayOutput::HlgAsPq => "PlayPort · HLG para PQ",
+            DisplayOutput::Hdr(HdrTransfer::Pq) => "PlayPort · HDR PQ",
+            DisplayOutput::Hdr(HdrTransfer::Hlg) => "PlayPort · HDR HLG",
+            _ => "PlayPort · Diagnóstico de vídeo",
+        }
+    }
+
+    fn update_title(&self) {
+        if let Some(presenter) = &self.presenter {
+            let mut title = self.window_title().to_owned();
+            if let Some(version) = &self.update_installed {
+                title.push_str(&format!(" · v{version} instalada, reabra o PlayPort"));
+            } else if self.setup.is_none()
+                && self.mode.is_some()
+                && self.video_signal != signal::State::Live
+            {
+                title.push_str(&format!(" · {}", self.video_signal.label()));
+            }
+            presenter.window.set_title(&title);
+        }
+    }
+
+    fn report(&self) -> String {
+        let end = self.finished.unwrap_or_else(Instant::now);
+        let elapsed = end.saturating_duration_since(self.started.unwrap_or(self.opened));
+        let occluded = self.occluded_total
+            + self
+                .occluded_since
+                .map_or(Duration::ZERO, |start| end.saturating_duration_since(start));
+        let mut report = String::new();
+        report.push_str(&format!(
+            "video_generation={}\nvideo_reconnect_attempts={}\nvideo_reconnects={}\naudio_configuration_revision={}\n",
+            self.video_generation, self.video_reconnect_attempts, self.video_reconnects, self.audio_revision
+        ));
+        if let Some(started) = self.started {
+            report.push_str(&format!(
+                "video_started_since_open_s={:.3}\n",
+                started.saturating_duration_since(self.opened).as_secs_f64()
+            ));
+        }
+        if let Some(name) = &self.source_name {
+            report.push_str(&format!("source={name}\n"));
+        }
+        if let Some(requested) = &self.requested {
+            report.push_str(&format!("requested={requested}\n"));
+        }
+        if let Some(mode) = &self.mode {
+            report.push_str(&format!(
+                "negotiated={mode}\npixel_aspect={:?}\nprimaries={:?}\ntransfer={:?}\nchroma_location={:?}\n",
+                mode.pixel_aspect, mode.color.primaries, mode.color.transfer, mode.color.chroma_location
+            ));
+        }
+        if self
+            .mode
+            .as_ref()
+            .is_some_and(|mode| mode.pixel_aspect.is_none())
+        {
+            report.push_str("display_pixel_aspect=1:1 (inferred)\n");
+        }
+        if let Some(presenter) = &self.presenter {
+            report.push_str(&format!("renderer={}\n", presenter.description));
+            if let Some(info) = presenter.display_hdr_info() {
+                report.push_str(&format!("display_hdr_at_report={info:?}\n"));
+            }
+        }
+        if let Some(sample) = &self.first_sample {
+            let origin = sample
+                .timestamp
+                .map_or_else(|| "unknown".into(), |t| t.to_string());
+            report.push_str(&format!(
+                "first_submitted_sample sequence={} origin={} source_strides={:?}\n",
+                sample.sequence, origin, sample.source_strides,
+            ));
+            if let Some(mode) = &self.mode {
+                let color = sample.color.as_deref().unwrap_or(&mode.color);
+                report.push_str(&format!("received_color={color:?}\n"));
+                if mode.packing == Packing::Mjpeg {
+                    report.push_str("display_encoding=decoded RGBA8 SDR\n");
+                } else if let Some(transfer) = color.hdr_transfer() {
+                    let hlg_to_pq = matches!(self.display_output, DisplayOutput::HlgAsPq);
+                    let output = if hlg_to_pq { HdrTransfer::Pq } else { transfer };
+                    report.push_str(&format!(
+                        "display_encoding=P010 BT.2020 NCL {} to RGB10A2 BT.2100 {} surface\n",
+                        transfer.name(),
+                        output.name()
+                    ));
+                    if hlg_to_pq {
+                        report.push_str(
+                            "hlg_reference_display_peak_nits=1000 gamma=1.2 black_nits=0\n",
+                        );
+                    }
+                } else if mode.packing == Packing::P010 {
+                    report.push_str(if matches!(self.display_output, DisplayOutput::Sdr10) {
+                        "display_encoding=P010 10-bit input to RGB10A2 sRGB surface\n"
+                    } else {
+                        "display_encoding=P010 10-bit input to 8-bit SDR surface\n"
+                    });
+                } else if color.matrix == video::Matrix::Unknown {
+                    let guess = if mode.height <= 576 {
+                        "BT.601"
+                    } else {
+                        "BT.709"
+                    };
+                    report.push_str(&format!("display_matrix={guess} (inferred)\n"));
+                }
+                if color.range == video::Range::Unknown {
+                    report.push_str("display_range=limited (inferred)\n");
+                }
+            }
+        }
+        if let Some(error) = &self.failure {
+            report.push_str(&format!("failure={error}\n"));
+        }
+        report.push_str(&format!("toolbar_visible_at_exit={}\n", self.show_toolbar));
+        report.push_str(&format!(
+            "video_window_occluded_since_open_s={:.3}\n",
+            occluded.as_secs_f64()
+        ));
+        report.push_str(&format!(
+            "video_path={}\nmailbox_capacity=1\ncpu_pool_capacity={}\napplication_gpu_submissions_in_flight_limit=1\n",
+            self.video_path,
+            self.video_path.cpu_pool_capacity()
+        ));
+        report.push_str(&self.metrics.report(elapsed));
+        for (elapsed, state) in &self.video_signal_marks {
+            report.push_str(&format!(
+                "video_signal_event_s={:.3} state={state:?}\n",
+                elapsed.as_secs_f64()
+            ));
+        }
+        for mark in &self.audio_video_marks {
+            report.push_str(mark);
+            report.push('\n');
+        }
+        report
+    }
+}
+
+impl ApplicationHandler<Event> for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.presenter.is_some() {
+            return;
+        }
+        let attributes = Window::default_attributes()
+            .with_title(self.window_title())
+            .with_inner_size(LogicalSize::new(1100, 690))
+            .with_min_inner_size(LogicalSize::new(340, 240));
+        let result = event_loop
+            .create_window(attributes)
+            .map(Arc::new)
+            .map_err(anyhow::Error::from)
+            .and_then(|window| {
+                pollster::block_on(Presenter::new(
+                    window,
+                    self.proxy.clone(),
+                    self.display_output,
+                ))
+            });
+        match result {
+            Ok(presenter) => self.presenter = Some(presenter),
+            Err(error) => return self.fail(event_loop, format!("{error:#}")),
+        }
+        let started = if self.setup.is_some() {
+            self.load_catalog()
+        } else {
+            self.start_preview(None)
+        };
+        if let Err(error) = started.and_then(|()| self.advance_preview()) {
+            return self.fail(event_loop, format!("{error:#}"));
+        }
+        self.ui_dirty = true;
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: Event) {
+        match event {
+            Event::UpdateInstalled(version) => {
+                self.update_installed = Some(version);
+                self.update_title();
+            }
+            Event::SetupCatalog(request, catalog) => {
+                if request == self.catalog_request {
+                    if let Some(setup) = &mut self.setup {
+                        setup.restore(catalog, std::mem::take(&mut self.setup_auto));
+                        if let Err(error) = self.activate_setup() {
+                            self.fail(event_loop, format!("{error:#}"));
+                        }
+                        self.ui_dirty = true;
+                    } else {
+                        self.cached_catalog = Some(catalog);
+                    }
+                }
+            }
+            Event::SetupAudio(request, audio) => {
+                if request == self.catalog_request {
+                    if let Some(catalog) =
+                        self.setup.as_mut().and_then(|setup| setup.catalog.as_mut())
+                    {
+                        catalog.audio = Some(audio);
+                        self.ui_dirty = true;
+                    } else if let Some(catalog) = &mut self.cached_catalog {
+                        catalog.audio = Some(audio);
+                    }
+                }
+            }
+            Event::Configured {
+                generation,
+                source,
+                started,
+                requested,
+                effective,
+            } if generation == self.video_generation => {
+                if let Some(presenter) = &mut self.presenter
+                    && let Err(error) = presenter.set_mode(&effective, self.video_path)
+                {
+                    self.fail(event_loop, format!("{error:#}"));
+                    return;
+                }
+                eprintln!(
+                    "Geração de vídeo {generation}\nSolicitado {requested}\nNegociado {effective}"
+                );
+                self.started = Some(started);
+                self.source_name = Some(source);
+                self.requested = Some(requested);
+                self.mode = Some(effective);
+                self.ui_dirty = true;
+            }
+            Event::FrameReady => {}
+            Event::GpuReady => {
+                if let Some(presenter) = &mut self.presenter {
+                    presenter.in_flight = false;
+                }
+            }
+            Event::Failed(error) => self.fail(event_loop, error),
+            Event::VideoFailed(generation, error) if generation == self.video_generation => {
+                let profile_capture =
+                    matches!(self.source, Source::Setup) && self.active_profile.is_some();
+                if (profile_capture || matches!(self.source, Source::SyntheticReconnect))
+                    && error.is::<capture::DeviceUnavailable>()
+                {
+                    self.save_profile();
+                    if !self.video_recovering {
+                        eprintln!("Vídeo indisponível, aguardando reconexão · {error:#}");
+                    }
+                    self.video_recovering = true;
+                    self.video_retry_at = Some(Instant::now() + Duration::from_secs(1));
+                    self.stop_video();
+                    if let Some(setup) = &mut self.setup {
+                        setup.message = Some(format!("Vídeo indisponível · {error:#}"));
+                    }
+                    return;
+                }
+                if matches!(self.source, Source::Setup) {
+                    self.video_recovering = false;
+                    self.video_retry_at = None;
+                    self.stop_video();
+                    let error = format!("{error:#}");
+                    if let Some(setup) = &mut self.setup {
+                        setup.message = Some(error);
+                        setup.allow_cancel = false;
+                    } else if let Err(error) = self.open_setup(Some(error), false) {
+                        self.fail(event_loop, format!("{error:#}"));
+                    }
+                } else {
+                    self.fail(event_loop, format!("{error:#}"));
+                }
+            }
+            Event::AudioStatus(revision, status) if revision == self.audio_revision => {
+                let elapsed = self.opened.elapsed().as_secs_f64();
+                let submitted = self.metrics.submitted.load(Relaxed);
+                if self.audio_video_marks.len() == 32 {
+                    self.audio_video_marks.pop_front();
+                }
+                self.audio_video_marks.push_back(format!(
+                    "video_at_audio_event_since_open_s={elapsed:.3} submitted={submitted} {status}"
+                ));
+                self.audio_status = status;
+                self.ui_dirty = true;
+            }
+            Event::Configured { .. } | Event::VideoFailed(..) | Event::AudioStatus(..) => {}
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let Some(presenter) = &mut self.presenter else {
+            return;
+        };
+        self.ui_dirty |= presenter.window_event(&event);
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                presenter.resize_pending = true;
+                self.ui_dirty = true;
+            }
+            WindowEvent::Occluded(occluded) => {
+                if occluded {
+                    self.occluded_since.get_or_insert_with(Instant::now);
+                } else {
+                    if let Some(start) = self.occluded_since.take() {
+                        self.occluded_total += start.elapsed();
+                    }
+                    presenter.retry_at = None;
+                    self.ui_dirty = true;
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == ElementState::Pressed && !event.repeat =>
+            {
+                match event.logical_key.as_ref() {
+                    Key::Named(NamedKey::F11) | Key::Named(NamedKey::Escape) if self.fullscreen => {
+                        self.fullscreen = false
+                    }
+                    Key::Named(NamedKey::F11) => self.fullscreen = true,
+                    Key::Character("m" | "M") if self.audio.is_some() => {
+                        let mut mix = self.audio.as_ref().unwrap().mix();
+                        mix.muted = !mix.muted;
+                        self.update_mix(mix);
+                        return;
+                    }
+                    Key::Character("a" | "A") if self.audio.is_some() => {
+                        self.audio.as_ref().unwrap().toggle();
+                        return;
+                    }
+                    Key::Character("o" | "O") if self.audio.is_some() => {
+                        self.audio.as_ref().unwrap().switch_output();
+                        return;
+                    }
+                    Key::Character("r" | "R") if self.audio.is_some() => {
+                        self.audio.as_ref().unwrap().reopen();
+                        return;
+                    }
+                    Key::Character("c" | "C")
+                        if matches!(self.source, Source::Setup)
+                            && self.setup.is_none()
+                            && self.active_profile.is_some()
+                            && self.pending_video.is_none() =>
+                    {
+                        if let Err(error) = self.open_setup(None, true) {
+                            self.fail(event_loop, format!("{error:#}"));
+                        }
+                        return;
+                    }
+                    Key::Character("1") => self.one_to_one = !self.one_to_one,
+                    Key::Named(NamedKey::Tab) if self.display_output.hdr_input().is_none() => {
+                        self.show_toolbar = !self.show_toolbar;
+                    }
+                    _ => return,
+                }
+                presenter
+                    .window
+                    .set_fullscreen(self.fullscreen.then_some(Fullscreen::Borderless(None)));
+                self.ui_dirty = true;
+            }
+            WindowEvent::RedrawRequested => {
+                if let Err(error) = self.redraw() {
+                    self.fail(event_loop, format!("{error:#}"));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let now = Instant::now();
+        if let Err(error) = self.advance_preview() {
+            self.fail(event_loop, format!("{error:#}"));
+            return;
+        }
+        if let Some(started) = self.started {
+            let state = self.metrics.signal.state(now, started);
+            if state != self.video_signal {
+                self.video_signal = state;
+                self.ui_dirty = true;
+                if self.video_signal_marks.len() == 32 {
+                    self.video_signal_marks.pop_front();
+                }
+                self.video_signal_marks
+                    .push_back((now.saturating_duration_since(started), state));
+                self.update_title();
+            }
+        }
+        let deadline = self.duration.map(|duration| {
+            let start = if matches!(self.source, Source::SyntheticReconnect) {
+                self.opened
+            } else {
+                self.started.unwrap_or(self.opened)
+            };
+            start + duration
+        });
+        if deadline.is_some_and(|deadline| now >= deadline) {
+            event_loop.exit();
+            return;
+        }
+        let mut next_wake = deadline
+            .into_iter()
+            .chain(self.started.map(|_| now + Duration::from_millis(200)))
+            .chain(
+                (self.pending_video.is_some() || self.retiring_audio.is_some())
+                    .then(|| now + Duration::from_millis(25)),
+            )
+            .chain(
+                self.video_retry_at
+                    .filter(|_| self.setup.is_none())
+                    .map(|at| {
+                        if at > now {
+                            at
+                        } else {
+                            now + Duration::from_millis(25)
+                        }
+                    }),
+            )
+            .min();
+        if let Some(presenter) = &self.presenter {
+            if presenter.in_flight {
+                if let Err(error) = presenter.poll() {
+                    self.fail(event_loop, error);
+                    return;
+                }
+                let poll_at = now + Duration::from_millis(2);
+                next_wake = Some(next_wake.map_or(poll_at, |at| at.min(poll_at)));
+            } else if self.occluded_since.is_none() {
+                if let Some(retry) = presenter.retry_at.filter(|&at| at > now) {
+                    next_wake = Some(next_wake.map_or(retry, |at| at.min(retry)));
+                } else if presenter.retry_at.is_some()
+                    || self.ui_dirty
+                    || (self.setup.is_none() && !self.mailbox.is_empty())
+                {
+                    presenter.window.request_redraw();
+                }
+            }
+        }
+        event_loop.set_control_flow(next_wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+    }
+
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.stop.store(true, Relaxed);
+        self.audio_stop.store(true, Relaxed);
+        self.finished = Some(Instant::now());
+    }
+}
+
+fn main() -> Result<()> {
+    let (
+        source,
+        video_path,
+        preview_p010,
+        display_output,
+        duration,
+        report,
+        show_toolbar,
+        requested_audio,
+        setup_force,
+    ) = match parse_args()? {
+        Command::Update => {
+            match update::run(None)? {
+                Some(version) => println!("PlayPort v{version} instalado. Reabra o aplicativo."),
+                None => println!("Nenhuma atualização disponível."),
+            }
+            return Ok(());
+        }
+        Command::Help => {
+            println!("{HELP}");
+            return Ok(());
+        }
+        Command::List => return capture::list(),
+        Command::ListAudio => return audio::list(),
+        Command::Setup { force, path } => (
+            Source::Setup,
+            VideoPath::Upload,
+            false,
+            DisplayOutput::Sdr8,
+            None,
+            None,
+            true,
+            None,
+            Some((force, path)),
+        ),
+        Command::Preview {
+            source,
+            video_path,
+            preview_p010,
+            display_output,
+            duration,
+            report,
+            show_toolbar,
+            audio,
+        } => (
+            source,
+            video_path,
+            preview_p010,
+            display_output,
+            duration,
+            report,
+            show_toolbar,
+            audio,
+            None,
+        ),
+    };
+    let (setup, setup_auto, profile_path) = if let Some((force, path)) = setup_force {
+        let (path, profile, message) = match path.map_or_else(setup::Profile::path, Ok) {
+            Ok(path) => match setup::Profile::load(&path) {
+                Ok(profile) => (Some(path), profile, None),
+                Err(error) => (
+                    Some(path),
+                    None,
+                    Some(format!("Perfil indisponível · {error:#}")),
+                ),
+            },
+            Err(error) => (None, None, Some(format!("Perfil indisponível · {error:#}"))),
+        };
+        let auto = !force && profile.as_ref().is_some_and(|profile| profile.auto_open);
+        (
+            Some(setup::Setup::new(profile.as_ref(), message)),
+            auto,
+            path,
+        )
+    } else {
+        (None, false, None)
+    };
+    let event_loop = EventLoop::with_user_event().build()?;
+    let mut app = App {
+        source,
+        video_path,
+        preview_p010,
+        display_output,
+        setup,
+        cached_catalog: None,
+        setup_auto,
+        catalog_request: 0,
+        profile_path,
+        active_profile: None,
+        profile_dirty: false,
+        profile_status: None,
+        update_installed: None,
+        duration,
+        proxy: event_loop.create_proxy(),
+        mailbox: Arc::new(ArrayQueue::new(1)),
+        metrics: Arc::default(),
+        stop: Arc::default(),
+        worker: None,
+        video_generation: 1,
+        pending_video: None,
+        video_retry_at: None,
+        video_recovering: false,
+        video_reconnect_attempts: 0,
+        video_reconnects: 0,
+        requested_audio,
+        audio: None,
+        audio_stop: Arc::default(),
+        audio_revision: 0,
+        retiring_audio: None,
+        previous_audio_reports: Default::default(),
+        audio_status: String::new(),
+        audio_video_marks: Default::default(),
+        presenter: None,
+        mode: None,
+        source_name: None,
+        requested: None,
+        first_sample: None,
+        video_signal: Default::default(),
+        video_signal_marks: Default::default(),
+        opened: Instant::now(),
+        started: None,
+        finished: None,
+        failure: None,
+        one_to_one: false,
+        fullscreen: false,
+        show_toolbar,
+        ui_dirty: true,
+        occluded_since: None,
+        occluded_total: Duration::ZERO,
+    };
+    let update_open = Arc::new(Mutex::new(true));
+    if matches!(source, Source::Setup) && update::enabled() {
+        let proxy = app.proxy.clone();
+        let app_open = update_open.clone();
+        thread::spawn(move || match update::run(Some(&app_open)) {
+            Ok(Some(version)) => {
+                let _ = proxy.send_event(Event::UpdateInstalled(version));
+            }
+            Ok(None) => {}
+            Err(error) => eprintln!("Atualização adiada · {error:#}"),
+        });
+    }
+    let run_result = event_loop.run_app(&mut app);
+    *update_open
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = false;
+    app.stop.store(true, Relaxed);
+    app.audio_stop.store(true, Relaxed);
+    app.save_profile();
+    if let Some(worker) = app.worker.take() {
+        worker
+            .join()
+            .map_err(|_| anyhow::anyhow!("video worker panicked"))?;
+    }
+    drop(app.mailbox.pop());
+    if let Some(presenter) = &mut app.presenter
+        && let Err(error) = presenter.finish()
+        && app.failure.is_none()
+    {
+        app.failure = Some(format!("GPU shutdown: {error:#}"));
+    }
+    let mut output = app.report();
+    for report in &app.previous_audio_reports {
+        output.push_str(report);
+    }
+    if let Some(monitor) = app.retiring_audio.take() {
+        output.push_str(&monitor.finish());
+    }
+    if let Some(monitor) = app.audio.take() {
+        output.push_str(&monitor.finish());
+    } else if !app.audio_status.is_empty() {
+        output.push_str(&format!("audio_failure={}\n", app.audio_status));
+    }
+    print!("{output}");
+    if let Some(report) = report {
+        std::fs::write(&report, output)
+            .with_context(|| format!("write report {}", report.display()))?;
+    }
+    run_result?;
+    ensure!(app.failure.is_none(), "{}", app.failure.unwrap_or_default());
+    if duration.is_some() {
+        ensure!(
+            app.first_sample.is_some(),
+            "the diagnostic run ended without submitting a video frame"
+        );
+    }
+    Ok(())
+}

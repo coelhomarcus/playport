@@ -1,0 +1,24 @@
+/target/
+/dist/
+.DS_Store
+Thumbs.db
+__pycache__/
+*.py[cod]
+
+# Configuração local e credenciais
+.env
+.env.*
+!.env.example
+*.local.json
+*.pem
+*.key
+*.p12
+*.pfx
+*.p8
+*.mobileprovision
+id_ed25519
+id_rsa
+
+# Diagnósticos gerados localmente
+/*.txt
+*.log
