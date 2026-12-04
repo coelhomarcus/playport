@@ -12,7 +12,7 @@ const CLICK_DISTANCE: f64 = 6.0;
 
 type Position = LogicalPosition<f64>;
 
-pub fn menu_toggle(event: &WindowEvent, menu_open: bool) -> Option<bool> {
+pub fn menu_toggle(event: &WindowEvent) -> Option<bool> {
     match event {
         WindowEvent::KeyboardInput { event, .. }
             if event.logical_key == Key::Named(NamedKey::Escape) =>
@@ -23,7 +23,7 @@ pub fn menu_toggle(event: &WindowEvent, menu_open: bool) -> Option<bool> {
             button: MouseButton::Right,
             state,
             ..
-        } if !menu_open => Some(*state == ElementState::Released),
+        } => Some(*state == ElementState::Released),
         _ => None,
     }
 }
@@ -146,7 +146,7 @@ mod tests {
     }
 
     #[test]
-    fn right_click_opens_the_menu_without_toggling_an_open_menu() {
+    fn successive_right_clicks_open_and_close_the_menu_on_release() {
         let mouse = |button, state| WindowEvent::MouseInput {
             device_id: DeviceId::dummy(),
             state,
@@ -155,9 +155,12 @@ mod tests {
         let right_press = mouse(MouseButton::Right, ElementState::Pressed);
         let right_release = mouse(MouseButton::Right, ElementState::Released);
         let left_release = mouse(MouseButton::Left, ElementState::Released);
-        assert_eq!(menu_toggle(&right_press, false), Some(false));
-        assert_eq!(menu_toggle(&right_release, false), Some(true));
-        assert_eq!(menu_toggle(&right_release, true), None);
-        assert_eq!(menu_toggle(&left_release, false), None);
+        let mut open = false;
+        for expected in [true, false] {
+            assert_eq!(menu_toggle(&right_press), Some(false));
+            open ^= menu_toggle(&right_release).unwrap();
+            assert_eq!(open, expected);
+        }
+        assert_eq!(menu_toggle(&left_release), None);
     }
 }

@@ -376,3 +376,66 @@ fn read_pixels(
 
 #[cfg(target_os = "macos")]
 mod metal;
+
+#[test]
+fn preview_controls_fit_inside_the_window_with_and_without_audio() {
+    let ctx = egui::Context::default();
+    let textures = ui::configure(&ctx);
+    let mut mix = crate::audio::Mix::default();
+    let mut home = false;
+    let mut open = true;
+    let mut fullscreen = false;
+    let mut scale = false;
+    for (mut language, with_audio) in [
+        (crate::i18n::Language::English, true),
+        (crate::i18n::Language::English, false),
+        (crate::i18n::Language::Portuguese, true),
+        (crate::i18n::Language::Portuguese, false),
+    ] {
+        let mut controls = Controls {
+            language: &mut language,
+            session: crate::setup::SessionInfo {
+                source: Some("Capture device"),
+                signal: crate::signal::State::Live,
+                recovering: false,
+                invalid_reason: None,
+                ten_bit_output: false,
+                audio_status: "",
+                profile_status: None,
+                alternate_audio: true,
+            },
+            one_to_one: &mut scale,
+            fullscreen: &mut fullscreen,
+            menu_open: &mut open,
+            show_picture: true,
+            setup: None,
+            mix: with_audio.then_some(&mut mix),
+            go_home: &mut home,
+        };
+        for size in [egui::vec2(1100.0, 690.0), egui::vec2(340.0, 240.0)] {
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+
+            // Anchored areas resolve their position from the preceding layout pass.
+            for _ in 0..3 {
+                let input = egui::RawInput {
+                    screen_rect: Some(window),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |root| {
+                    ui::preview_modal(root.ctx(), &textures, *controls.language, |ui| {
+                        preview_menu(ui, &mut controls)
+                    });
+                });
+                output.textures_delta.clear();
+            }
+            let panel = ctx
+                .memory(|mem| mem.area_rect(egui::Id::unique("preview controls modal")))
+                .unwrap();
+            assert!(
+                window.shrink(10.0).contains_rect(panel),
+                "with_audio={with_audio}: {window:?} {panel:?}"
+            );
+            assert!(panel.center().distance(window.center()) <= 1.0);
+        }
+    }
+}

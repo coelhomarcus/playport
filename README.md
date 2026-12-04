@@ -1,6 +1,6 @@
 # PlayPort
 
-<img src="assets/playport-logo.png" alt="PlayPort 8-bit monitor logo" width="144">
+<img src="assets/playport-logo.png" alt="PlayPort phosphor-green P with a play symbol" width="144">
 
 PlayPort is a capture-card preview and diagnostics app for Windows and macOS. The [original technical plan](docs/plans/playport-original-technical-plan.md) defines the project phases. The [validation log](docs/validation.md) records the tested configurations and results.
 
@@ -12,11 +12,13 @@ Install Rust through `rustup`. The repository pins the toolchain and includes `C
 cargo run --release --locked
 ```
 
-At first launch, choose the video input and mode. To monitor audio, select an input and an output. **Open preview** saves the profile after the app submits its first frame. Enable **Reopen this preview at startup** to restore the profile on the next launch. If the saved mode is unavailable, the app returns to device selection.
+The menu uses a green VHS on-screen display and an embedded Departure Mono pixel font. Use the up and down arrows and Enter, or click a menu item. Open **Set up video** to choose the input, resolution and frame rate. **Advanced format** lists the pixel formats and color variants available for that combination. Longer option lists include a filter. Use **Set up audio** to enable monitoring and select an input and output. **Open preview** saves the profile after the app submits its first frame. In **Startup options**, enable **Reopen this preview at startup** to restore the profile on the next launch. If the saved mode is unavailable, the app returns to device selection.
+
+Use the language button in the upper-right corner of the home screen to switch between English and Brazilian Portuguese. PlayPort remembers the language across launches.
 
 Use `--setup` to open device selection even when a profile is set to reopen automatically. To keep different profiles, configure with `--setup --profile profile.json` and launch with `--profile profile.json`. The default profile is `~/Library/Application Support/PlayPort/profile.json` on macOS and `%LOCALAPPDATA%\PlayPort\profile.json` on Windows. The diagnostics commands also accept device and mode indices.
 
-In a profile preview, press **Esc** and choose **Change devices**, or press **C**, to change the selection in the same window. **Back to preview** discards the edits. **Apply changes** reopens each stream whose route changed.
+In a profile preview, press **Esc** and choose **Home screen**, or press **C**, to change the selection in the same window. **Back to preview** discards the edits. **Apply changes** reopens each stream whose route changed.
 
 If the video input disconnects, the preview goes black and PlayPort tries to reopen the same device and mode every second. Audio keeps its current session. Press **C** to choose a different input while waiting. If the device returns without the saved mode, PlayPort opens device selection and displays the error.
 
@@ -43,7 +45,7 @@ cargo run --release --locked -- --capture 0 0 --video-path iosurface --seconds 2
 
 macOS may ask for camera permission when opening the input. To check shader output and IOSurface import on a Mac with Metal, run `cargo test --locked -- --include-ignored`. The synthetic mode accepts `nv12`, `yuy2`, `uyvy`, `mjpeg`, and `p010`. Use `--hide-controls` to disable the preview menu during measurements. The window stays open until closed when `--seconds` is omitted.
 
-The preview uses the full window. Press **Esc** or right-click to open its menu. Press **Esc** again to close it. Double-click the preview or press **F11** to toggle fullscreen. Use **Fit** and **1:1** in the menu or press **1** to toggle scaling. The 1:1 mode centers and crops the image when the window is smaller than the video. The pointer hides after two seconds without movement over the preview and reappears when moved.
+The preview uses the full window. Press **Esc** or right-click to open or close the centered menu over the video. Clicking outside the menu also closes it. Adjust scaling, fullscreen and monitor volume directly in the menu. **Home screen** returns to setup while the preview stays active. Choose **Shortcuts** on the home screen for the key and mouse bindings, or **Signal details** to inspect the active stream. Double-click the preview or press **F11** to toggle fullscreen. Use **Fit** and **1:1** in the menu or press **1** to toggle scaling. The 1:1 mode centers and crops the image when the window is smaller than the video. The pointer hides after two seconds without movement over the preview and reappears when moved.
 
 ## macOS package
 
@@ -75,7 +77,7 @@ Open `target/dist/playport-v<version>-windows-x64.exe` directly. Double-clicking
 
 ### Windows diagnostics logs
 
-PlayPort starts with file logging disabled. Turn on **Record diagnostics log** in the preview menu or in **Configure preview**. The setting takes effect immediately and is remembered across launches. Turning it off closes the current log and keeps the file on disk.
+PlayPort starts with file logging disabled. Turn on **Record diagnostics log** in **Startup options** on the home screen. The setting takes effect immediately and is remembered across launches. Turning it off closes the current log and keeps the file on disk.
 
 PlayPort writes a `playport-<timestamp>-<pid>.log` beside the executable while logging is enabled. If that folder is unwritable, it uses `%LOCALAPPDATA%\PlayPort`. Use **Copy diagnostics log path** to find the log created most recently in the current run.
 

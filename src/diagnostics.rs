@@ -44,7 +44,7 @@ impl State {
                 ACTIVE.store(true, Relaxed);
             }
             Err(error) => {
-                self.issue = Some(format!("Could not create the diagnostics log: {error:#}"))
+                self.issue = Some(format!("Could not create the diagnostics log · {error:#}"))
             }
         }
     }
@@ -64,7 +64,7 @@ impl Session {
             }
             Err(error) => {
                 state.issue = Some(format!(
-                    "Could not read the diagnostics preference: {error:#}"
+                    "Could not read the diagnostics preference · {error:#}"
                 ))
             }
         }
@@ -102,11 +102,14 @@ fn load_preference() -> Result<bool> {
     }
 }
 
-pub fn controls(ui: &mut egui::Ui) {
+pub fn controls(ui: &mut egui::Ui, lang: crate::i18n::Language) {
     let mut requested = STATE.read().unwrap().requested;
     ui.horizontal_wrapped(|ui| {
         if ui
-            .checkbox(&mut requested, "Record diagnostics log")
+            .checkbox(
+                &mut requested,
+                lang.text("Record diagnostics log", "Gravar registro de diagnóstico"),
+            )
             .changed()
         {
             set_requested(requested);
@@ -114,7 +117,7 @@ pub fn controls(ui: &mut egui::Ui) {
         let state = STATE.read().unwrap();
         if let Some(path) = &state.last_path
             && ui
-                .button("Copy diagnostics log path")
+                .button(lang.text("Copy diagnostics log path", "Copiar caminho do registro"))
                 .on_hover_text(path.to_string_lossy())
                 .clicked()
         {
@@ -122,7 +125,14 @@ pub fn controls(ui: &mut egui::Ui) {
         }
     });
     if let Some(issue) = &STATE.read().unwrap().issue {
-        let warning = egui::RichText::new(issue).color(ui.visuals().warn_fg_color);
+        let warning = egui::RichText::new(
+            issue
+                .lines()
+                .map(|line| lang.status(line))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .color(ui.visuals().warn_fg_color);
         ui.add(egui::Label::new(warning).wrap());
     }
 }
@@ -152,7 +162,7 @@ fn set_requested(requested: bool) {
             issue.push('\n');
         }
         issue.push_str(&format!(
-            "Could not save the diagnostics preference: {error:#}"
+            "Could not save the diagnostics preference · {error:#}"
         ));
     }
 }

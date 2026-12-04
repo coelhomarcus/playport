@@ -7,6 +7,7 @@ mod audio;
 mod capture;
 #[cfg(target_os = "windows")]
 mod diagnostics;
+mod i18n;
 #[cfg(target_os = "macos")]
 mod diagnostics {
     pub fn enabled() -> bool {
@@ -114,12 +115,12 @@ Optional preview audio
   --audio-alternate ID|default --audio-volume 0..100 --audio-muted --audio-exercise
   --audio-bypass --audio-delay-ms N
   M toggles mute · A toggles monitoring · O switches outputs · R reopens audio
-  C opens device selection in a profile preview
+  C opens the home screen in an interactive preview
 
 --sdr-surface-10bit selects RGB10A2 sRGB output when available
 --hlg-to-pq converts an HLG source for a PQ surface
 iosurface requires native NV12 capture on macOS
-Esc or right-click opens preview controls · Esc closes them
+Esc or right-click toggles preview controls
 Double-click or F11 toggles fullscreen · 1 toggles 1:1 scaling";
 
 fn parse_args() -> Result<Command> {
@@ -337,6 +338,8 @@ fn parse_args() -> Result<Command> {
 }
 
 struct App {
+    language: i18n::Language,
+    language_path: Option<PathBuf>,
     source: Source,
     video_path: VideoPath,
     preview_p010: bool,
@@ -466,12 +469,8 @@ impl App {
     }
 
     fn redraw(&mut self) -> Result<()> {
+        let previous_language = self.language;
         let was_logging = diagnostics::enabled();
-        let status = if self.menu_open {
-            self.preview_status()
-        } else {
-            String::new()
-        };
         let Some(presenter) = &mut self.presenter else {
             return Ok(());
         };
@@ -479,7 +478,7 @@ impl App {
         let was_menu_open = self.menu_open;
         let previous_mix = self.audio.as_ref().map(audio::Monitor::mix);
         let mut mix = previous_mix;
-        let mut change_devices = false;
+        let mut go_home = false;
         self.ui_dirty = false;
         let frame = presenter.draw(
             self.mode.as_ref(),
@@ -487,7 +486,20 @@ impl App {
             &self.mailbox,
             &self.metrics,
             Controls {
-                status: &status,
+                language: &mut self.language,
+                session: setup::SessionInfo {
+                    source: self.source_name.as_deref(),
+                    signal: self.video_signal,
+                    recovering: self.video_recovering,
+                    invalid_reason: self.metrics.first_invalid_reason.get().map(String::as_str),
+                    ten_bit_output: matches!(self.display_output, DisplayOutput::Sdr10),
+                    audio_status: &self.audio_status,
+                    profile_status: self.profile_status.as_deref(),
+                    alternate_audio: self
+                        .audio
+                        .as_ref()
+                        .is_some_and(audio::Monitor::has_alternate),
+                },
                 one_to_one: &mut self.one_to_one,
                 fullscreen: &mut self.fullscreen,
                 menu_open: &mut self.menu_open,
@@ -497,10 +509,7 @@ impl App {
                 ),
                 setup: self.setup.as_mut(),
                 mix: mix.as_mut(),
-                change_devices: (matches!(self.source, Source::Setup)
-                    && self.active_profile.is_some()
-                    && self.pending_video.is_none())
-                .then_some(&mut change_devices),
+                go_home: &mut go_home,
             },
         )?;
         if was_menu_open != self.menu_open {
@@ -522,6 +531,15 @@ impl App {
                     self.next_diagnostics = Some(Instant::now() + Duration::from_secs(5));
                 }
             }
+        }
+        if self.language != previous_language {
+            if let Some(path) = &self.language_path
+                && let Err(error) = setup::save_json(path, &self.language)
+            {
+                eprintln!("Could not save the interface language: {error:#}");
+            }
+            self.update_title();
+            self.ui_dirty = true;
         }
         if let Some(mix) = mix
             && Some(mix) != previous_mix
@@ -551,7 +569,7 @@ impl App {
         {
             self.load_catalog()?;
         }
-        if change_devices {
+        if go_home {
             self.open_setup(None, true)?;
         }
         if self.setup.as_ref().is_some_and(|setup| setup.cancel) {
@@ -719,6 +737,10 @@ impl App {
             if self.worker.is_some() || self.mode.is_some() {
                 self.stop_video();
             }
+            if !matches!(self.source, Source::Setup) {
+                self.source = Source::Setup;
+                self.video_path = VideoPath::Upload;
+            }
             self.preview_p010 = p010;
             self.pending_video = Some(profile.clone());
         }
@@ -851,17 +873,27 @@ impl App {
     }
 
     fn window_title(&self) -> &'static str {
+        let lang = self.language;
         if self.setup.is_some() {
-            return "PlayPort · Configure preview";
+            return lang.text(
+                "PlayPort · Configure preview",
+                "PlayPort · Configurar prévia",
+            );
         }
         if self.video_recovering {
-            return "PlayPort · Waiting for video to reconnect";
+            return lang.text(
+                "PlayPort · Waiting for video to reconnect",
+                "PlayPort · Aguardando reconexão do vídeo",
+            );
         }
         match self.display_output {
-            DisplayOutput::HlgAsPq => "PlayPort · HLG to PQ",
+            DisplayOutput::HlgAsPq => lang.text("PlayPort · HLG to PQ", "PlayPort · HLG para PQ"),
             DisplayOutput::Hdr(HdrTransfer::Pq) => "PlayPort · HDR PQ",
             DisplayOutput::Hdr(HdrTransfer::Hlg) => "PlayPort · HDR HLG",
-            _ => "PlayPort · Video diagnostics",
+            _ => lang.text(
+                "PlayPort · Video diagnostics",
+                "PlayPort · Diagnóstico de vídeo",
+            ),
         }
     }
 
@@ -872,7 +904,10 @@ impl App {
                 && self.mode.is_some()
                 && self.video_signal != signal::State::Live
             {
-                title.push_str(&format!(" · {}", self.video_signal.label()));
+                title.push_str(&format!(
+                    " · {}",
+                    self.language.status(self.video_signal.label())
+                ));
             }
             presenter.window.set_title(&title);
         }
@@ -1016,11 +1051,29 @@ impl App {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn set_dock_icon() {
+    use objc2::{AnyThread, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::NSData;
+
+    // A standalone executable has no bundle Resources directory for the Dock to read.
+    let main_thread = MainThreadMarker::new().expect("window creation runs on the main thread");
+    let data = NSData::with_bytes(include_bytes!("../packaging/macos/PlayPort.icns"));
+    if let Some(icon) = NSImage::initWithData(NSImage::alloc(), &data) {
+        let application = NSApplication::sharedApplication(main_thread);
+        // AppKit receives a valid, non-null NSImage on its main thread.
+        unsafe { application.setApplicationIconImage(Some(&icon)) };
+    }
+}
+
 impl ApplicationHandler<Event> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.presenter.is_some() {
             return;
         }
+        #[cfg(target_os = "macos")]
+        set_dock_icon();
         let attributes = Window::default_attributes()
             .with_title(self.window_title())
             .with_inner_size(LogicalSize::new(1100, 690))
@@ -1187,7 +1240,7 @@ impl ApplicationHandler<Event> for App {
         };
         if self.setup.is_none()
             && self.preview_menu_enabled
-            && let Some(toggle) = preview_pointer::menu_toggle(&event, self.menu_open)
+            && let Some(toggle) = preview_pointer::menu_toggle(&event)
         {
             if toggle {
                 self.menu_open = !self.menu_open;
@@ -1236,7 +1289,9 @@ impl ApplicationHandler<Event> for App {
                 }
             }
             WindowEvent::KeyboardInput { event, .. }
-                if event.state == ElementState::Pressed && !event.repeat =>
+                if event.state == ElementState::Pressed
+                    && !event.repeat
+                    && !presenter.editing_text() =>
             {
                 match event.logical_key.as_ref() {
                     Key::Named(NamedKey::F11) if self.fullscreen => self.fullscreen = false,
@@ -1265,10 +1320,7 @@ impl ApplicationHandler<Event> for App {
                         return;
                     }
                     Key::Character("c" | "C")
-                        if matches!(self.source, Source::Setup)
-                            && self.setup.is_none()
-                            && self.active_profile.is_some()
-                            && self.pending_video.is_none() =>
+                        if self.preview_menu_enabled && self.setup.is_none() =>
                     {
                         if let Err(error) = self.open_setup(None, true) {
                             self.fail(event_loop, format!("{error:#}"));
@@ -1522,7 +1574,16 @@ fn run() -> Result<()> {
         (None, false, None)
     };
     let event_loop = EventLoop::with_user_event().build()?;
+    let language_path = setup::Profile::path()
+        .ok()
+        .map(|path| path.with_file_name("language.json"));
+    let language = language_path
+        .as_deref()
+        .map(i18n::Language::load)
+        .unwrap_or_default();
     let mut app = App {
+        language,
+        language_path,
         source,
         video_path,
         preview_p010,

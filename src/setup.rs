@@ -4,13 +4,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::i18n::Language;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     audio,
     capture::{self, DeviceModes, profile_mode_key},
-    video::Packing,
+    video::{Mode, Packing, Rate},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,7 +151,29 @@ impl AudioCatalog {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SetupPage {
+    Menu,
+    Shortcuts,
+    Signal,
+    Video,
+    Audio,
+    Startup,
+}
+
+pub struct SessionInfo<'a> {
+    pub source: Option<&'a str>,
+    pub signal: crate::signal::State,
+    pub recovering: bool,
+    pub invalid_reason: Option<&'a str>,
+    pub ten_bit_output: bool,
+    pub audio_status: &'a str,
+    pub profile_status: Option<&'a str>,
+    pub alternate_audio: bool,
+}
+
 pub struct Setup {
+    page: SetupPage,
     pub catalog: Option<Catalog>,
     pub start: Option<(Profile, bool)>,
     pub refresh: bool,
@@ -169,6 +192,7 @@ pub struct Setup {
 impl Setup {
     pub fn new(profile: Option<&Profile>, message: Option<String>) -> Self {
         Self {
+            page: SetupPage::Menu,
             catalog: None,
             start: None,
             refresh: false,
@@ -190,6 +214,18 @@ impl Setup {
     }
 
     pub fn restore(&mut self, catalog: Catalog, auto: bool) {
+        if !auto
+            && self.video_id.is_empty()
+            && let [device] = catalog.video.as_slice()
+        {
+            self.video_id = device.id.clone();
+            self.mode_key = device
+                .modes
+                .iter()
+                .find(|m| m.color.hdr_transfer().is_none())
+                .map(profile_mode_key)
+                .unwrap_or_default();
+        }
         self.catalog = Some(catalog);
         if auto {
             if let Some(selection) = self.selection() {
@@ -224,55 +260,147 @@ impl Setup {
         ))
     }
 
-    pub fn draw(&mut self, ui: &mut egui::Ui, logo: &egui::TextureHandle) {
-        ui.vertical_centered(|ui| {
-            crate::ui::logo(ui, logo, 62.0);
-            ui.label(egui::RichText::new("PlayPort").size(35.0).strong());
-            ui.weak("Configure your capture preview");
-        });
-        ui.add_space(8.0);
-        let width = ui.available_width();
-        crate::ui::panel(18).show(ui, |ui| {
-            ui.set_width((width - 38.0).max(1.0));
-            ui.spacing_mut().item_spacing.y = 5.0;
-            if let Some(message) = &self.message {
-                let warning = egui::RichText::new(message).color(ui.visuals().warn_fg_color);
-                ui.add(egui::Label::new(warning).selectable(true).wrap());
-                ui.separator();
-            }
-            self.draw_inputs(ui);
-        });
-        ui.horizontal_wrapped(|ui| {
-            if self.allow_cancel && ui.button("Back to preview").clicked() {
-                self.cancel = true;
-            }
-            if ui
-                .add_enabled(self.catalog.is_some(), egui::Button::new("Refresh devices"))
-                .clicked()
-            {
-                self.refresh = true;
-            }
-        });
-        #[cfg(target_os = "windows")]
-        crate::diagnostics::controls(ui);
+    pub fn is_home(&self) -> bool {
+        self.page == SetupPage::Menu
     }
 
-    fn draw_inputs(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Video");
+    pub fn title(&self, lang: Language) -> &'static str {
+        match self.page {
+            SetupPage::Menu => "MENU",
+            SetupPage::Shortcuts => lang.text("SHORTCUTS", "ATALHOS"),
+            SetupPage::Signal => lang.text("SIGNAL DETAILS", "DETALHES DO SINAL"),
+            SetupPage::Video => lang.text("VIDEO SETUP", "AJUSTES DE VÍDEO"),
+            SetupPage::Audio => lang.text("AUDIO SETUP", "AJUSTES DE ÁUDIO"),
+            SetupPage::Startup => lang.text("STARTUP", "INICIALIZAÇÃO"),
+        }
+    }
+
+    pub fn draw(
+        &mut self,
+        ui: &mut egui::Ui,
+        session: &SessionInfo<'_>,
+        mode: Option<&Mode>,
+        lang: Language,
+    ) {
+        if let Some(message) = &self.message {
+            ui.colored_label(ui.visuals().warn_fg_color, lang.status(message));
+        }
+        if self.page == SetupPage::Menu {
+            let selection = self.selection();
+            let action = if self.allow_cancel {
+                lang.text("APPLY CHANGES", "APLICAR ALTERAÇÕES")
+            } else {
+                lang.text("OPEN PREVIEW", "ABRIR PRÉVIA")
+            };
+            let needs_video = selection.is_none();
+            let mut items = vec![
+                (lang.text("SET UP VIDEO", "CONFIGURAR VÍDEO"), true),
+                (lang.text("SET UP AUDIO", "CONFIGURAR ÁUDIO"), true),
+                (
+                    lang.text("STARTUP OPTIONS", "OPÇÕES DE INICIALIZAÇÃO"),
+                    true,
+                ),
+                (
+                    lang.text("REFRESH DEVICES", "ATUALIZAR DISPOSITIVOS"),
+                    self.catalog.is_some(),
+                ),
+                (lang.text("SHORTCUTS", "ATALHOS"), true),
+                (action, selection.is_some()),
+            ];
+            if self.allow_cancel {
+                items.extend([
+                    (lang.text("SIGNAL DETAILS", "DETALHES DO SINAL"), true),
+                    (lang.text("BACK TO PREVIEW", "VOLTAR À PRÉVIA"), true),
+                ]);
+            }
+            let end_hint = if self.allow_cancel {
+                lang.text("END    : ESC", "VOLTAR     : ESC")
+            } else {
+                lang.text("MOUSE  : LEFT CLICK", "MOUSE      : CLIQUE ESQUERDO")
+            };
+            match crate::ui::menu(ui, &items, end_hint, lang) {
+                Some(0) => self.page = SetupPage::Video,
+                Some(1) => self.page = SetupPage::Audio,
+                Some(2) => self.page = SetupPage::Startup,
+                Some(3) => self.refresh = true,
+                Some(4) => self.page = SetupPage::Shortcuts,
+                Some(5) => self.start = selection,
+                Some(6) => self.page = SetupPage::Signal,
+                Some(7) => self.cancel = true,
+                _ => {}
+            }
+            if self.allow_cancel
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+            {
+                self.cancel = true;
+            }
+            if self.catalog.is_none() {
+                ui.weak(lang.text("Looking for devices…", "Buscando dispositivos…"));
+            } else if self.catalog.as_ref().is_some_and(|c| c.video.is_empty()) {
+                ui.weak(lang.text(
+                    "Connect a capture device, then refresh.",
+                    "Conecte um dispositivo de captura e atualize a lista.",
+                ));
+            } else if needs_video {
+                ui.weak(lang.text(
+                    "Choose a device and resolution in Set up video.",
+                    "Escolha um dispositivo e uma resolução em Configurar vídeo.",
+                ));
+            }
+            return;
+        }
+        let popup_open = egui::Popup::is_any_open(ui.ctx());
+        match self.page {
+            SetupPage::Video => self.draw_video(ui, lang),
+            SetupPage::Audio => self.draw_audio(ui, lang),
+            SetupPage::Startup => {
+                ui.checkbox(
+                    &mut self.auto_open,
+                    lang.text(
+                        "Reopen this preview at startup",
+                        "Reabrir esta prévia ao iniciar",
+                    ),
+                );
+                #[cfg(target_os = "windows")]
+                crate::diagnostics::controls(ui, lang);
+            }
+            SetupPage::Shortcuts => shortcuts(ui, session.alternate_audio, lang),
+            SetupPage::Signal => signal_details(ui, session, mode, lang),
+            SetupPage::Menu => {}
+        }
+        ui.add_space(10.0);
+        if ui.add(crate::ui::primary("< MENU")).clicked()
+            || (!popup_open
+                && !ui.ctx().text_edit_focused()
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)))
+        {
+            self.page = SetupPage::Menu;
+        }
+    }
+
+    fn draw_video(&mut self, ui: &mut egui::Ui, lang: Language) {
         let Some(catalog) = &self.catalog else {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label("Looking for devices…");
+                ui.label(lang.text("Looking for devices…", "Buscando dispositivos…"));
             });
             return;
         };
         for message in &catalog.messages {
-            ui.weak(message);
+            ui.weak(lang.status(message));
         }
-        ui.weak("Capture device");
+        if catalog.video.is_empty() {
+            ui.label(lang.text(
+                "Connect a capture device, then refresh.",
+                "Conecte um dispositivo de captura e atualize a lista.",
+            ));
+            return;
+        }
+        ui.weak(lang.text("CAPTURE DEVICE", "DISPOSITIVO DE CAPTURA"));
         let previous = self.video_id.clone();
         choose(
             ui,
+            lang,
             "setup video",
             &mut self.video_id,
             catalog
@@ -288,110 +416,477 @@ impl Setup {
             .iter()
             .find(|device| device.id == self.video_id)
         {
-            let modes: Vec<_> = device
-                .modes
-                .iter()
-                .filter(|mode| mode.color.hdr_transfer().is_none())
-                .map(|mode| (profile_mode_key(mode), mode.to_string()))
-                .collect();
-            ui.weak("Video mode");
-            if modes.is_empty() {
-                ui.weak("No SDR mode available.");
-            } else {
-                choose(
-                    ui,
-                    "setup mode",
-                    &mut self.mode_key,
-                    modes
-                        .iter()
-                        .map(|(id, label)| (id.as_str(), label.as_str())),
-                );
-            }
+            choose_mode(
+                ui,
+                device,
+                &mut self.mode_key,
+                self.video_id != previous,
+                lang,
+            );
         }
-        ui.add_space(4.0);
-        ui.separator();
-        ui.horizontal_wrapped(|ui| {
-            ui.heading("Audio");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.checkbox(&mut self.use_audio, "Monitor audio");
-            });
-        });
+    }
+
+    fn draw_audio(&mut self, ui: &mut egui::Ui, lang: Language) {
+        crate::ui::toggle(
+            ui,
+            &mut self.use_audio,
+            lang.text("Monitor audio", "Monitorar áudio"),
+            lang,
+        );
         if self.use_audio
-            && let Some(audio) = &catalog.audio
+            && let Some(audio) = self
+                .catalog
+                .as_ref()
+                .and_then(|catalog| catalog.audio.as_ref())
         {
             for message in &audio.messages {
-                ui.label(message);
+                ui.label(lang.status(message));
             }
-            ui.weak("Audio input");
+            ui.weak(lang.text("AUDIO INPUT", "ENTRADA DE ÁUDIO"));
             choose(
                 ui,
+                lang,
                 "setup input",
                 &mut self.input_id,
-                audio
-                    .inputs
-                    .iter()
-                    .map(|(id, label)| (id.as_str(), label.as_str())),
+                audio.inputs.iter().map(|(id, label)| {
+                    let label = if id == "default" {
+                        lang.text("System default", "Padrão do sistema")
+                    } else {
+                        label
+                    };
+                    (id.as_str(), label)
+                }),
             );
-            ui.weak("Audio output");
+            ui.weak(lang.text("AUDIO OUTPUT", "SAÍDA DE ÁUDIO"));
             choose(
                 ui,
+                lang,
                 "setup output",
                 &mut self.output_id,
-                audio
-                    .outputs
-                    .iter()
-                    .map(|(id, label)| (id.as_str(), label.as_str())),
+                audio.outputs.iter().map(|(id, label)| {
+                    let label = if id == "default" {
+                        lang.text("System default", "Padrão do sistema")
+                    } else {
+                        label
+                    };
+                    (id.as_str(), label)
+                }),
             );
         } else if self.use_audio {
-            ui.weak("Looking for audio devices…");
+            ui.weak(lang.text(
+                "Looking for audio devices…",
+                "Buscando dispositivos de áudio…",
+            ));
         }
         if self.use_audio {
-            crate::ui::draw_mix(ui, &mut self.mix);
-        }
-        ui.add_space(4.0);
-        ui.separator();
-        ui.checkbox(&mut self.auto_open, "Reopen this preview at startup");
-        let selection = self.selection();
-        let action = if self.allow_cancel {
-            "Apply changes"
-        } else {
-            "Open preview"
-        };
-        let button = crate::ui::primary(action).min_size(egui::vec2(ui.available_width(), 40.0));
-        if ui.add_enabled(selection.is_some(), button).clicked() {
-            self.start = selection;
+            crate::ui::draw_mix(ui, &mut self.mix, lang);
         }
     }
 }
 
+fn signal_details(
+    ui: &mut egui::Ui,
+    session: &SessionInfo<'_>,
+    mode: Option<&Mode>,
+    lang: Language,
+) {
+    crate::ui::section(ui, lang.text("VIDEO SIGNAL", "SINAL DE VÍDEO"));
+    let status = if session.recovering {
+        lang.text("Reconnecting…", "Reconectando…")
+    } else if session.signal == crate::signal::State::Live {
+        lang.text("Receiving video", "Recebendo vídeo")
+    } else {
+        session.signal.label()
+    };
+    ui.strong(lang.status(status));
+    if session.signal == crate::signal::State::NoValidFrame
+        && let Some(reason) = session.invalid_reason
+    {
+        ui.label(reason);
+    }
+    egui::Grid::new("signal values")
+        .num_columns(2)
+        .spacing([16.0, 5.0])
+        .max_col_width((ui.available_width() - 138.0).max(90.0))
+        .show(ui, |ui| {
+            let mut row = |label: &str, value: &str| {
+                ui.weak(label);
+                ui.add(egui::Label::new(value).wrap().selectable(true));
+                ui.end_row();
+            };
+            if let Some(source) = session.source {
+                row(lang.text("Source", "Fonte"), source);
+            }
+            if let Some(mode) = mode {
+                row(
+                    lang.text("Resolution", "Resolução"),
+                    &format!("{} × {}", mode.width, mode.height),
+                );
+                row(
+                    lang.text("Frame rate", "Taxa de quadros"),
+                    &rate_label(mode.rate, lang),
+                );
+                row(lang.text("Format", "Formato"), &format_label(mode, lang));
+                if mode.packing == crate::video::Packing::P010 {
+                    row(
+                        lang.text("Output", "Saída"),
+                        if session.ten_bit_output {
+                            lang.text("10-bit sRGB", "sRGB de 10 bits")
+                        } else {
+                            lang.text("8-bit SDR", "SDR de 8 bits")
+                        },
+                    );
+                }
+            }
+        });
+    if !session.audio_status.is_empty() {
+        ui.separator();
+        crate::ui::section(ui, lang.text("AUDIO", "ÁUDIO"));
+        ui.label(lang.status(session.audio_status));
+    }
+    if let Some(message) = session.profile_status {
+        ui.separator();
+        ui.colored_label(ui.visuals().warn_fg_color, lang.status(message));
+    }
+}
+
+fn shortcuts(ui: &mut egui::Ui, alternate_audio: bool, lang: Language) {
+    crate::ui::section(ui, lang.text("PREVIEW", "PRÉVIA"));
+    egui::Grid::new("preview shortcuts")
+        .max_col_width((ui.available_width() - 154.0).max(80.0))
+        .num_columns(2)
+        .spacing([14.0, 6.0])
+        .show(ui, |ui| {
+            shortcut_row(
+                ui,
+                "Esc",
+                lang.text("Open or close controls", "Abrir ou fechar o menu"),
+            );
+            shortcut_row(
+                ui,
+                lang.text("Right click", "Clique direito"),
+                lang.text("Open or close controls", "Abrir ou fechar o menu"),
+            );
+            shortcut_row(
+                ui,
+                "F11",
+                lang.text("Toggle fullscreen", "Alternar tela cheia"),
+            );
+            shortcut_row(
+                ui,
+                lang.text("Double click", "Clique duplo"),
+                lang.text("Toggle fullscreen", "Alternar tela cheia"),
+            );
+            shortcut_row(
+                ui,
+                "1",
+                lang.text("Toggle fit / 1:1 pixels", "Alternar ajuste / pixels 1:1"),
+            );
+            shortcut_row(
+                ui,
+                "C",
+                lang.text("Open home screen", "Abrir a tela inicial"),
+            );
+            ui.weak(lang.text("AUDIO", "ÁUDIO"));
+            ui.weak(lang.text("With monitoring enabled", "Com monitoramento ativo"));
+            ui.end_row();
+            shortcut_row(
+                ui,
+                "M",
+                lang.text("Mute or unmute audio", "Ativar ou desativar o mudo"),
+            );
+            shortcut_row(
+                ui,
+                "A",
+                lang.text("Toggle audio monitoring", "Alternar monitoramento de áudio"),
+            );
+            shortcut_row(
+                ui,
+                "R",
+                lang.text("Reopen audio devices", "Reabrir dispositivos de áudio"),
+            );
+            if alternate_audio {
+                shortcut_row(
+                    ui,
+                    "O",
+                    lang.text("Switch audio output", "Trocar saída de áudio"),
+                );
+            }
+        });
+}
+
+fn shortcut_row(ui: &mut egui::Ui, keys: &str, label: &str) {
+    ui.monospace(keys);
+    ui.add(egui::Label::new(label).wrap());
+    ui.end_row();
+}
+
+fn choose_mode(
+    ui: &mut egui::Ui,
+    device: &DeviceModes,
+    key: &mut String,
+    new_device: bool,
+    lang: Language,
+) {
+    let modes: Vec<_> = device
+        .modes
+        .iter()
+        .filter(|mode| mode.color.hdr_transfer().is_none())
+        .collect();
+    if modes.is_empty() {
+        ui.weak(lang.text("No SDR mode available.", "Nenhum modo SDR disponível."));
+        return;
+    }
+    let mut current = modes
+        .iter()
+        .copied()
+        .find(|mode| profile_mode_key(mode) == *key);
+    if new_device {
+        current = Some(modes[0]);
+    }
+    ui.columns(2, |columns| {
+        let mut sizes: Vec<_> = modes.iter().map(|m| (m.width, m.height)).collect();
+        sizes.sort_unstable_by(|a, b| b.cmp(a));
+        sizes.dedup();
+        let sizes: Vec<_> = sizes
+            .into_iter()
+            .map(|size| (size, format!("{} × {}", size.0, size.1)))
+            .collect();
+        columns[0].weak(lang.text("RESOLUTION", "RESOLUÇÃO"));
+        if let Some(size) = picker(
+            &mut columns[0],
+            lang,
+            "resolution",
+            current.map(|m| (m.width, m.height)),
+            sizes.iter().map(|(v, l)| (*v, l.as_str())),
+        ) {
+            let matching = modes
+                .iter()
+                .copied()
+                .filter(|m| (m.width, m.height) == size);
+            current = preferred_variant(matching, current);
+        }
+        let Some(mode) = current else { return };
+        let matching = modes
+            .iter()
+            .copied()
+            .filter(|m| (m.width, m.height) == (mode.width, mode.height));
+        let mut rates: Vec<_> = matching.clone().map(|m| m.rate).collect();
+        rates.sort_by(|a, b| {
+            (u64::from(b.numerator) * u64::from(a.denominator))
+                .cmp(&(u64::from(a.numerator) * u64::from(b.denominator)))
+        });
+        rates.dedup();
+        let rates: Vec<_> = rates
+            .into_iter()
+            .map(|r| (r, rate_label(r, lang)))
+            .collect();
+        columns[1].weak(lang.text("FRAME RATE", "TAXA DE QUADROS"));
+        if let Some(rate) = picker(
+            &mut columns[1],
+            lang,
+            "rate",
+            Some(mode.rate),
+            rates.iter().map(|(r, l)| (*r, l.as_str())),
+        ) {
+            current = preferred_variant(matching.clone().filter(|m| m.rate == rate), current);
+        }
+    });
+    let Some(mode) = current else { return };
+    let variants: Vec<_> = modes
+        .iter()
+        .copied()
+        .filter(|m| (m.width, m.height, m.rate) == (mode.width, mode.height, mode.rate))
+        .collect();
+    ui.collapsing(lang.text("ADVANCED FORMAT", "FORMATO AVANÇADO"), |ui| {
+        let labels: Vec<_> = variants.iter().map(|m| format_label(m, lang)).collect();
+        if labels.len() == 1 {
+            ui.label(&labels[0]);
+            return;
+        }
+        let index = variants.iter().position(|m| std::ptr::eq(*m, mode));
+        if let Some(i) = picker(
+            ui,
+            lang,
+            "variant",
+            index,
+            labels.iter().map(String::as_str).enumerate(),
+        ) {
+            current = Some(variants[i]);
+        }
+    });
+    *key = profile_mode_key(current.unwrap());
+}
+
+fn preferred_variant<'a>(
+    modes: impl Iterator<Item = &'a Mode>,
+    previous: Option<&Mode>,
+) -> Option<&'a Mode> {
+    modes
+        .enumerate()
+        .max_by_key(|(i, m)| {
+            (
+                previous.is_some_and(|p| p.rate == m.rate),
+                previous.is_some_and(|p| p.packing == m.packing),
+                previous.is_some_and(|p| p.color == m.color && p.pixel_aspect == m.pixel_aspect),
+                std::cmp::Reverse(*i),
+            )
+        })
+        .map(|(_, m)| m)
+}
+
+pub fn rate_label(rate: Rate, lang: Language) -> String {
+    if rate.denominator == 1 {
+        format!("{} fps", rate.numerator)
+    } else {
+        let decimal = format!(
+            "{:.3}",
+            f64::from(rate.numerator) / f64::from(rate.denominator)
+        );
+        let decimal = match lang {
+            Language::English => decimal,
+            Language::Portuguese => decimal.replace('.', ","),
+        };
+        format!("{decimal} fps ({}/{})", rate.numerator, rate.denominator)
+    }
+}
+
+pub fn format_label(mode: &Mode, lang: Language) -> String {
+    let mut parts = vec![
+        format!(
+            "{} · {}{}",
+            mode.packing,
+            if mode.packing == Packing::P010 { 10 } else { 8 },
+            lang.text("-bit", " bits")
+        ),
+        match (lang, mode.color.range) {
+            (Language::English, range) => format!("{range:?} range"),
+            (_, crate::video::Range::Full) => "Faixa completa".into(),
+            (_, crate::video::Range::Limited) => "Faixa limitada".into(),
+            (_, crate::video::Range::Unknown) => "Faixa desconhecida".into(),
+        },
+        match (lang, mode.color.matrix) {
+            (Language::English, matrix) => format!("{matrix:?} matrix"),
+            (_, crate::video::Matrix::Unknown) => "Matriz desconhecida".into(),
+            (_, crate::video::Matrix::Other) => "Outra matriz".into(),
+            (_, matrix) => format!("Matriz {matrix:?}"),
+        },
+    ];
+    parts.extend(
+        [
+            &mode.color.primaries,
+            &mode.color.transfer,
+            &mode.color.chroma_location,
+        ]
+        .into_iter()
+        .filter_map(|v| v.clone()),
+    );
+    if let Some((w, h)) = mode.pixel_aspect {
+        parts.push(format!("{w}:{h} pixels"));
+    }
+    if mode.color.unsupported_transfer {
+        parts.push(
+            lang.text("Unknown transfer", "Transferência desconhecida")
+                .into(),
+        );
+    }
+    parts.join(" · ")
+}
+
 fn choose<'a>(
     ui: &mut egui::Ui,
+    lang: Language,
     salt: &str,
     selected: &mut String,
     choices: impl Iterator<Item = (&'a str, &'a str)> + Clone,
 ) {
-    let caption = choices.clone().find(|&(id, _)| id == selected).map_or(
-        if selected.is_empty() {
-            "Select"
-        } else {
-            "Selection unavailable"
-        },
-        |(_, label)| label,
-    );
-    egui::ComboBox::from_id_salt(salt)
-        .width(ui.available_width())
+    if let Some(id) = picker(
+        ui,
+        lang,
+        salt,
+        (!selected.is_empty()).then_some(selected.as_str()),
+        choices,
+    ) {
+        *selected = id.to_owned();
+    }
+}
+
+fn picker<'a, T: Copy>(
+    ui: &mut egui::Ui,
+    lang: Language,
+    salt: &str,
+    selected: Option<impl PartialEq<T>>,
+    choices: impl Iterator<Item = (T, &'a str)> + Clone,
+) -> Option<T> {
+    let mut first_two = choices.clone().take(2);
+    if let Some((id, label)) = first_two.next()
+        && first_two.next().is_none()
+        && selected.as_ref().is_some_and(|s| s == &id)
+    {
+        ui.add_sized(
+            egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+            egui::Label::new(label).halign(egui::Align::Min).truncate(),
+        )
+        .on_hover_text(label);
+        return None;
+    }
+    let caption = choices
+        .clone()
+        .find(|(id, _)| selected.as_ref().is_some_and(|s| s == id))
+        .map_or(
+            if selected.is_some() {
+                lang.text("Selection unavailable", "Seleção indisponível")
+            } else {
+                lang.text("Choose…", "Selecionar…")
+            },
+            |(_, label)| label,
+        );
+    let filter_id = ui.make_persistent_id(("filter", salt));
+    let mut picked = None;
+    let width = ui.available_width();
+    let response = egui::ComboBox::from_id_salt(salt)
+        .width(width)
         .truncate()
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .selected_text(caption)
         .show_ui(ui, |ui| {
-            for (id, label) in choices {
-                if ui.selectable_label(id == selected, label).clicked() {
-                    selected.clear();
-                    selected.push_str(id);
+            ui.set_width((width - 20.0).max(1.0));
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+            let mut filter = String::new();
+            if choices.clone().take(9).count() > 8 {
+                filter = ui
+                    .data_mut(|data| data.get_temp(filter_id))
+                    .unwrap_or_default();
+                ui.add(
+                    egui::TextEdit::singleline(&mut filter)
+                        .hint_text(lang.text("Filter options…", "Filtrar opções…"))
+                        .desired_width(ui.available_width()),
+                );
+                ui.data_mut(|data| data.insert_temp(filter_id, filter.clone()));
+                filter = filter.to_lowercase();
+            }
+            let mut any = false;
+            for (id, label) in choices
+                .filter(|(_, label)| filter.is_empty() || label.to_lowercase().contains(&filter))
+            {
+                any = true;
+                if ui
+                    .selectable_label(selected.as_ref().is_some_and(|s| s == &id), label)
+                    .clicked()
+                {
+                    picked = Some(id);
+                    ui.close();
                 }
             }
-        })
-        .response
-        .on_hover_text(caption);
+            if !any {
+                ui.weak(lang.text("No matching options", "Nenhuma opção encontrada"));
+            }
+        });
+    if response.inner.is_none() {
+        ui.data_mut(|data| data.remove::<String>(filter_id));
+    }
+    response.response.on_hover_text(caption);
+    picked
 }
 
 #[cfg(test)]
@@ -464,6 +959,35 @@ mod tests {
         next.audio_input = None;
         next.audio_output = None;
         assert!(!original.same_audio(&next));
+    }
+
+    #[test]
+    fn changing_resolution_preserves_exact_rate_and_format_when_available() -> Result<()> {
+        let base = Mode {
+            width: 1280,
+            height: 720,
+            packing: Packing::Nv12,
+            rate: Rate::new(60000, 1001)?,
+            color: Color::default(),
+            pixel_aspect: None,
+        };
+        let exact = Mode {
+            width: 1920,
+            height: 1080,
+            ..base.clone()
+        };
+        let rounded = Mode {
+            rate: Rate::new(60, 1)?,
+            ..exact.clone()
+        };
+        let other_format = Mode {
+            packing: Packing::Yuy2,
+            ..exact.clone()
+        };
+        let picked =
+            preferred_variant([&rounded, &other_format, &exact].into_iter(), Some(&base)).unwrap();
+        assert_eq!(profile_mode_key(picked), profile_mode_key(&exact));
+        Ok(())
     }
 
     #[test]

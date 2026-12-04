@@ -208,6 +208,10 @@ impl Monitor {
         self.change(|request| request.enabled = !request.enabled);
     }
 
+    pub fn has_alternate(&self) -> bool {
+        self.has_alternate
+    }
+
     pub fn switch_output(&self) {
         if self.has_alternate {
             self.change(|request| request.alternate = !request.alternate);
@@ -483,7 +487,7 @@ fn open(
     let conversion = if channels != output_channels {
         "mono→stereo"
     } else {
-        "canais preservados"
+        "channels preserved"
     };
     let format = format!(
         "{input_name:?} → {output_name:?}, {rate}→{output_rate} Hz, {channels} {:?} → {output_channels} {:?}, {conversion}, buffers={input_buffer}/{output_buffer} frames",

@@ -89,7 +89,7 @@ pub struct Presenter {
     video: Option<VideoTextures>,
     observed_color: Option<Arc<video::Color>>,
     context: egui::Context,
-    logo: egui::TextureHandle,
+    textures: ui::Textures,
     ui: egui_winit::State,
     cursor_hidden: bool,
     renderer: Renderer,
@@ -150,75 +150,62 @@ struct RenderedIosurface {
 }
 
 pub struct Controls<'a> {
-    pub status: &'a str,
+    pub language: &'a mut crate::i18n::Language,
+    pub session: crate::setup::SessionInfo<'a>,
     pub one_to_one: &'a mut bool,
     pub fullscreen: &'a mut bool,
     pub menu_open: &'a mut bool,
     pub show_picture: bool,
     pub setup: Option<&'a mut crate::setup::Setup>,
     pub mix: Option<&'a mut crate::audio::Mix>,
-    pub change_devices: Option<&'a mut bool>,
+    pub go_home: &'a mut bool,
 }
 
-fn preview_menu(context: &egui::Context, logo: &egui::TextureHandle, controls: &mut Controls<'_>) {
-    let available = context.content_rect().size();
-    let width = (available.x - 72.0).clamp(1.0, 380.0);
-    let height = (available.y - 72.0).max(1.0);
-    let id = egui::Id::unique("preview menu");
-    let modal = egui::Modal::new(id)
-        .area(
-            egui::Modal::default_area(id)
-                .default_size(egui::vec2(width + 42.0, height + 42.0))
-                .fade_in(false),
-        )
-        .frame(ui::panel(20))
-        .backdrop_color(egui::Color32::from_black_alpha(162))
-        .show(context, |ui| {
-            ui.set_max_size(egui::vec2(width, height));
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    ui.set_width(width);
-                    ui.horizontal(|ui| {
-                        ui::logo(ui, logo, 35.0);
-                        ui.heading(egui::RichText::new("Preview controls").size(22.0).strong());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.weak(egui::RichText::new("Esc").monospace());
-                        });
-                    });
-                    ui.add(egui::Label::new(egui::RichText::new(controls.status).weak()).wrap());
-                    ui.separator();
-                    ui.heading("Display");
-                    ui.horizontal_wrapped(|ui| {
-                        ui.selectable_value(controls.one_to_one, false, "Fit");
-                        ui.selectable_value(controls.one_to_one, true, "1:1");
-                        ui.checkbox(controls.fullscreen, "Fullscreen");
-                    });
-                    if let Some(mix) = controls.mix.as_deref_mut() {
-                        ui.separator();
-                        ui.heading("Audio");
-                        ui::draw_mix(ui, mix);
-                    }
-                    #[cfg(target_os = "windows")]
+fn preview_menu(ui: &mut egui::Ui, controls: &mut Controls<'_>) {
+    let lang = *controls.language;
+    let available = (ui.available_height() - 45.0).max(1.0);
+    egui::ScrollArea::vertical()
+        .id_salt("live controls")
+        .min_scrolled_height(1.0)
+        .max_height(available)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui::section(ui, lang.text("IMAGE SCALE", "ESCALA DA IMAGEM"));
+            ui.columns(2, |columns| {
+                for (column, (value, label)) in columns.iter_mut().zip([
+                    (false, lang.text("FIT TO WINDOW", "AJUSTAR")),
+                    (true, lang.text("1:1 PIXELS", "PIXELS 1:1")),
+                ]) {
+                    let button = egui::Button::selectable(*controls.one_to_one == value, label);
+                    if column
+                        .add_sized(egui::vec2(column.available_width(), 36.0), button)
+                        .clicked()
                     {
-                        ui.separator();
-                        crate::diagnostics::controls(ui);
+                        *controls.one_to_one = value;
                     }
-                    ui.separator();
-                    ui.horizontal_wrapped(|ui| {
-                        if let Some(change) = controls.change_devices.as_deref_mut()
-                            && ui.button("Change devices").clicked()
-                        {
-                            *change = true;
-                            ui.close();
-                        }
-                        if ui.add(ui::primary("Resume preview")).clicked() {
-                            ui.close();
-                        }
-                    });
-                });
+                }
+            });
+            ui::toggle(
+                ui,
+                controls.fullscreen,
+                lang.text("Fullscreen", "Tela cheia"),
+                lang,
+            );
+            if let Some(mix) = controls.mix.as_deref_mut() {
+                ui.separator();
+                ui::section(ui, lang.text("AUDIO", "ÁUDIO"));
+                ui::draw_mix(ui, mix, lang);
+            }
         });
-    if modal.should_close() {
+    ui.separator();
+    if ui
+        .add_sized(
+            egui::vec2(ui.available_width(), 30.0),
+            egui::Button::new(lang.text("< HOME SCREEN", "< TELA INICIAL")),
+        )
+        .clicked()
+    {
+        *controls.go_home = true;
         *controls.menu_open = false;
     }
 }
@@ -300,7 +287,7 @@ impl Presenter {
         let pipeline = video_pipeline(&device, config.format);
         let uniforms = video_uniform_buffer(&device);
         let context = egui::Context::default();
-        let logo = ui::configure(&context);
+        let textures = ui::configure(&context);
         let ui = egui_winit::State::new(
             context.clone(),
             egui::ViewportId::ROOT,
@@ -327,7 +314,7 @@ impl Presenter {
             video: None,
             observed_color: None,
             context,
-            logo,
+            textures,
             ui,
             cursor_hidden: false,
             renderer,
@@ -343,6 +330,10 @@ impl Presenter {
         self.hdr_adapter
             .as_ref()
             .map(|adapter| self.surface.display_hdr_info(adapter))
+    }
+
+    pub fn editing_text(&self) -> bool {
+        self.context.text_edit_focused()
     }
 
     pub fn window_event(&mut self, event: &WindowEvent) -> bool {
@@ -463,9 +454,23 @@ impl Presenter {
         let showing_setup = controls.setup.is_some();
         let mut output = self.context.run_ui(ui_input, |ui| {
             if let Some(setup) = controls.setup.as_deref_mut() {
-                ui::startup(ui, |ui| setup.draw(ui, &self.logo));
-            } else if *controls.menu_open {
-                preview_menu(ui.ctx(), &self.logo, &mut controls);
+                let lang = *controls.language;
+                if ui::screen(
+                    ui,
+                    &self.textures,
+                    setup.title(lang),
+                    setup.is_home(),
+                    lang,
+                    |ui| setup.draw(ui, &controls.session, mode, lang),
+                ) {
+                    *controls.language = lang.other();
+                }
+            } else if *controls.menu_open
+                && ui::preview_modal(ui.ctx(), &self.textures, *controls.language, |ui| {
+                    preview_menu(ui, &mut controls)
+                })
+            {
+                *controls.menu_open = false;
             }
         });
         self.ui_repaint_at = output
