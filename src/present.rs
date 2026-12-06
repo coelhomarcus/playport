@@ -797,6 +797,7 @@ fn filter_controls(
         Kind::Sharpen => filters.sharpen != Sharpen::default(),
         Kind::Lcd => filters.lcd != filters.lcd.restored(),
         Kind::Grade => filters.grade != filters.grade.restored(),
+        Kind::Art => filters.art != filters.art.restored(),
     };
     if section_action(
         ui,
@@ -815,6 +816,7 @@ fn filter_controls(
             Kind::Sharpen => filters.sharpen = Sharpen::default(),
             Kind::Lcd => filters.lcd = filters.lcd.restored(),
             Kind::Grade => filters.grade = filters.grade.restored(),
+            Kind::Art => filters.art = filters.art.restored(),
         }
     }
     let options: Vec<_> = Kind::ALL
@@ -831,6 +833,7 @@ fn filter_controls(
         Kind::Crt => crt_controls(ui, &mut filters.crt, mode, display_rate, lang),
         Kind::Lcd => lcd_controls(ui, &mut filters.lcd, region, lang),
         Kind::Grade => grade_controls(ui, &mut filters.grade, region, lut_import, lang),
+        Kind::Art => art_controls(ui, &mut filters.art, region, lang),
         Kind::Sharpen => {
             gap(ui);
             section(ui, lang.text("Sharpen", "Nitidez"));
@@ -1112,6 +1115,140 @@ fn grade_controls(
         ),
         ui::MUTED,
     );
+}
+
+/// The artistic filter's settings: the style, the pixels it works on, and
+/// the style's own options.
+fn art_controls(
+    ui: &mut egui::Ui,
+    art: &mut crate::art::Art,
+    region: Option<[u32; 4]>,
+    lang: crate::i18n::Language,
+) {
+    use crate::art::{Art, Palette, Pattern, Style, Tint};
+    use crate::i18n::Language;
+    use crate::lcd::Columns;
+    use crate::overlay::{dropdown, gap, note, section, section_action, slider, toggle_row};
+    gap(ui);
+    section(ui, lang.text("Style", "Estilo"));
+    let options: Vec<_> = Style::ALL
+        .iter()
+        .map(|style| (style.label(lang), style.detail(lang)))
+        .collect();
+    let current = Style::ALL.iter().position(|s| *s == art.style);
+    if let Some(index) = dropdown(ui, "art style", &options, current.unwrap_or(0)) {
+        art.switch(Style::ALL[index]);
+    }
+    gap(ui);
+    section(ui, lang.text("Game lines", "Linhas do jogo"));
+    let options: Vec<_> = Art::LINES
+        .iter()
+        .map(|lines| (lines.label(lang), lines.detail(lang)))
+        .collect();
+    let current = Art::LINES.iter().position(|l| *l == art.lines);
+    if let Some(index) = dropdown(ui, "art lines", &options, current.unwrap_or(0)) {
+        art.lines = Art::LINES[index];
+    }
+    gap(ui);
+    section(ui, lang.text("Pixels per line", "Pixels por linha"));
+    let options: Vec<_> = Columns::ALL
+        .iter()
+        .map(|columns| (columns.label(lang), columns.detail(lang)))
+        .collect();
+    let current = Columns::ALL.iter().position(|c| *c == art.columns);
+    if let Some(index) = dropdown(ui, "art columns", &options, current.unwrap_or(0)) {
+        art.columns = Columns::ALL[index];
+    }
+    if let Some([_, _, width, height]) = region {
+        let (columns, lines) = art.grid(width, height);
+        note(
+            ui,
+            &match lang {
+                Language::English => format!("Works on {columns} × {lines} pixels."),
+                Language::Portuguese => format!("Atua em {columns} × {lines} pixels."),
+            },
+            ui::MUTED,
+        );
+    }
+
+    gap(ui);
+    let defaults = art.restored();
+    if section_action(
+        ui,
+        lang.text("Fine tuning", "Ajustes finos"),
+        lang.text("Reset", "Zerar"),
+        *art != defaults,
+    ) {
+        *art = defaults;
+    }
+    if matches!(art.style, Style::Cartoon | Style::Posterize | Style::Dither) {
+        slider(
+            ui,
+            &mut art.levels,
+            Art::LEVELS,
+            defaults.levels,
+            lang.text("Tones", "Tons"),
+            |value| value.to_string(),
+        );
+    }
+    if art.style == Style::Cartoon {
+        slider(
+            ui,
+            &mut art.edges,
+            Art::EDGES,
+            defaults.edges,
+            lang.text("Outlines", "Contornos"),
+            |value| format!("{value}%"),
+        );
+    }
+    if art.style == Style::Palette {
+        let options: Vec<_> = Palette::ALL
+            .iter()
+            .map(|palette| (palette.label(lang), palette.detail(lang)))
+            .collect();
+        let current = Palette::ALL.iter().position(|p| *p == art.palette);
+        if let Some(index) = dropdown(ui, "art palette", &options, current.unwrap_or(0)) {
+            art.palette = Palette::ALL[index];
+        }
+        toggle_row(
+            ui,
+            &mut art.dither,
+            lang.text("Dither between colors", "Pontilhar entre as cores"),
+            None,
+        );
+    }
+    if art.style == Style::Dither || (art.style == Style::Palette && art.dither) {
+        let options: Vec<_> = Pattern::ALL
+            .iter()
+            .map(|pattern| (pattern.label(), pattern.detail(lang)))
+            .collect();
+        let current = Pattern::ALL.iter().position(|p| *p == art.pattern);
+        if let Some(index) = dropdown(ui, "art pattern", &options, current.unwrap_or(0)) {
+            art.pattern = Pattern::ALL[index];
+        }
+    }
+    if art.style == Style::Monochrome {
+        let options: Vec<_> = Tint::ALL
+            .iter()
+            .map(|tint| (tint.label(lang), tint.detail(lang)))
+            .collect();
+        let current = Tint::ALL.iter().position(|t| *t == art.tint);
+        if let Some(index) = dropdown(ui, "art tint", &options, current.unwrap_or(0)) {
+            art.tint = Tint::ALL[index];
+        }
+        if art.tint == Tint::Custom {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.add_space(10.0);
+                ui.label(
+                    egui::RichText::new(lang.text("Color", "Cor"))
+                        .size(14.0)
+                        .color(ui::TEXT),
+                );
+                ui.color_edit_button_srgb(&mut art.custom);
+            });
+        }
+    }
 }
 
 /// The CRT filter's settings: the display, how it draws, and fine tuning.

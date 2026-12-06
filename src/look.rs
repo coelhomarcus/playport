@@ -2,13 +2,15 @@
 //! the picture is decoded at the game's own pixels, its color treated
 //! there, then drawn into the window with a pixel grid. The LCD looks use
 //! all of it; color LUTs grade the picture at its own size, or behind a
-//! grid for the retro handheld. The shader is `look.wgsl`; the passes are in
+//! grid for the retro handheld; the artistic filters change its colors at
+//! the game's pixels. The shader is `look.wgsl`; the passes are in
 //! `present/look_pass.rs`.
 
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 
+use crate::art::Art;
 use crate::grade::{Grade, Lut};
 use crate::lcd::Lcd;
 
@@ -18,6 +20,7 @@ pub enum Look {
     Lcd(Lcd),
     /// A color LUT and the table it grades with.
     Grade(Grade, Arc<Lut>),
+    Art(Art),
 }
 
 impl Look {
@@ -27,6 +30,7 @@ impl Look {
         let (columns, lines) = match self {
             Self::Lcd(lcd) => lcd.grid(width, height),
             Self::Grade(grade, _) => grade.grid(width, height),
+            Self::Art(art) => art.grid(width, height),
         };
         (columns.max(1), lines.max(1))
     }
@@ -36,7 +40,7 @@ impl Look {
     pub fn persistence(&self) -> f32 {
         match self {
             Self::Lcd(lcd) => lcd.persistence(),
-            Self::Grade(..) => 0.0,
+            Self::Grade(..) | Self::Art(_) => 0.0,
         }
     }
 
@@ -44,7 +48,7 @@ impl Look {
     pub fn lut(&self) -> Option<&Arc<Lut>> {
         match self {
             Self::Grade(_, lut) => Some(lut),
-            Self::Lcd(_) => None,
+            Self::Lcd(_) | Self::Art(_) => None,
         }
     }
 
@@ -62,6 +66,7 @@ impl Look {
         match self {
             Self::Lcd(lcd) => lcd.write(&mut uniforms),
             Self::Grade(grade, lut) => grade.write(lut, &mut uniforms),
+            Self::Art(art) => art.write(&mut uniforms),
         }
         uniforms
     }
@@ -93,4 +98,14 @@ pub struct Uniforms {
     /// The input range the LUT covers: its low and high ends per channel.
     pub lut_low: [f32; 4],
     pub lut_high: [f32; 4],
+    /// Artistic style (0 none, 1 cartoon, 2 posterize, 3 palette, 4 dither,
+    /// 5 monochrome), tones per channel, outline strength, and how far a
+    /// palette dither spreads.
+    pub art: [f32; 4],
+    /// The monochrome color, gamma encoded.
+    pub tint: [f32; 4],
+    /// Colors in `palette`, the dither pattern's size, then unused.
+    pub palette_size: [f32; 4],
+    /// The limited palette, gamma encoded.
+    pub palette: [[f32; 4]; 16],
 }

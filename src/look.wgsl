@@ -1,6 +1,7 @@
 // The filters that draw the game's own pixels: `grade` treats the color of
-// the picture decoded at one texel per game pixel, through a 3D LUT and the
-// screen's own color, and keeps a share of the previous frame; `draw` draws those pixels into the window with the grid
+// the picture decoded at one texel per game pixel, through a 3D LUT, an
+// artistic style and the screen's own color, and keeps a share of the
+// previous frame; `draw` draws those pixels into the window with the grid
 // of an LCD between them. Colors between the passes are linear light.
 struct Look {
     // Picture rectangle in the target: left, top, width, height.
@@ -25,6 +26,16 @@ struct Look {
     // The input range the LUT covers: its low and high ends per channel.
     lut_low: vec4f,
     lut_high: vec4f,
+    // Artistic style (0 none, 1 cartoon, 2 posterize, 3 palette, 4 dither,
+    // 5 monochrome), tones per channel, outline strength, and how far a
+    // palette dither spreads.
+    art: vec4f,
+    // The monochrome color, gamma encoded.
+    tint: vec4f,
+    // Colors in `palette`, the dither pattern's size, then unused.
+    palette_size: vec4f,
+    // The limited palette, gamma encoded.
+    palette: array<vec4f, 16>,
 };
 @group(0) @binding(0) var decoded: texture_2d<f32>;
 @group(0) @binding(1) var history: texture_2d<f32>;
@@ -114,11 +125,100 @@ fn graded(rgb: vec3f) -> vec3f {
     return mix(rgb, color, look.lut.x);
 }
 
+// The ordered dither threshold of a pixel, from 0 to 1, in a Bayer matrix
+// `size` pixels a side. Each bit of the position adds a digit of the 2 × 2
+// matrix, the lowest bits the most significant.
+fn bayer(cell: vec2i, size: u32) -> f32 {
+    let at = vec2u(cell) % size;
+    var value = 0u;
+    for (var bit = 1u; bit < size; bit *= 2u) {
+        let x = u32((at.x & bit) != 0u);
+        let y = u32((at.y & bit) != 0u);
+        value = value * 4u + (((x ^ y) << 1u) | y);
+    }
+    return (f32(value) + 0.5) / f32(size * size);
+}
+
+// Each channel rounded to `levels` tones, moved by `offset` before it is
+// rounded down: 0.5 rounds to the nearest tone, a dither threshold picks
+// between the two nearest.
+fn quantize(rgb: vec3f, levels: f32, offset: f32) -> vec3f {
+    let steps = levels - 1.0;
+    return clamp(floor(rgb * steps + offset), vec3f(0.0), vec3f(steps)) / steps;
+}
+
+// The palette color nearest to `rgb`, weighting green most, as the eye
+// does.
+fn nearest(rgb: vec3f) -> vec3f {
+    var best = look.palette[0].rgb;
+    var best_distance = 1e9;
+    let count = u32(look.palette_size.x);
+    for (var index = 0u; index < count; index++) {
+        let color = look.palette[index].rgb;
+        let difference = (rgb - color) * vec3f(0.30, 0.59, 0.11);
+        let distance = dot(difference, rgb - color);
+        if distance < best_distance {
+            best_distance = distance;
+            best = color;
+        }
+    }
+    return best;
+}
+
+// The brightness of the game pixel `offset` from `cell`, held inside the
+// picture.
+fn level(cell: vec2i, offset: vec2i) -> f32 {
+    let last = vec2i(textureDimensions(decoded)) - 1;
+    let rgb = textureLoad(decoded, clamp(cell + offset, vec2i(0), last), 0).rgb;
+    return luma(clamp(rgb, vec3f(0.0), vec3f(1.0)));
+}
+
+// How much brightness changes around a game pixel: a Sobel filter over the
+// three by three pixels around it.
+fn edge(cell: vec2i) -> f32 {
+    let top_left = level(cell, vec2i(-1, -1));
+    let top = level(cell, vec2i(0, -1));
+    let top_right = level(cell, vec2i(1, -1));
+    let left = level(cell, vec2i(-1, 0));
+    let right = level(cell, vec2i(1, 0));
+    let bottom_left = level(cell, vec2i(-1, 1));
+    let bottom = level(cell, vec2i(0, 1));
+    let bottom_right = level(cell, vec2i(1, 1));
+    let x = top_right + 2.0 * right + bottom_right - top_left - 2.0 * left - bottom_left;
+    let y = bottom_left + 2.0 * bottom + bottom_right - top_left - 2.0 * top - top_right;
+    return length(vec2f(x, y));
+}
+
+// The artistic style's color, gamma encoded in and out.
+fn styled(rgb: vec3f, cell: vec2i) -> vec3f {
+    let style = u32(look.art.x);
+    let levels = look.art.y;
+    if style == 1u {
+        // Flat color, darkened along the edges it finds.
+        let outline = smoothstep(0.15, 0.45, edge(cell)) * look.art.z;
+        return quantize(rgb, levels, 0.5) * (1.0 - outline);
+    }
+    if style == 2u {
+        return quantize(rgb, levels, 0.5);
+    }
+    let threshold = bayer(cell, u32(look.palette_size.y));
+    if style == 3u {
+        return nearest(clamp(rgb + (threshold - 0.5) * look.art.w, vec3f(0.0), vec3f(1.0)));
+    }
+    if style == 4u {
+        return quantize(rgb, levels, threshold);
+    }
+    if style == 5u {
+        return look.tint.rgb * luma(rgb);
+    }
+    return rgb;
+}
+
 @fragment
 fn grade(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let cell = vec2i(floor(position.xy));
     let rgb = clamp(textureLoad(decoded, cell, 0).rgb, vec3f(0.0), vec3f(1.0));
-    var color = to_linear(screen_color(graded(rgb)));
+    var color = to_linear(screen_color(styled(graded(rgb), cell)));
     // A slow panel keeps part of what it showed before.
     let keep = select(look.screen.w, 0.0, look.options.z != 0.0);
     if keep > 0.0 {

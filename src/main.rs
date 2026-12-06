@@ -21,6 +21,7 @@ macro_rules! out {
     }};
 }
 
+mod art;
 mod audio;
 mod awake;
 mod capture;
@@ -141,8 +142,8 @@ const HELP: &str = "PlayPort — video diagnostics
   playport [--setup] [--profile file]
   playport --list
   playport --list-audio
-  playport --capture <device> <mode> [--preview-p010|--capture-hdr pq|hlg] [--seconds N] [--report file] [--hide-controls] [--crt arcade|tube|pvm] [--crt-signal rgb|s-video|composite] [--crt-scan] [--lcd gb|pocket|gbc|gba|lcd] [--lut preset|file.cube] [--sharpen 0-100] [--resample nearest|bilinear|bicubic|lanczos|xbrz|scalefx|fsr]
-  playport --synthetic [nv12|yuy2|uyvy|mjpeg|p010|hdr-pq|hdr-hlg|signal|reconnect] [--seconds N] [--report file] [--hide-controls] [--crt arcade|tube|pvm] [--crt-signal rgb|s-video|composite] [--crt-scan] [--lcd gb|pocket|gbc|gba|lcd] [--lut preset|file.cube] [--sharpen 0-100] [--resample nearest|bilinear|bicubic|lanczos|xbrz|scalefx|fsr]
+  playport --capture <device> <mode> [--preview-p010|--capture-hdr pq|hlg] [--seconds N] [--report file] [--hide-controls] [--crt arcade|tube|pvm] [--crt-signal rgb|s-video|composite] [--crt-scan] [--lcd gb|pocket|gbc|gba|lcd] [--lut preset|file.cube] [--art cartoon|posterize|palette|dither|mono] [--sharpen 0-100] [--resample nearest|bilinear|bicubic|lanczos|xbrz|scalefx|fsr]
+  playport --synthetic [nv12|yuy2|uyvy|mjpeg|p010|hdr-pq|hdr-hlg|signal|reconnect] [--seconds N] [--report file] [--hide-controls] [--crt arcade|tube|pvm] [--crt-signal rgb|s-video|composite] [--crt-scan] [--lcd gb|pocket|gbc|gba|lcd] [--lut preset|file.cube] [--art cartoon|posterize|palette|dither|mono] [--sharpen 0-100] [--resample nearest|bilinear|bicubic|lanczos|xbrz|scalefx|fsr]
 
 Optional preview audio
   --audio-input ID|default --audio-output ID|default
@@ -222,6 +223,7 @@ fn parse_args() -> Result<Command> {
     let mut sharpen = None;
     let mut lcd = None;
     let mut lut = None;
+    let mut art = None;
     let mut picture = picture::Picture::default();
     let mut preview_p010 = false;
     let mut sdr_surface_10bit = false;
@@ -272,6 +274,14 @@ fn parse_args() -> Result<Command> {
                         }
                     }
                 });
+            }
+            "--art" => {
+                art = Some(
+                    args.next()
+                        .as_deref()
+                        .and_then(art::Style::parse)
+                        .context("--art requires cartoon, posterize, palette, dither or mono")?,
+                );
             }
             "--lcd" => {
                 lcd = Some(
@@ -411,10 +421,16 @@ fn parse_args() -> Result<Command> {
             + u8::from(crt.enabled())
             + u8::from(lcd.is_some())
             + u8::from(lut.is_some())
+            + u8::from(art.is_some())
             <= 1,
-        "--sharpen, --crt, --lcd and --lut are different filters; choose one"
+        "--sharpen, --crt, --lcd, --lut and --art are different filters; choose one"
     );
     let filters = match (sharpen, lcd) {
+        _ if let Some(style) = art => filter::Filters {
+            kind: filter::Kind::Art,
+            art: art::Art::for_style(style),
+            ..filter::Filters::default()
+        },
         _ if let Some(grade) = lut => filter::Filters {
             kind: filter::Kind::Grade,
             grade,

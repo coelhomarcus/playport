@@ -1721,3 +1721,87 @@ fn gpu_lut_grades_by_strength_and_domain() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "requires a physical DX12 adapter"]
+fn gpu_artistic_styles_change_color_their_own_way() -> Result<()> {
+    use crate::art::{Art, Palette, Pattern, Style, Tint};
+    use crate::look::Look;
+    let mut rig = LookRig::new()?;
+    let art = |style| Art {
+        lines: crate::lcd::Lines::Source,
+        ..Art::for_style(style)
+    };
+    // Posterize to two tones rounds each gray to black or white.
+    let two = Look::Art(Art {
+        levels: 2,
+        ..art(Style::Posterize)
+    });
+    ensure!(rig.frame(&two, &[100; 64])?[17][17] == [0; 3], "dark gray");
+    ensure!(
+        rig.frame(&two, &[160; 64])?[17][17] == [255; 3],
+        "light gray"
+    );
+
+    // Middle gray dithered to two tones with a 2 × 2 pattern: half of the
+    // pixels white, in a checkerboard.
+    let dither = Look::Art(Art {
+        pattern: Pattern::Two,
+        ..art(Style::Dither)
+    });
+    let rows = rig.frame(&dither, &[128; 64])?;
+    let cells: Vec<u8> = (0..8)
+        .flat_map(|y| (0..8).map(move |x| (x, y)))
+        .map(|(x, y)| rows[y * 4 + 2][x * 4 + 2][0])
+        .collect();
+    ensure!(
+        cells.iter().all(|&c| c == 0 || c == 255)
+            && cells.iter().filter(|&&c| c == 255).count() == 32,
+        "dither {cells:?}"
+    );
+    ensure!(
+        cells[0] != cells[1] && cells[0] != cells[8],
+        "not a checkerboard"
+    );
+
+    // Red takes the nearest CGA color, magenta.
+    let (luma, chroma) = nv12(8, 8, |_, _| [255, 0, 0]);
+    let cga = Look::Art(Art {
+        palette: Palette::Cga,
+        dither: false,
+        ..art(Style::Palette)
+    });
+    let magenta = rig.draw(&cga, &luma, &chroma, (32, 32))?[17][17];
+    ensure!(
+        magenta[0] >= 253 && magenta[1].abs_diff(85) <= 2 && magenta[2] >= 253,
+        "palette {magenta:?}"
+    );
+
+    // White on an amber monochrome screen is the amber itself.
+    let amber = Look::Art(Art {
+        tint: Tint::Amber,
+        ..art(Style::Monochrome)
+    });
+    let color = rig.frame(&amber, &[255; 64])?[17][17];
+    let expected = Art {
+        tint: Tint::Amber,
+        ..Art::default()
+    }
+    .tint_color()
+    .map(|c| (c * 255.0).round() as u8);
+    ensure!(
+        color.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 2),
+        "amber {color:?}, expected {expected:?}"
+    );
+
+    // A cartoon outlines an edge and leaves flat areas alone.
+    let edge: [u8; 64] = std::array::from_fn(|i| if i % 8 < 4 { 0 } else { 255 });
+    let rows = rig.frame(&Look::Art(art(Style::Cartoon)), &edge)?;
+    let outline = rows[17][17][0];
+    let flat = rows[17][29][0];
+    ensure!(
+        flat == 255 && outline < 120,
+        "outline {outline}, flat {flat}"
+    );
+    Ok(())
+}

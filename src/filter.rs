@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::art::Art;
 use crate::crt::{Crt, Preset};
 use crate::grade::Grade;
 use crate::i18n::Language;
@@ -23,10 +24,19 @@ pub enum Kind {
     Lcd,
     /// A 3D color LUT: a built-in preset or a `.cube` file.
     Grade,
+    /// Cartoon, posterize, palettes, dithering and monochrome.
+    Art,
 }
 
 impl Kind {
-    pub const ALL: [Self; 5] = [Self::None, Self::Crt, Self::Lcd, Self::Grade, Self::Sharpen];
+    pub const ALL: [Self; 6] = [
+        Self::None,
+        Self::Crt,
+        Self::Lcd,
+        Self::Grade,
+        Self::Art,
+        Self::Sharpen,
+    ];
 
     pub fn label(self, lang: Language) -> &'static str {
         match self {
@@ -35,6 +45,7 @@ impl Kind {
             Self::Sharpen => lang.text("Sharpen", "Nitidez"),
             Self::Lcd => lang.text("LCD and handheld", "LCD e portátil"),
             Self::Grade => lang.text("Color LUT", "LUT de cor"),
+            Self::Art => lang.text("Artistic", "Artístico"),
         }
     }
 
@@ -51,6 +62,10 @@ impl Kind {
                 "Telas de Game Boy, grade de LCD",
             ),
             Self::Grade => lang.text("Presets and .cube files", "Predefinições e arquivos .cube"),
+            Self::Art => lang.text(
+                "Cartoon, palettes, dithering",
+                "Desenho, paletas, pontilhado",
+            ),
         }
     }
 }
@@ -63,6 +78,7 @@ pub enum Choice {
     Crt(Preset),
     Lcd(crate::lcd::Screen),
     Grade(crate::grade::Preset),
+    Art(crate::art::Style),
     Sharpen,
 }
 
@@ -72,6 +88,7 @@ impl Choice {
         all.extend(Preset::DISPLAYS.map(Self::Crt));
         all.extend(crate::lcd::Screen::ALL.map(Self::Lcd));
         all.extend(crate::grade::Preset::ALL.map(Self::Grade));
+        all.extend(crate::art::Style::ALL.map(Self::Art));
         all.push(Self::Sharpen);
         all
     }
@@ -82,6 +99,7 @@ impl Choice {
             Self::Crt(preset) => format!("CRT · {}", preset.label(lang)),
             Self::Lcd(screen) => format!("LCD · {}", screen.label(lang)),
             Self::Grade(preset) => format!("LUT · {}", preset.label(lang)),
+            Self::Art(style) => format!("{} · {}", Kind::Art.label(lang), style.label(lang)),
             Self::Sharpen => Kind::Sharpen.label(lang).to_owned(),
         }
     }
@@ -93,6 +111,7 @@ impl Choice {
             Kind::Crt => Self::Crt(filters.crt.preset),
             Kind::Lcd => Self::Lcd(filters.lcd.screen),
             Kind::Grade => Self::Grade(filters.grade.preset),
+            Kind::Art => Self::Art(filters.art.style),
             Kind::Sharpen => Self::Sharpen,
         }
     }
@@ -112,6 +131,10 @@ impl Choice {
             Self::Grade(preset) => {
                 filters.kind = Kind::Grade;
                 filters.grade.preset = preset;
+            }
+            Self::Art(style) => {
+                filters.kind = Kind::Art;
+                filters.art.switch(style);
             }
             Self::Sharpen => filters.kind = Kind::Sharpen,
         }
@@ -150,6 +173,7 @@ pub struct Filters {
     pub sharpen: Sharpen,
     pub lcd: Lcd,
     pub grade: Grade,
+    pub art: Art,
     /// Saves screenshots without the filter.
     pub plain_screenshots: bool,
 }
@@ -165,6 +189,7 @@ impl Default for Filters {
             sharpen: Sharpen::default(),
             lcd: Lcd::default(),
             grade: Grade::default(),
+            art: Art::default(),
             plain_screenshots: false,
         }
     }
@@ -204,6 +229,7 @@ impl Filters {
                 .lut()
                 .ok()
                 .map(|lut| Look::Grade(self.grade.clone(), lut)),
+            Kind::Art => Some(Look::Art(self.art)),
             Kind::None | Kind::Crt | Kind::Sharpen => None,
         }
     }
@@ -270,6 +296,8 @@ mod tests {
         // A LUT file that cannot be read draws nothing of its own.
         filters.grade.preset = crate::grade::Preset::File;
         assert!(filters.active_look().is_none() && !filters.draws_picture());
+        filters.kind = Kind::Art;
+        assert!(matches!(filters.active_look(), Some(Look::Art(art)) if art == filters.art));
         let json = serde_json::to_string(&filters).unwrap();
         assert_eq!(serde_json::from_str::<Filters>(&json).unwrap(), filters);
         assert_eq!(
@@ -295,6 +323,7 @@ mod tests {
         assert_eq!(filters.sharpen.amount, 20);
         assert_eq!(filters.lcd, Lcd::default());
         assert_eq!(filters.grade, Grade::default());
+        assert_eq!(filters.art, Art::default());
         assert!(filters.plain_screenshots);
     }
 }
