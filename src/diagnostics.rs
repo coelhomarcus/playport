@@ -102,38 +102,55 @@ fn load_preference() -> Result<bool> {
     }
 }
 
-pub fn controls(ui: &mut egui::Ui, lang: crate::i18n::Language) {
-    let mut requested = STATE.read().unwrap().requested;
-    ui.horizontal_wrapped(|ui| {
-        if ui
-            .checkbox(
-                &mut requested,
-                lang.text("Record diagnostics log", "Gravar registro de diagnóstico"),
-            )
-            .changed()
-        {
-            set_requested(requested);
-        }
+/// The diagnostics settings on the home screen's Startup page.
+pub fn home(ui: &mut egui::Ui, lang: crate::i18n::Language, on_off: [&str; 2]) {
+    let (mut requested, path, issue) = {
         let state = STATE.read().unwrap();
-        if let Some(path) = &state.last_path
-            && ui
-                .button(lang.text("Copy diagnostics log path", "Copiar caminho do registro"))
-                .on_hover_text(path.to_string_lossy())
-                .clicked()
-        {
-            ui.ctx().copy_text(path.to_string_lossy().into_owned());
-        }
-    });
-    if let Some(issue) = &STATE.read().unwrap().issue {
-        let warning = egui::RichText::new(
-            issue
-                .lines()
-                .map(|line| lang.status(line))
-                .collect::<Vec<_>>()
-                .join("\n"),
+        (
+            state.requested,
+            state.last_path.clone(),
+            state.issue.clone(),
         )
-        .color(ui.visuals().warn_fg_color);
-        ui.add(egui::Label::new(warning).wrap());
+    };
+    if let Some(issue) = issue {
+        for line in issue.lines() {
+            crate::home::notice(ui, &lang.status(line), true);
+        }
+    }
+    let copy = crate::home::card(
+        ui,
+        lang.text("Diagnostics", "Diagnóstico"),
+        Some((lang.text("Copy log path", "Copiar caminho"), path.is_some())),
+        |ui| {
+            if crate::home::switch(
+                ui,
+                "diagnostics",
+                lang.text("Record diagnostics log", "Gravar registro de diagnóstico"),
+                Some(lang.text(
+                    "Writes a log beside the executable to attach to a bug report.",
+                    "Grava um registro ao lado do executável para anexar a um relato de problema.",
+                )),
+                &mut requested,
+                on_off,
+                true,
+            ) {
+                set_requested(requested);
+            }
+            let name = path
+                .as_deref()
+                .and_then(|path| path.file_name())
+                .map(|name| name.to_string_lossy().into_owned());
+            crate::home::value(
+                ui,
+                lang.text("Current log", "Registro atual"),
+                None,
+                name.as_deref().unwrap_or(lang.text("None", "Nenhum")),
+                name.is_none(),
+            );
+        },
+    );
+    if copy && let Some(path) = path {
+        ui.ctx().copy_text(path.to_string_lossy().into_owned());
     }
 }
 

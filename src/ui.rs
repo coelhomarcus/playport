@@ -1,6 +1,6 @@
 use egui::{
     Color32, CornerRadius, FontFamily, FontId, Painter, Rect, RichText, Shape, Stroke, StrokeKind,
-    Vec2, vec2,
+    vec2,
 };
 
 pub const BG: Color32 = Color32::from_rgb(14, 16, 20);
@@ -117,24 +117,6 @@ pub fn configure(ctx: &egui::Context) {
     });
 }
 
-/// A down chevron for lists, turned right when `openness` is 0, as in a
-/// collapsed section. The pause menu uses the same shape.
-pub fn paint_chevron(painter: &Painter, center: egui::Pos2, openness: f32, color: Color32) {
-    let angle = (1.0 - openness) * -std::f32::consts::FRAC_PI_2;
-    let rotate = |v: Vec2| {
-        let (sin, cos) = angle.sin_cos();
-        center + vec2(v.x * cos - v.y * sin, v.x * sin + v.y * cos)
-    };
-    painter.add(Shape::line(
-        vec![
-            rotate(vec2(-5.0, -2.5)),
-            rotate(vec2(0.0, 2.5)),
-            rotate(vec2(5.0, -2.5)),
-        ],
-        Stroke::new(1.8, color),
-    ));
-}
-
 /// Inter is a variable font, so weights are axis coordinates rather than separate faces.
 pub fn text(value: impl Into<String>, size: f32, weight: f32) -> RichText {
     RichText::new(value).size(size).variation("wght", weight)
@@ -149,7 +131,6 @@ pub enum Icon {
     Keyboard,
     Sliders,
     Home,
-    Refresh,
     Play,
     Fullscreen,
     Close,
@@ -249,10 +230,6 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
             (9.0, 20.0),
             (3.0, 20.0),
         ]),
-        Icon::Refresh => {
-            arc((12.0, 12.0), 7.5, 40.0, 330.0);
-            line(&[(19.5, 3.5), (19.5, 8.5), (14.5, 8.5)]);
-        }
         Icon::Play => {
             painter.add(Shape::convex_polygon(
                 vec![at(7.0, 4.5), at(19.5, 12.0), at(7.0, 19.5)],

@@ -28,6 +28,7 @@ mod clock;
 mod crt;
 mod diagnostics;
 mod filter;
+mod home;
 mod hotplug;
 mod i18n;
 mod layout;
