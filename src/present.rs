@@ -186,6 +186,8 @@ pub struct Controls<'a> {
     pub scaling: &'a mut Scaling,
     pub crt: &'a mut crate::crt::Crt,
     pub picture: &'a mut Picture,
+    /// Where the menu's tool windows are, saved between sessions.
+    pub layout: &'a mut crate::layout::Layout,
     pub fullscreen: &'a mut bool,
     pub menu_open: &'a mut bool,
     pub show_picture: bool,
@@ -203,19 +205,111 @@ pub struct Controls<'a> {
 }
 
 /// The tool windows of the pause overlay, in taskbar order.
-const TOOLS: usize = 5;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tool {
+    Display,
+    Picture,
+    Crt,
+    Audio,
+    Signal,
+    Performance,
+    Shortcuts,
+}
 
-/// The performance window is narrow while pinned, like a frame counter.
-const PINNED_PERFORMANCE_WIDTH: f32 = 250.0;
+impl Tool {
+    const ALL: [Self; 7] = [
+        Self::Display,
+        Self::Picture,
+        Self::Crt,
+        Self::Audio,
+        Self::Signal,
+        Self::Performance,
+        Self::Shortcuts,
+    ];
 
-fn tool_name(index: usize, lang: crate::i18n::Language) -> (ui::Icon, &'static str) {
-    use ui::Icon;
-    match index {
-        0 => (Icon::Display, lang.text("Display", "Exibição")),
-        1 => (Icon::Audio, lang.text("Audio", "Áudio")),
-        2 => (Icon::Signal, lang.text("Signal", "Sinal")),
-        3 => (Icon::Keyboard, lang.text("Shortcuts", "Atalhos")),
-        _ => (Icon::Gauge, lang.text("Performance", "Desempenho")),
+    fn index(self) -> usize {
+        Self::ALL.iter().position(|tool| *tool == self).unwrap_or(0)
+    }
+
+    /// The name the saved layout uses.
+    fn key(self) -> &'static str {
+        match self {
+            Self::Display => "display",
+            Self::Picture => "picture",
+            Self::Crt => "crt",
+            Self::Audio => "audio",
+            Self::Signal => "signal",
+            Self::Performance => "performance",
+            Self::Shortcuts => "shortcuts",
+        }
+    }
+
+    /// Windows that change the picture, which stays sharp while they are open.
+    fn adjusts_picture(self) -> bool {
+        matches!(self, Self::Display | Self::Picture | Self::Crt)
+    }
+
+    /// The key that opens the window while the menu is open: 1 to 7.
+    fn shortcut(self) -> (egui::Key, &'static str) {
+        use egui::Key;
+        match self {
+            Self::Display => (Key::Num1, "1"),
+            Self::Picture => (Key::Num2, "2"),
+            Self::Crt => (Key::Num3, "3"),
+            Self::Audio => (Key::Num4, "4"),
+            Self::Signal => (Key::Num5, "5"),
+            Self::Performance => (Key::Num6, "6"),
+            Self::Shortcuts => (Key::Num7, "7"),
+        }
+    }
+
+    /// The window's saved state. Only Display is open by default.
+    fn state(self, layout: &mut crate::layout::Layout) -> &mut crate::layout::WindowLayout {
+        layout.window(self.key(), self == Self::Display)
+    }
+
+    fn id(self, layout: &crate::layout::Layout) -> egui::Id {
+        crate::overlay::window_id(self.index(), layout.generation)
+    }
+
+    fn name(self, lang: crate::i18n::Language) -> (ui::Icon, &'static str) {
+        use ui::Icon;
+        match self {
+            Self::Display => (Icon::Display, lang.text("Display", "Exibição")),
+            Self::Picture => (Icon::Sliders, lang.text("Picture", "Imagem")),
+            Self::Crt => (Icon::Tube, "CRT"),
+            Self::Audio => (Icon::Audio, lang.text("Audio", "Áudio")),
+            Self::Signal => (Icon::Signal, lang.text("Signal", "Sinal")),
+            Self::Performance => (Icon::Gauge, lang.text("Performance", "Desempenho")),
+            Self::Shortcuts => (Icon::Keyboard, lang.text("Shortcuts", "Atalhos")),
+        }
+    }
+
+    /// The width a window opens with. The frame counter starts narrow.
+    fn width(self) -> f32 {
+        match self {
+            Self::Performance => 300.0,
+            _ => crate::overlay::WINDOW_WIDTH,
+        }
+    }
+
+    /// Where the window opens the first time, as its top-left corner. Windows
+    /// that are often open together start apart.
+    fn position(self, area: egui::Rect) -> egui::Pos2 {
+        let width = self.width().min(area.width() - 8.0);
+        let top = area.top() + 8.0;
+        let left = area.left() + 8.0;
+        let right = area.right() - width - 8.0;
+        let center = area.center().x - width / 2.0;
+        match self {
+            Self::Display => egui::pos2(center, top),
+            Self::Picture => egui::pos2(left, top),
+            Self::Crt => egui::pos2(right, top),
+            Self::Audio => egui::pos2(right, top + 48.0),
+            Self::Signal => egui::pos2(left, top + 48.0),
+            Self::Performance => egui::pos2(right, top),
+            Self::Shortcuts => egui::pos2(center + 36.0, top + 48.0),
+        }
     }
 }
 
@@ -319,16 +413,65 @@ fn performance_content(
     );
 }
 
-/// Aspect, crop, color and deinterlacing controls in the display window.
-fn picture_controls(
+/// The display window: how the picture is scaled, shaped, cropped and
+/// deinterlaced.
+fn display_controls(
     ui: &mut egui::Ui,
+    scaling: &mut Scaling,
     picture: &mut Picture,
     mode: Option<&Mode>,
     lang: crate::i18n::Language,
-) {
+) -> bool {
     use crate::overlay::{dropdown, section, section_action, slider, toggle_row};
-    use crate::picture::{Adjust, Aspect, Crop, Deinterlace};
+    use crate::picture::{Aspect, Crop, Deinterlace};
 
+    // Everything but the colors, which have their own window.
+    let defaults = Picture {
+        adjust: picture.adjust,
+        ..Picture::default()
+    };
+    if section_action(
+        ui,
+        lang.text("Scale", "Escala"),
+        lang.text("Restore defaults", "Restaurar padrão"),
+        *scaling != Scaling::Fit || *picture != defaults,
+    ) {
+        *scaling = Scaling::Fit;
+        *picture = defaults;
+    }
+    let modes = [Scaling::Fit, Scaling::Stretch, Scaling::Native];
+    if let Some(index) = dropdown(
+        ui,
+        "scale",
+        &[
+            (
+                lang.text("Fit", "Ajustar"),
+                lang.text(
+                    "Fills the window and keeps the aspect ratio.",
+                    "Ocupa a janela mantendo a proporção.",
+                ),
+            ),
+            (
+                lang.text("Stretch", "Esticar"),
+                lang.text(
+                    "Fills the whole window and ignores the aspect ratio.",
+                    "Ocupa a janela inteira e ignora a proporção.",
+                ),
+            ),
+            (
+                lang.text("1:1 pixels", "Pixels 1:1"),
+                lang.text(
+                    "One source pixel per screen pixel. Large frames are cropped.",
+                    "Um pixel da fonte por pixel da tela. Quadros grandes são cortados.",
+                ),
+            ),
+        ],
+        modes.iter().position(|mode| mode == scaling).unwrap_or(0),
+    ) {
+        *scaling = modes[index];
+    }
+
+    crate::overlay::gap(ui);
     section(ui, lang.text("Aspect ratio", "Proporção"));
     let options: Vec<_> = Aspect::ALL
         .iter()
@@ -340,48 +483,140 @@ fn picture_controls(
     }
 
     crate::overlay::gap(ui);
-    if section_action(
+    let crop_top = ui.cursor().top();
+    // Linked, one slider crops both sides and another the top and bottom,
+    // which is what most consoles need. It starts linked when the saved
+    // crop is even.
+    let linked_id = egui::Id::unique("display crop linked");
+    let crop = &mut picture.crop;
+    let mut linked = ui
+        .data(|d| d.get_temp(linked_id))
+        .unwrap_or(crop.left == crop.right && crop.top == crop.bottom);
+    let (reset, toggled) = crate::overlay::section_tools(
         ui,
         lang.text("Overscan crop", "Recorte de bordas"),
-        lang.text("Reset", "Zerar"),
-        picture.crop != Crop::default(),
-    ) {
-        picture.crop = Crop::default();
+        (*crop != Crop::default()).then_some(lang.text("Reset", "Zerar")),
+        Some(crate::overlay::SectionToggle {
+            on: ui::Icon::Link,
+            off: ui::Icon::Unlink,
+            label: if linked {
+                lang.text("Crop each side on its own", "Cortar cada lado separado")
+            } else {
+                lang.text("Crop opposite sides alike", "Cortar lados opostos igual")
+            },
+            active: linked,
+        }),
+    );
+    if reset {
+        *crop = Crop::default();
     }
-    let (width, height) = mode.map_or((720, 480), |mode| (mode.width, mode.height));
-    let pixels = |value: i32| format!("{value} px");
-    for (side, label, length) in [
-        (&mut picture.crop.left, lang.text("Left", "Esquerda"), width),
-        (
-            &mut picture.crop.right,
-            lang.text("Right", "Direita"),
-            width,
-        ),
-        (&mut picture.crop.top, lang.text("Top", "Topo"), height),
-        (
-            &mut picture.crop.bottom,
-            lang.text("Bottom", "Base"),
-            height,
-        ),
-    ] {
-        let limit = Crop::limit(length) as i32;
-        let mut value = (*side as i32).min(limit);
-        if slider(ui, &mut value, 0..=limit, 0, label, pixels) {
-            *side = value as u32;
+    if toggled {
+        linked = !linked;
+        if linked {
+            // Keep the larger cut, so no border comes back.
+            crop.left = crop.left.max(crop.right);
+            crop.right = crop.left;
+            crop.top = crop.top.max(crop.bottom);
+            crop.bottom = crop.top;
         }
     }
+    ui.data_mut(|d| d.insert_temp(linked_id, linked));
+    let (width, height) = mode.map_or((720, 480), |mode| (mode.width, mode.height));
+    let pixels = |value: i32| format!("{value} px");
+    if linked {
+        for (first, second, label, length) in [
+            (
+                &mut crop.left,
+                &mut crop.right,
+                lang.text("Sides", "Laterais"),
+                width,
+            ),
+            (
+                &mut crop.top,
+                &mut crop.bottom,
+                lang.text("Top and bottom", "Topo e base"),
+                height,
+            ),
+        ] {
+            let limit = Crop::limit(length) as i32;
+            let mut value = (*first as i32).min(limit);
+            if slider(ui, &mut value, 0..=limit, 0, label, pixels) {
+                *first = value as u32;
+                *second = value as u32;
+            }
+        }
+    } else {
+        for (side, label, length) in [
+            (&mut crop.left, lang.text("Left", "Esquerda"), width),
+            (&mut crop.right, lang.text("Right", "Direita"), width),
+            (&mut crop.top, lang.text("Top", "Topo"), height),
+            (&mut crop.bottom, lang.text("Bottom", "Base"), height),
+        ] {
+            let limit = Crop::limit(length) as i32;
+            let mut value = (*side as i32).min(limit);
+            if slider(ui, &mut value, 0..=limit, 0, label, pixels) {
+                *side = value as u32;
+            }
+        }
+    }
+    // Pointing at the crop, or dragging one of its sliders, shows the whole
+    // frame with the crop drawn over it.
+    let crop_rect =
+        egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), crop_top..=ui.cursor().top());
+    let crop_guide = ui.rect_contains_pointer(crop_rect)
+        || ui.input(|input| {
+            input.pointer.primary_down()
+                && input
+                    .pointer
+                    .press_origin()
+                    .is_some_and(|origin| crop_rect.contains(origin))
+        });
 
     crate::overlay::gap(ui);
+    section(ui, lang.text("Deinterlacing", "Desentrelaçamento"));
+    let options: Vec<_> = Deinterlace::ALL
+        .iter()
+        .map(|mode| (mode.label(lang), mode.detail(lang)))
+        .collect();
+    let current = Deinterlace::ALL
+        .iter()
+        .position(|d| *d == picture.deinterlace);
+    if let Some(index) = dropdown(ui, "deinterlace", &options, current.unwrap_or(0)) {
+        picture.deinterlace = Deinterlace::ALL[index];
+    }
+    if picture.deinterlace == Deinterlace::Bob {
+        ui.add_space(6.0);
+        toggle_row(
+            ui,
+            &mut picture.bottom_field_first,
+            lang.text("Bottom field first", "Campo inferior primeiro"),
+            Some(lang.text(
+                "Switch it if the picture shakes",
+                "Troque se a imagem tremer",
+            )),
+        );
+    }
+    crop_guide
+}
+
+/// The picture window: brightness, contrast, saturation and gamma.
+fn color_controls(
+    ui: &mut egui::Ui,
+    adjust: &mut crate::picture::Adjust,
+    lang: crate::i18n::Language,
+) {
+    use crate::overlay::{note, section_action, slider};
+    use crate::picture::Adjust;
+
     if section_action(
         ui,
-        lang.text("Picture", "Imagem"),
+        lang.text("Color", "Cor"),
         lang.text("Restore defaults", "Restaurar padrão"),
-        picture.adjust != Adjust::default(),
+        *adjust != Adjust::default(),
     ) {
-        picture.adjust = Adjust::default();
+        *adjust = Adjust::default();
     }
     let defaults = Adjust::default();
-    let adjust = &mut picture.adjust;
     slider(
         ui,
         &mut adjust.brightness,
@@ -415,161 +650,35 @@ fn picture_controls(
         |value| format!("{:.2}", value as f32 / 100.0),
     );
 
-    crate::overlay::gap(ui);
-    section(ui, lang.text("Deinterlacing", "Desentrelaçamento"));
-    let options: Vec<_> = Deinterlace::ALL
-        .iter()
-        .map(|mode| (mode.label(lang), mode.detail(lang)))
-        .collect();
-    let current = Deinterlace::ALL
-        .iter()
-        .position(|d| *d == picture.deinterlace);
-    if let Some(index) = dropdown(ui, "deinterlace", &options, current.unwrap_or(0)) {
-        picture.deinterlace = Deinterlace::ALL[index];
-    }
-    if picture.deinterlace == Deinterlace::Bob {
-        ui.add_space(6.0);
-        toggle_row(
-            ui,
-            &mut picture.bottom_field_first,
-            lang.text("Bottom field first", "Campo inferior primeiro"),
-            Some(lang.text(
-                "Switch it if the picture shakes",
-                "Troque se a imagem tremer",
-            )),
-        );
-    }
+    note(
+        ui,
+        lang.text(
+            "Double-click a slider to reset it. HDR video ignores these settings.",
+            "Clique duplo num controle para zerá-lo. Vídeo HDR ignora esses ajustes.",
+        ),
+        ui::MUTED,
+    );
 }
 
 fn tool_content(
     ui: &mut egui::Ui,
-    index: usize,
+    tool: Tool,
     controls: &mut Controls<'_>,
     mode: Option<&Mode>,
     display_rate: Option<u32>,
     perf: &performance::Summary,
     pinned: bool,
-) {
-    use crate::overlay::{dropdown, gap, key_row, note, row, section, toggle_row, volume};
+) -> bool {
+    use crate::overlay::{gap, key_row, note, row, section, toggle_row, volume};
     let lang = *controls.language;
-    match index {
-        0 => {
-            section(ui, lang.text("Scale", "Escala"));
-            let modes = [Scaling::Fit, Scaling::Stretch, Scaling::Native];
-            if let Some(index) = dropdown(
-                ui,
-                "scale",
-                &[
-                    (
-                        lang.text("Fit", "Ajustar"),
-                        lang.text(
-                            "Fills the window and keeps the aspect ratio.",
-                            "Ocupa a janela mantendo a proporção.",
-                        ),
-                    ),
-                    (
-                        lang.text("Stretch", "Esticar"),
-                        lang.text(
-                            "Fills the whole window and ignores the aspect ratio.",
-                            "Ocupa a janela inteira e ignora a proporção.",
-                        ),
-                    ),
-                    (
-                        lang.text("1:1 pixels", "Pixels 1:1"),
-                        lang.text(
-                            "One source pixel per screen pixel. Large frames are cropped.",
-                            "Um pixel da fonte por pixel da tela. Quadros grandes são cortados.",
-                        ),
-                    ),
-                ],
-                modes
-                    .iter()
-                    .position(|mode| mode == controls.scaling)
-                    .unwrap_or(0),
-            ) {
-                *controls.scaling = modes[index];
-            }
-            gap(ui);
-            picture_controls(ui, controls.picture, mode, lang);
-            gap(ui);
-            section(ui, "CRT");
-            let presets = crate::crt::Preset::ALL;
-            let options: Vec<_> = presets
-                .iter()
-                .map(|preset| (preset.label(lang), preset.detail(lang)))
-                .collect();
-            let current = presets.iter().position(|p| *p == controls.crt.preset);
-            if let Some(index) = dropdown(ui, "crt", &options, current.unwrap_or(0)) {
-                controls.crt.preset = presets[index];
-            }
-            if controls.crt.enabled() {
-                ui.add_space(6.0);
-                section(ui, lang.text("Scanlines", "Linhas de varredura"));
-                let counts = crate::crt::Lines::ALL;
-                let options: Vec<_> = counts
-                    .iter()
-                    .map(|lines| (lines.label(lang), lines.detail(lang)))
-                    .collect();
-                let current = counts.iter().position(|l| *l == controls.crt.lines);
-                if let Some(index) = dropdown(ui, "crt lines", &options, current.unwrap_or(0)) {
-                    controls.crt.lines = counts[index];
-                }
-                ui.add_space(6.0);
-                section(ui, lang.text("Signal", "Sinal"));
-                let signals = crate::crt::Signal::ALL;
-                let options: Vec<_> = signals
-                    .iter()
-                    .map(|signal| (signal.label(lang), signal.detail(lang)))
-                    .collect();
-                let current = signals.iter().position(|s| *s == controls.crt.signal);
-                if let Some(index) = dropdown(ui, "crt signal", &options, current.unwrap_or(0)) {
-                    controls.crt.signal = signals[index];
-                }
-                let cycle = mode
-                    .zip(display_rate)
-                    .and_then(|(mode, display)| crate::crt::scan_cycle(display, mode.rate));
-                let hint = match (cycle, display_rate) {
-                    (Some(cycle), Some(display)) => format!(
-                        "{} Hz · {cycle} {}",
-                        (display + 500) / 1000,
-                        lang.text("refreshes per frame", "atualizações por quadro"),
-                    ),
-                    _ => lang
-                        .text(
-                            "Needs a display with twice the video's frame rate",
-                            "Precisa de uma tela com o dobro da taxa do vídeo",
-                        )
-                        .to_owned(),
-                };
-                ui.add_space(8.0);
-                toggle_row(
-                    ui,
-                    &mut controls.crt.scan,
-                    lang.text("Rolling scan", "Varredura de feixe"),
-                    Some(&hint),
-                );
-                let mut in_screenshots = !controls.crt.plain_screenshots;
-                toggle_row(
-                    ui,
-                    &mut in_screenshots,
-                    lang.text("Apply to screenshots", "Aplicar nos prints"),
-                    Some(lang.text(
-                        "Off saves the clean source picture",
-                        "Desligado, o print sai limpo como a fonte",
-                    )),
-                );
-                controls.crt.plain_screenshots = !in_screenshots;
-            }
-            gap(ui);
-            section(ui, lang.text("Window", "Janela"));
-            toggle_row(
-                ui,
-                controls.fullscreen,
-                lang.text("Fullscreen", "Tela cheia"),
-                Some(lang.text("Or double-click the preview", "Ou clique duplo na prévia")),
-            );
+    let mut crop_guide = false;
+    match tool {
+        Tool::Display => {
+            crop_guide = display_controls(ui, controls.scaling, controls.picture, mode, lang);
         }
-        1 => {
+        Tool::Picture => color_controls(ui, &mut controls.picture.adjust, lang),
+        Tool::Crt => crt_controls(ui, controls.crt, mode, display_rate, lang),
+        Tool::Audio => {
             section(ui, lang.text("Monitor", "Monitor"));
             match controls.mix.as_deref_mut() {
                 Some(mix) => {
@@ -594,7 +703,7 @@ fn tool_content(
                 ),
             }
         }
-        2 => {
+        Tool::Signal => {
             let report = crate::setup::signal_report(&controls.session, mode, lang);
             section(ui, lang.text("Input", "Entrada"));
             row(ui, lang.text("Status", "Estado"), &report.status);
@@ -613,8 +722,8 @@ fn tool_content(
                 note(ui, message, ui::WARN);
             }
         }
-        4 => performance_content(ui, perf, mode, display_rate, lang, pinned),
-        _ => {
+        Tool::Performance => performance_content(ui, perf, mode, display_rate, lang, pinned),
+        Tool::Shortcuts => {
             for (group, (name, keys)) in
                 crate::setup::shortcut_groups(controls.session.alternate_audio, lang)
                     .into_iter()
@@ -630,35 +739,194 @@ fn tool_content(
             }
         }
     }
+    crop_guide
 }
 
-/// UI zoom for the preview: 1.0 for a 1280 × 760 point window, scaled with
-/// the smaller side ratio and rounded so live resizing reuses font atlases.
+/// The CRT window: the tube preset and, once one is chosen, how it draws.
+fn crt_controls(
+    ui: &mut egui::Ui,
+    crt: &mut crate::crt::Crt,
+    mode: Option<&Mode>,
+    display_rate: Option<u32>,
+    lang: crate::i18n::Language,
+) {
+    use crate::overlay::{dropdown, gap, note, section, section_action, toggle_row};
+    // Keeps the display type and resets its options.
+    let defaults = crate::crt::Crt {
+        preset: crt.preset,
+        ..Default::default()
+    };
+    if section_action(
+        ui,
+        lang.text("Display type", "Tipo de tela"),
+        lang.text("Restore defaults", "Restaurar padrão"),
+        crt.enabled() && *crt != defaults,
+    ) {
+        *crt = defaults;
+    }
+    let presets = crate::crt::Preset::ALL;
+    let options: Vec<_> = presets
+        .iter()
+        .map(|preset| (preset.label(lang), preset.detail(lang)))
+        .collect();
+    let current = presets.iter().position(|p| *p == crt.preset);
+    if let Some(index) = dropdown(ui, "crt", &options, current.unwrap_or(0)) {
+        crt.preset = presets[index];
+    }
+    if !crt.enabled() {
+        note(
+            ui,
+            lang.text(
+                "Choose a display to simulate a tube with scanlines, a phosphor mask and glow.",
+                "Escolha uma tela para simular um tubo com linhas de varredura, máscara de fósforo e brilho.",
+            ),
+            ui::MUTED,
+        );
+        return;
+    }
+    gap(ui);
+    section(ui, lang.text("Scanlines", "Linhas de varredura"));
+    let counts = crate::crt::Lines::ALL;
+    let options: Vec<_> = counts
+        .iter()
+        .map(|lines| (lines.label(lang), lines.detail(lang)))
+        .collect();
+    let current = counts.iter().position(|l| *l == crt.lines);
+    if let Some(index) = dropdown(ui, "crt lines", &options, current.unwrap_or(0)) {
+        crt.lines = counts[index];
+    }
+    gap(ui);
+    section(ui, lang.text("Signal", "Sinal"));
+    let signals = crate::crt::Signal::ALL;
+    let options: Vec<_> = signals
+        .iter()
+        .map(|signal| (signal.label(lang), signal.detail(lang)))
+        .collect();
+    let current = signals.iter().position(|s| *s == crt.signal);
+    if let Some(index) = dropdown(ui, "crt signal", &options, current.unwrap_or(0)) {
+        crt.signal = signals[index];
+    }
+    let cycle = mode
+        .zip(display_rate)
+        .and_then(|(mode, display)| crate::crt::scan_cycle(display, mode.rate));
+    let hint = match (cycle, display_rate) {
+        (Some(cycle), Some(display)) => format!(
+            "{} Hz · {cycle} {}",
+            (display + 500) / 1000,
+            lang.text("refreshes per frame", "atualizações por quadro"),
+        ),
+        _ => lang
+            .text(
+                "Needs a display at 2× the frame rate",
+                "Precisa de uma tela com 2× a taxa do vídeo",
+            )
+            .to_owned(),
+    };
+    gap(ui);
+    section(ui, lang.text("Options", "Opções"));
+    toggle_row(
+        ui,
+        &mut crt.scan,
+        lang.text("Rolling scan", "Varredura de feixe"),
+        Some(&hint),
+    );
+    let mut in_screenshots = !crt.plain_screenshots;
+    toggle_row(
+        ui,
+        &mut in_screenshots,
+        lang.text("Apply to screenshots", "Aplicar nos prints"),
+        Some(lang.text(
+            "Off saves the clean source picture",
+            "Desligado, o print sai limpo como a fonte",
+        )),
+    );
+    crt.plain_screenshots = !in_screenshots;
+}
+
+/// UI zoom for the preview: 1.0 for a 1600 × 950 point window, so a typical
+/// 1280 × 760 window shows the overlay at 0.8. It scales with the smaller
+/// side ratio and is rounded so live resizing reuses font atlases.
 fn overlay_zoom(width: u32, height: u32, scale: f32) -> f32 {
     let scale = scale.max(0.5);
-    let fit = (width as f32 / scale / 1280.0).min(height as f32 / scale / 760.0);
-    (fit.clamp(0.85, 1.75) * 50.0).round() / 50.0
+    let fit = (width as f32 / scale / 1600.0).min(height as f32 / scale / 950.0);
+    (fit.clamp(0.7, 1.4) * 50.0).round() / 50.0
 }
 
-/// Where a tool window opens the first time, as its top-left corner.
-fn default_position(index: usize, area: egui::Rect) -> egui::Pos2 {
-    let width = crate::overlay::WINDOW_WIDTH.min(area.width() - 8.0);
-    let top = area.top() + 8.0;
-    match index {
-        1 => egui::pos2(area.right() - width - 8.0, top),
-        2 => egui::pos2(area.left() + 8.0, top),
-        3 => egui::pos2(area.center().x - width / 2.0 + 36.0, top + 48.0),
-        // Pinned, it sits in the corner like a frame counter.
-        4 => egui::pos2(area.right() - PINNED_PERFORMANCE_WIDTH - 8.0, top),
-        _ => egui::pos2(area.center().x - width / 2.0, top),
-    }
+fn window_layer(id: egui::Id) -> egui::LayerId {
+    egui::LayerId::new(egui::Order::Middle, id)
 }
 
-fn window_layer(index: usize) -> egui::LayerId {
-    egui::LayerId::new(
-        egui::Order::Middle,
-        egui::Id::unique(("overlay window", index)),
+/// What the pause overlay drew and asks of the picture behind it.
+#[derive(Default)]
+struct OverlayOutput {
+    /// The taskbar and every open tool window.
+    rects: Vec<egui::Rect>,
+    /// Show the picture sharp instead of blurred, for adjusting it.
+    sharp: bool,
+    /// Show the whole frame, with the crop drawn over it.
+    crop_guide: bool,
+}
+
+/// Shades what the overscan crop removes and outlines what it keeps, over the
+/// whole frame, which the preview shows uncropped meanwhile.
+fn crop_guide_shapes(
+    ctx: &egui::Context,
+    mode: &Mode,
+    scaling: Scaling,
+    picture: &Picture,
+) -> Vec<egui::Shape> {
+    let screen = ctx.content_rect();
+    let scale = ctx.pixels_per_point();
+    let whole = Picture {
+        crop: crate::picture::Crop::default(),
+        ..*picture
+    };
+    let [x, y, width, height] = uniforms(
+        mode,
+        &mode.color,
+        (screen.width() * scale).round() as u32,
+        (screen.height() * scale).round() as u32,
+        scaling,
+        &whole,
+        false,
     )
+    .rect;
+    let frame = egui::Rect::from_min_size(
+        screen.min + egui::vec2(x, y) / scale,
+        egui::vec2(width, height) / scale,
+    );
+    let [left, top, kept_width, kept_height] = picture.region(mode);
+    let at = |px: u32, py: u32| {
+        egui::pos2(
+            frame.left() + frame.width() * px as f32 / mode.width.max(1) as f32,
+            frame.top() + frame.height() * py as f32 / mode.height.max(1) as f32,
+        )
+    };
+    let kept = egui::Rect::from_min_max(at(left, top), at(left + kept_width, top + kept_height));
+    let shade = egui::Color32::from_black_alpha(170);
+    let mut shapes: Vec<_> = [
+        egui::Rect::from_min_max(frame.min, egui::pos2(frame.right(), kept.top())),
+        egui::Rect::from_min_max(egui::pos2(frame.left(), kept.bottom()), frame.max),
+        egui::Rect::from_min_max(
+            egui::pos2(frame.left(), kept.top()),
+            egui::pos2(kept.left(), kept.bottom()),
+        ),
+        egui::Rect::from_min_max(
+            egui::pos2(kept.right(), kept.top()),
+            egui::pos2(frame.right(), kept.bottom()),
+        ),
+    ]
+    .into_iter()
+    .filter(|band| band.is_positive())
+    .map(|band| egui::Shape::rect_filled(band, 0.0, shade))
+    .collect();
+    shapes.push(egui::Shape::rect_stroke(
+        kept,
+        0.0,
+        egui::Stroke::new(1.5, ui::ACCENT),
+        egui::StrokeKind::Outside,
+    ));
+    shapes
 }
 
 /// The pause overlay. Returns the rectangles it drew: the taskbar and every
@@ -669,11 +937,17 @@ fn preview_overlay(
     mode: Option<&Mode>,
     display_rate: Option<u32>,
     perf: &performance::Summary,
-) -> Vec<egui::Rect> {
+) -> OverlayOutput {
     use crate::overlay;
     let lang = *controls.language;
     let ctx = root.ctx().clone();
-    overlay::backdrop(root);
+    let sharp = Tool::ALL
+        .iter()
+        .any(|tool| tool.adjusts_picture() && tool.state(controls.layout).open);
+    overlay::backdrop(root, sharp);
+    // The crop guide is only known once the windows are drawn, but goes
+    // under the header and the taskbar.
+    let guide_slot = root.painter().add(egui::Shape::Noop);
 
     let report = crate::setup::signal_report(&controls.session, mode, lang);
     let details = mode.map_or_else(
@@ -705,8 +979,13 @@ fn preview_overlay(
             back: lang.text("Back to preview", "Voltar à prévia"),
             back_hint: "Esc",
             home: lang.text("Home screen", "Tela inicial"),
+            languages: [("PT", "Português"), ("EN", "English")],
+            language: usize::from(lang == crate::i18n::Language::English),
         },
     );
+    if header.switch_language {
+        *controls.language = lang.other();
+    }
     if header.close {
         *controls.menu_open = false;
     }
@@ -715,20 +994,32 @@ fn preview_overlay(
         *controls.menu_open = false;
     }
 
-    let mut windows = overlay::Windows::load(&ctx, TOOLS, 0);
-    let mut tools: Vec<_> = (0..TOOLS)
-        .map(|index| {
-            let (icon, label) = tool_name(index, lang);
-            overlay::Tool {
-                icon,
-                label,
-                active: windows.open[index],
-            }
+    let count = Tool::ALL.len();
+    // 1 to 7 open a window, bring it forward, or close it when it is in front.
+    let pressed = Tool::ALL
+        .into_iter()
+        .find(|tool| ctx.input(|input| input.key_pressed(tool.shortcut().0)));
+    let labels: Vec<String> = Tool::ALL
+        .iter()
+        .map(|tool| format!("{}  ·  {}", tool.name(lang).1, tool.shortcut().1))
+        .collect();
+    let mut tools: Vec<_> = Tool::ALL
+        .iter()
+        .zip(&labels)
+        .map(|(tool, label)| overlay::Tool {
+            icon: tool.name(lang).0,
+            label,
+            active: tool.state(controls.layout).open,
         })
         .collect();
     tools.push(overlay::Tool {
         icon: ui::Icon::Camera,
-        label: lang.text("Screenshot (F12)", "Print da tela (F12)"),
+        label: lang.text("Screenshot  ·  F12", "Print da tela  ·  F12"),
+        active: false,
+    });
+    tools.push(overlay::Tool {
+        icon: ui::Icon::Arrange,
+        label: lang.text("Rearrange windows", "Reorganizar janelas"),
         active: false,
     });
     tools.push(overlay::Tool {
@@ -736,23 +1027,41 @@ fn preview_overlay(
         label: if *controls.fullscreen {
             lang.text("Exit fullscreen", "Sair da tela cheia")
         } else {
-            lang.text("Fullscreen", "Tela cheia")
+            lang.text("Fullscreen  ·  double-click", "Tela cheia  ·  clique duplo")
         },
         active: *controls.fullscreen,
     });
-    let (clicked, taskbar) = overlay::taskbar(root, &tools);
+    let (clicked, taskbar) = overlay::taskbar(root, &tools, count);
     match clicked {
-        Some(TOOLS) => *controls.screenshot = true,
-        Some(index) if index == TOOLS + 1 => *controls.fullscreen = !*controls.fullscreen,
+        Some(index) if index == count => *controls.screenshot = true,
+        Some(index) if index == count + 1 => controls.layout.rearrange(),
+        Some(index) if index == count + 2 => *controls.fullscreen = !*controls.fullscreen,
         Some(index) => {
-            windows.open[index] = !windows.open[index];
-            if windows.open[index] {
-                ctx.move_to_top(window_layer(index));
+            let tool = Tool::ALL[index];
+            let layer = window_layer(tool.id(controls.layout));
+            let state = tool.state(controls.layout);
+            state.open = !state.open;
+            if state.open {
+                ctx.move_to_top(layer);
             } else {
-                windows.pinned[index] = false;
+                state.pinned = false;
             }
         }
         None => {}
+    }
+    if let Some(tool) = pressed {
+        let layer = window_layer(tool.id(controls.layout));
+        let in_front = ctx.top_layer_id() == Some(layer);
+        let state = tool.state(controls.layout);
+        if !state.open {
+            state.open = true;
+            ctx.move_to_top(layer);
+        } else if in_front {
+            state.open = false;
+            state.pinned = false;
+        } else {
+            ctx.move_to_top(layer);
+        }
     }
 
     let screen = ctx.content_rect();
@@ -767,28 +1076,55 @@ fn preview_overlay(
             egui::pos2(screen.right() - 4.0, taskbar.top() - 6.0),
         );
     }
-    let mut rects = vec![taskbar];
-    for index in 0..TOOLS {
-        if !windows.open[index] {
-            continue;
-        }
-        let (_, title) = tool_name(index, lang);
+    let mut output = OverlayOutput {
+        rects: vec![taskbar],
+        sharp,
+        crop_guide: false,
+    };
+    let open: Vec<_> = Tool::ALL
+        .into_iter()
+        .filter(|tool| tool.state(controls.layout).open)
+        .collect();
+    // Closed windows are drawn too, while they fade out.
+    for tool in Tool::ALL {
+        let id = tool.id(controls.layout);
+        let was_open = tool.state(controls.layout).open;
+        let others: Vec<_> = open
+            .iter()
+            .filter(|other| **other != tool)
+            .filter_map(|other| {
+                let layer = window_layer(other.id(controls.layout));
+                ctx.memory(|memory| memory.area_rect(layer.id))
+            })
+            .collect();
+        let mut state = *tool.state(controls.layout);
+        let (_, title) = tool.name(lang);
+        let mut crop_guide = false;
         if let Some(rect) = overlay::window(
             &ctx,
-            index,
+            id,
             title,
-            default_position(index, area),
+            tool.position(area),
             area,
             true,
-            crate::overlay::WINDOW_WIDTH,
-            &mut windows,
-            |ui| tool_content(ui, index, controls, mode, display_rate, perf, false),
-        ) {
-            rects.push(rect);
+            tool.width(),
+            &others,
+            &mut state,
+            |ui| crop_guide = tool_content(ui, tool, controls, mode, display_rate, perf, false),
+        ) && was_open
+        {
+            output.rects.push(rect);
         }
+        output.crop_guide |= crop_guide;
+        *tool.state(controls.layout) = state;
     }
-    windows.store(&ctx);
-    rects
+    if output.crop_guide
+        && let Some(mode) = mode
+    {
+        let shapes = crop_guide_shapes(&ctx, mode, *controls.scaling, controls.picture);
+        root.painter().set(guide_slot, egui::Shape::Vec(shapes));
+    }
+    output
 }
 
 /// Pinned tool windows stay over the running preview, without taking input.
@@ -800,32 +1136,32 @@ fn pinned_windows(
     perf: &performance::Summary,
 ) {
     let ctx = root.ctx().clone();
-    let mut windows = crate::overlay::Windows::load(&ctx, TOOLS, 0);
-    if !windows.any_pinned() {
+    if !controls.layout.any_pinned() {
         return;
     }
     let lang = *controls.language;
     let area = ctx.content_rect().shrink(8.0);
-    for index in 0..TOOLS {
-        if !(windows.open[index] && windows.pinned[index]) {
+    for tool in Tool::ALL {
+        let mut state = *tool.state(controls.layout);
+        if !(state.open && state.pinned) {
             continue;
         }
-        let (_, title) = tool_name(index, lang);
+        let (_, title) = tool.name(lang);
         crate::overlay::window(
             &ctx,
-            index,
+            tool.id(controls.layout),
             title,
-            default_position(index, area),
+            tool.position(area),
             area,
             false,
-            if index == 4 {
-                PINNED_PERFORMANCE_WIDTH
-            } else {
-                crate::overlay::WINDOW_WIDTH
+            tool.width(),
+            &[],
+            &mut state,
+            |ui| {
+                tool_content(ui, tool, controls, mode, display_rate, perf, true);
             },
-            &mut windows,
-            |ui| tool_content(ui, index, controls, mode, display_rate, perf, true),
         );
+        *tool.state(controls.layout) = state;
     }
 }
 
@@ -1308,6 +1644,7 @@ impl Presenter {
         }
         let perf = self.performance.summary(Instant::now(), metrics);
         let ui_input = self.ui.take_egui_input(&self.window);
+        let mut overlay = OverlayOutput::default();
         let mut output = self.context.run_ui(ui_input, |ui| {
             if let Some(setup) = controls.setup.as_deref_mut() {
                 let lang = *controls.language;
@@ -1315,7 +1652,7 @@ impl Presenter {
                     *controls.language = lang.other();
                 }
             } else if *controls.menu_open {
-                preview_overlay(ui, &mut controls, mode, display_rate, &perf);
+                overlay = preview_overlay(ui, &mut controls, mode, display_rate, &perf);
             } else if controls.overlay_enabled {
                 pinned_windows(ui, &mut controls, mode, display_rate, &perf);
             }
@@ -1374,8 +1711,9 @@ impl Presenter {
         } else {
             None
         };
-        // The paused preview shows a blurred copy of the picture behind the overlay.
-        let blurred = !showing_setup && *controls.menu_open;
+        // The paused preview shows a blurred copy of the picture behind the
+        // overlay, or the picture itself while a window adjusts it.
+        let blurred = !showing_setup && *controls.menu_open && !overlay.sharp;
         if !blurred {
             self.backdrop = None;
         } else if self
@@ -1406,6 +1744,9 @@ impl Presenter {
             self.crt.release();
         }
         let mut picture = *controls.picture;
+        if overlay.crop_guide {
+            picture.crop = crate::picture::Crop::default();
+        }
         if self.output.hdr_input().is_some() {
             picture.adjust = crate::picture::Adjust::default();
         }

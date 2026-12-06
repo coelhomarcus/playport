@@ -10,6 +10,7 @@ mod crt;
 #[cfg(target_os = "windows")]
 mod diagnostics;
 mod i18n;
+mod layout;
 #[cfg(target_os = "macos")]
 mod diagnostics {
     pub fn enabled() -> bool {
@@ -371,6 +372,12 @@ struct Toast {
 struct App {
     language: i18n::Language,
     language_path: Option<PathBuf>,
+    /// The pause menu's tool windows, and the copy last written to disk.
+    layout: layout::Layout,
+    saved_layout: layout::Layout,
+    /// Layout changes are written a moment later, so dragging a window does
+    /// not write on every frame.
+    layout_save_at: Option<Instant>,
     source: Source,
     video_path: VideoPath,
     preview_p010: bool,
@@ -447,6 +454,18 @@ impl App {
             }
             self.ui_dirty = true;
         }
+    }
+
+    fn save_layout(&mut self) {
+        self.layout_save_at = None;
+        if self.layout == self.saved_layout {
+            return;
+        }
+        if let Err(error) = self.layout.save() {
+            eprintln!("Could not save the window layout: {error:#}");
+        }
+        // Not retried until the layout changes again.
+        self.saved_layout = self.layout.clone();
     }
 
     fn save_profile(&mut self) {
@@ -541,6 +560,7 @@ impl App {
                 scaling: &mut self.scaling,
                 crt: &mut self.crt,
                 picture: &mut self.picture,
+                layout: &mut self.layout,
                 fullscreen: &mut self.fullscreen,
                 menu_open: &mut self.menu_open,
                 show_picture: !matches!(
@@ -578,6 +598,9 @@ impl App {
                     self.next_diagnostics = Some(Instant::now() + Duration::from_secs(5));
                 }
             }
+        }
+        if self.layout_save_at.is_none() && self.layout != self.saved_layout {
+            self.layout_save_at = Some(Instant::now() + Duration::from_secs(1));
         }
         if self.language != previous_language {
             if let Some(path) = &self.language_path
@@ -1484,6 +1507,13 @@ impl ApplicationHandler<Event> for App {
                     }),
             )
             .min();
+        if let Some(at) = self.layout_save_at {
+            if at <= now {
+                self.save_layout();
+            } else {
+                next_wake = Some(next_wake.map_or(at, |wake| wake.min(at)));
+            }
+        }
         if let Some(toast) = &self.toast {
             if toast.until <= now {
                 self.toast = None;
@@ -1534,6 +1564,7 @@ impl ApplicationHandler<Event> for App {
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.save_layout();
         self.stop.store(true, Relaxed);
         self.audio_stop.store(true, Relaxed);
         self.finished = Some(Instant::now());
@@ -1759,9 +1790,13 @@ fn run() -> Result<()> {
         .as_deref()
         .map(i18n::Language::load)
         .unwrap_or_default();
+    let layout = layout::Layout::load();
     let mut app = App {
         language,
         language_path,
+        saved_layout: layout.clone(),
+        layout,
+        layout_save_at: None,
         source,
         video_path,
         preview_p010,

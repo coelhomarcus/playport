@@ -865,23 +865,32 @@ fn choose_mode(
         .copied()
         .filter(|m| (m.width, m.height, m.rate) == (mode.width, mode.height, mode.rate))
         .collect();
-    ui.collapsing(lang.text("Advanced format", "Formato avançado"), |ui| {
-        let labels: Vec<_> = variants.iter().map(|m| format_label(m, lang)).collect();
-        if labels.len() == 1 {
-            ui.label(&labels[0]);
-            return;
-        }
-        let index = variants.iter().position(|m| std::ptr::eq(*m, mode));
-        if let Some(i) = picker(
-            ui,
-            lang,
-            "variant",
-            index,
-            labels.iter().map(String::as_str).enumerate(),
-        ) {
-            current = Some(variants[i]);
-        }
-    });
+    egui::CollapsingHeader::new(lang.text("Advanced format", "Formato avançado"))
+        .icon(|ui, openness, response| {
+            let color = if response.hovered() {
+                crate::ui::TEXT
+            } else {
+                crate::ui::SOFT
+            };
+            crate::ui::paint_chevron(ui.painter(), response.rect.center(), openness, color);
+        })
+        .show(ui, |ui| {
+            let labels: Vec<_> = variants.iter().map(|m| format_label(m, lang)).collect();
+            if labels.len() == 1 {
+                ui.label(&labels[0]);
+                return;
+            }
+            let index = variants.iter().position(|m| std::ptr::eq(*m, mode));
+            if let Some(i) = picker(
+                ui,
+                lang,
+                "variant",
+                index,
+                labels.iter().map(String::as_str).enumerate(),
+            ) {
+                current = Some(variants[i]);
+            }
+        });
     *key = profile_mode_key(current.unwrap());
 }
 
@@ -1038,6 +1047,14 @@ fn picker<'a, T: Copy>(
         .truncate()
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .selected_text(caption)
+        .icon(|ui, rect, visuals, open| {
+            crate::ui::paint_chevron(
+                ui.painter(),
+                rect.center(),
+                if open { 0.0 } else { 1.0 },
+                visuals.fg_stroke.color,
+            );
+        })
         .show_ui(ui, |ui| {
             ui.set_width((width - 20.0).max(1.0));
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);

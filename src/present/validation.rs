@@ -532,6 +532,7 @@ fn preview_controls_fit_inside_the_window_with_and_without_audio() {
     let mut scale = Scaling::Fit;
     let mut crt = crate::crt::Crt::default();
     let mut picture = Picture::default();
+    let mut layout = crate::layout::Layout::default();
     let mut screenshot = false;
     for (mut language, with_audio) in [
         (crate::i18n::Language::English, true),
@@ -554,6 +555,7 @@ fn preview_controls_fit_inside_the_window_with_and_without_audio() {
             scaling: &mut scale,
             crt: &mut crt,
             picture: &mut picture,
+            layout: &mut layout,
             fullscreen: &mut fullscreen,
             menu_open: &mut open,
             show_picture: true,
@@ -567,7 +569,7 @@ fn preview_controls_fit_inside_the_window_with_and_without_audio() {
         };
         for size in [egui::vec2(1100.0, 690.0), egui::vec2(340.0, 240.0)] {
             let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
-            let mut drawn = Vec::new();
+            let mut drawn = OverlayOutput::default();
             for _ in 0..3 {
                 let input = egui::RawInput {
                     screen_rect: Some(window),
@@ -584,9 +586,11 @@ fn preview_controls_fit_inside_the_window_with_and_without_audio() {
                 });
                 output.textures_delta.clear();
             }
-            // The taskbar and the Display window, open by default.
-            assert_eq!(drawn.len(), 2, "{drawn:?}");
-            for rect in &drawn {
+            // The taskbar and the Display window, open by default, over the
+            // sharp picture.
+            assert_eq!(drawn.rects.len(), 2, "{:?}", drawn.rects);
+            assert!(drawn.sharp && !drawn.crop_guide);
+            for rect in &drawn.rects {
                 assert!(
                     window.shrink(2.0).contains_rect(*rect),
                     "with_audio={with_audio}: {window:?} {rect:?}"
@@ -595,6 +599,202 @@ fn preview_controls_fit_inside_the_window_with_and_without_audio() {
             assert!(*controls.menu_open);
         }
     }
+}
+
+#[test]
+fn tool_windows_resize_from_their_edges_and_keep_the_size_when_pinned() {
+    let ctx = egui::Context::default();
+    ui::configure(&ctx);
+    let mut language = crate::i18n::Language::English;
+    let (mut scale, mut crt, mut picture) =
+        (Scaling::Fit, crate::crt::Crt::default(), Picture::default());
+    let mut layout = crate::layout::Layout::default();
+    let (mut fullscreen, mut open, mut home, mut screenshot) = (false, true, false, false);
+    let mut controls = Controls {
+        language: &mut language,
+        session: crate::setup::SessionInfo {
+            source: None,
+            signal: crate::signal::State::Live,
+            recovering: false,
+            invalid_reason: None,
+            ten_bit_output: false,
+            audio_status: "",
+            profile_status: None,
+            alternate_audio: false,
+        },
+        scaling: &mut scale,
+        crt: &mut crt,
+        picture: &mut picture,
+        layout: &mut layout,
+        fullscreen: &mut fullscreen,
+        menu_open: &mut open,
+        show_picture: true,
+        setup: None,
+        mix: None,
+        go_home: &mut home,
+        screenshot: &mut screenshot,
+        toast: None,
+        overlay_enabled: true,
+        session_time: Duration::ZERO,
+    };
+    let perf = super::performance::Summary::default();
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0));
+    let frame = |events: Vec<egui::Event>, menu: bool, controls: &mut Controls<'_>| {
+        let mut drawn = OverlayOutput::default();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(window),
+                events,
+                ..Default::default()
+            },
+            |root| {
+                if menu {
+                    drawn = preview_overlay(root, controls, None, Some(60_000), &perf);
+                } else {
+                    pinned_windows(root, controls, None, Some(60_000), &perf);
+                }
+            },
+        );
+        output.textures_delta.clear();
+        drawn.rects
+    };
+    for _ in 0..3 {
+        frame(vec![], true, &mut controls);
+    }
+    // The Display window, beside the taskbar.
+    let before = frame(vec![], true, &mut controls)[1];
+    let edge = egui::pos2(before.right() - 1.0, before.center().y);
+    let target = edge + egui::vec2(120.0, 0.0);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    frame(vec![egui::Event::PointerMoved(edge)], true, &mut controls);
+    frame(vec![button(edge, true)], true, &mut controls);
+    for step in 1..=6 {
+        let pos = edge + egui::vec2(20.0 * step as f32, 0.0);
+        frame(vec![egui::Event::PointerMoved(pos)], true, &mut controls);
+    }
+    frame(vec![button(target, false)], true, &mut controls);
+    let after = frame(vec![], true, &mut controls)[1];
+    assert!(
+        (after.width() - before.width() - 120.0).abs() < 4.0,
+        "{before:?} → {after:?}"
+    );
+
+    // The layout to save has the new width.
+    let saved = *Tool::Display.state(controls.layout);
+    assert_eq!(saved.width, Some(after.width().round()));
+
+    // Pinned, the window keeps the new width over the preview.
+    Tool::Display.state(controls.layout).pinned = true;
+    *controls.menu_open = false;
+    for _ in 0..3 {
+        frame(vec![], false, &mut controls);
+    }
+    let layer = window_layer(Tool::Display.id(controls.layout));
+    let pinned = ctx.memory(|memory| memory.area_rect(layer.id)).unwrap();
+    assert!(
+        (pinned.width() - after.width()).abs() < 4.0,
+        "{after:?} vs {pinned:?}"
+    );
+
+    *controls.menu_open = true;
+
+    // Rearranging puts the window back at its default width.
+    controls.layout.rearrange();
+    for _ in 0..3 {
+        frame(vec![], true, &mut controls);
+    }
+    let reset = frame(vec![], true, &mut controls)[1];
+    assert!(
+        (reset.width() - before.width()).abs() < 2.0,
+        "{before:?} → {reset:?}"
+    );
+    // Which windows are open and pinned stays as it was.
+    assert!(
+        Tool::Display.state(controls.layout).open && Tool::Display.state(controls.layout).pinned
+    );
+}
+
+#[test]
+fn number_keys_open_windows_and_only_picture_windows_keep_the_picture_sharp() {
+    let ctx = egui::Context::default();
+    ui::configure(&ctx);
+    let mut language = crate::i18n::Language::Portuguese;
+    let (mut scale, mut crt, mut picture) =
+        (Scaling::Fit, crate::crt::Crt::default(), Picture::default());
+    let mut layout = crate::layout::Layout::default();
+    let (mut fullscreen, mut open, mut home, mut screenshot) = (false, true, false, false);
+    let mut controls = Controls {
+        language: &mut language,
+        session: crate::setup::SessionInfo {
+            source: None,
+            signal: crate::signal::State::Live,
+            recovering: false,
+            invalid_reason: None,
+            ten_bit_output: false,
+            audio_status: "",
+            profile_status: None,
+            alternate_audio: false,
+        },
+        scaling: &mut scale,
+        crt: &mut crt,
+        picture: &mut picture,
+        layout: &mut layout,
+        fullscreen: &mut fullscreen,
+        menu_open: &mut open,
+        show_picture: true,
+        setup: None,
+        mix: None,
+        go_home: &mut home,
+        screenshot: &mut screenshot,
+        toast: None,
+        overlay_enabled: true,
+        session_time: Duration::ZERO,
+    };
+    let perf = super::performance::Summary::default();
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0));
+    let frame = |key: Option<egui::Key>, controls: &mut Controls<'_>| {
+        let events = key
+            .into_iter()
+            .map(|key| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            })
+            .collect();
+        let mut drawn = OverlayOutput::default();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(window),
+                events,
+                ..Default::default()
+            },
+            |root| drawn = preview_overlay(root, controls, None, Some(60_000), &perf),
+        );
+        output.textures_delta.clear();
+        drawn
+    };
+    frame(None, &mut controls);
+    // 1 is the Display window, open and in front: it closes. 6 opens
+    // Performance, which leaves the picture blurred.
+    frame(Some(egui::Key::Num1), &mut controls);
+    frame(Some(egui::Key::Num6), &mut controls);
+    let drawn = frame(None, &mut controls);
+    assert!(!Tool::Display.state(controls.layout).open);
+    assert!(Tool::Performance.state(controls.layout).open);
+    assert_eq!(drawn.rects.len(), 2);
+    assert!(!drawn.sharp);
+    // 2 opens Picture, and the picture shows sharp.
+    frame(Some(egui::Key::Num2), &mut controls);
+    let drawn = frame(None, &mut controls);
+    assert_eq!(drawn.rects.len(), 3);
+    assert!(drawn.sharp);
 }
 
 /// Draws a flat linear-light picture, one texel per simulated pixel, through
@@ -848,4 +1048,99 @@ fn gpu_crt_rolling_scan_keeps_brightness_across_the_cycle() -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[test]
+fn a_dropped_window_snaps_beside_another() {
+    let ctx = egui::Context::default();
+    ui::configure(&ctx);
+    let mut language = crate::i18n::Language::English;
+    let (mut scale, mut crt, mut picture) =
+        (Scaling::Fit, crate::crt::Crt::default(), Picture::default());
+    let mut layout = crate::layout::Layout::default();
+    Tool::Picture.state(&mut layout).open = true;
+    let (mut fullscreen, mut open, mut home, mut screenshot) = (false, true, false, false);
+    let mut controls = Controls {
+        language: &mut language,
+        session: crate::setup::SessionInfo {
+            source: None,
+            signal: crate::signal::State::Live,
+            recovering: false,
+            invalid_reason: None,
+            ten_bit_output: false,
+            audio_status: "",
+            profile_status: None,
+            alternate_audio: false,
+        },
+        scaling: &mut scale,
+        crt: &mut crt,
+        picture: &mut picture,
+        layout: &mut layout,
+        fullscreen: &mut fullscreen,
+        menu_open: &mut open,
+        show_picture: true,
+        setup: None,
+        mix: None,
+        go_home: &mut home,
+        screenshot: &mut screenshot,
+        toast: None,
+        overlay_enabled: true,
+        session_time: Duration::ZERO,
+    };
+    let perf = super::performance::Summary::default();
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0));
+    let frame = |events: Vec<egui::Event>, controls: &mut Controls<'_>| {
+        let mut drawn = OverlayOutput::default();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(window),
+                events,
+                ..Default::default()
+            },
+            |root| drawn = preview_overlay(root, controls, None, Some(60_000), &perf),
+        );
+        output.textures_delta.clear();
+        drawn.rects
+    };
+    for _ in 0..3 {
+        frame(vec![], &mut controls);
+    }
+    // Display, then Picture, after the taskbar.
+    let drawn = frame(vec![], &mut controls);
+    let (display, before) = (drawn[1], drawn[2]);
+    // Drag Picture by its title so it ends a few points off Display's left
+    // side, a little lower than its top.
+    let grab = egui::pos2(before.left() + 30.0, before.top() + 20.0);
+    let offset = egui::vec2(
+        display.left() - 3.0 - before.right(),
+        display.top() + 6.0 - before.top(),
+    );
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    frame(vec![egui::Event::PointerMoved(grab)], &mut controls);
+    frame(vec![button(grab, true)], &mut controls);
+    for step in 1..=8 {
+        let pos = grab + offset * (step as f32 / 8.0);
+        frame(vec![egui::Event::PointerMoved(pos)], &mut controls);
+    }
+    frame(vec![button(grab + offset, false)], &mut controls);
+    // It slides into place over a few frames.
+    for _ in 0..12 {
+        frame(vec![], &mut controls);
+    }
+    let after = frame(vec![], &mut controls)[2];
+    assert!(
+        (after.right() - (display.left() - 8.0)).abs() < 1.0,
+        "{display:?} {after:?}"
+    );
+    assert!(
+        (after.top() - display.top()).abs() < 1.0,
+        "{display:?} {after:?}"
+    );
+    let saved = Tool::Picture.state(controls.layout).position.unwrap();
+    assert!((saved[1] * window.height() - display.top()).abs() < 1.0);
 }

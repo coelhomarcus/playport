@@ -13,12 +13,15 @@ pub const PRESSED: Color32 = Color32::from_rgb(47, 53, 63);
 pub const LINE: Color32 = Color32::from_rgb(40, 44, 52);
 pub const TEXT: Color32 = Color32::from_rgb(236, 238, 242);
 pub const SOFT: Color32 = Color32::from_rgb(201, 205, 212);
-pub const MUTED: Color32 = Color32::from_rgb(154, 161, 173);
+pub const MUTED: Color32 = Color32::from_rgb(172, 178, 189);
 pub const ACCENT: Color32 = Color32::from_rgb(155, 225, 93);
 pub const ACCENT_TINT: Color32 = Color32::from_rgb(38, 54, 30);
 pub const WARN: Color32 = Color32::from_rgb(245, 190, 95);
 
-const RADIUS: u8 = 10;
+/// Corner radius of controls. Setup is roomier than the pause menu, but both
+/// share one shape language: gently rounded, never pill-shaped.
+const RADIUS: u8 = 7;
+const CARD_RADIUS: f32 = 8.0;
 
 pub fn configure(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
@@ -71,8 +74,8 @@ pub fn configure(ctx: &egui::Context) {
         v.panel_fill = BG;
         v.extreme_bg_color = Color32::from_rgb(11, 12, 15);
         v.faint_bg_color = RAISED;
-        v.window_corner_radius = CornerRadius::same(14);
-        v.menu_corner_radius = CornerRadius::same(12);
+        v.window_corner_radius = CornerRadius::same(10);
+        v.menu_corner_radius = CornerRadius::same(8);
         v.window_stroke = Stroke::new(1.0, LINE);
         v.window_shadow = egui::Shadow {
             offset: [0, 16],
@@ -109,6 +112,24 @@ pub fn configure(ctx: &egui::Context) {
         }
         v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
     });
+}
+
+/// A down chevron for lists, turned right when `openness` is 0, as in a
+/// collapsed section. The pause menu uses the same shape.
+pub fn paint_chevron(painter: &Painter, center: egui::Pos2, openness: f32, color: Color32) {
+    let angle = (1.0 - openness) * -std::f32::consts::FRAC_PI_2;
+    let rotate = |v: Vec2| {
+        let (sin, cos) = angle.sin_cos();
+        center + vec2(v.x * cos - v.y * sin, v.x * sin + v.y * cos)
+    };
+    painter.add(Shape::line(
+        vec![
+            rotate(vec2(-5.0, -2.5)),
+            rotate(vec2(0.0, 2.5)),
+            rotate(vec2(5.0, -2.5)),
+        ],
+        Stroke::new(1.8, color),
+    ));
 }
 
 /// Inter is a variable font, so weights are axis coordinates rather than separate faces.
@@ -152,6 +173,10 @@ pub enum Icon {
     Pin,
     Camera,
     Gauge,
+    Tube,
+    Link,
+    Unlink,
+    Arrange,
 }
 
 pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
@@ -287,6 +312,44 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
             ]);
             arc((12.0, 13.5), 3.6, 0.0, 360.0);
         }
+        Icon::Tube => {
+            // A tube TV: a rounded screen in a cabinet, with a stand.
+            frame((2.0, 5.0), (22.0, 18.0));
+            painter.rect_stroke(
+                Rect::from_min_max(at(5.0, 8.0), at(16.0, 15.0)),
+                3.0 * s,
+                stroke,
+                StrokeKind::Middle,
+            );
+            painter.circle_filled(at(19.0, 9.5), 1.1 * s, color);
+            painter.circle_filled(at(19.0, 13.0), 1.1 * s, color);
+            line(&[(7.0, 21.0), (17.0, 21.0)]);
+        }
+        Icon::Link | Icon::Unlink => {
+            // Two chain links, joined or pulled apart.
+            let (left, right) = if icon == Icon::Link {
+                ((2.0, 13.5), (10.5, 22.0))
+            } else {
+                ((2.0, 10.0), (14.0, 22.0))
+            };
+            for (from, to) in [left, right] {
+                painter.rect_stroke(
+                    Rect::from_min_max(at(from, 8.0), at(to, 16.0)),
+                    4.0 * s,
+                    stroke,
+                    StrokeKind::Middle,
+                );
+            }
+            if icon == Icon::Unlink {
+                line(&[(12.0, 3.0), (12.0, 6.0)]);
+                line(&[(12.0, 18.0), (12.0, 21.0)]);
+            }
+        }
+        Icon::Arrange => {
+            for (x, y) in [(3.0, 3.0), (13.5, 3.0), (3.0, 13.5), (13.5, 13.5)] {
+                frame((x, y), (x + 7.5, y + 7.5));
+            }
+        }
         Icon::Gauge => {
             arc((12.0, 16.0), 9.0, 160.0, 380.0);
             line(&[(12.0, 16.0), (16.0, 10.5)]);
@@ -387,8 +450,8 @@ fn row(ui: &mut Ui, content: RowText<'_>, trailing: Vec2, sense: Sense) -> (Resp
     } else {
         RAISED
     };
-    ui.painter().rect_filled(rect, 12.0, fill);
-    focus_ring(ui, &response, rect, 12.0);
+    ui.painter().rect_filled(rect, CARD_RADIUS, fill);
+    focus_ring(ui, &response, rect, CARD_RADIUS);
     let mut y = rect.center().y - text_height / 2.0;
     let label_height = label.size().y;
     ui.painter().galley(pos2(rect.left() + pad, y), label, TEXT);
@@ -465,16 +528,25 @@ pub fn choice_row(
         .widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, title));
     let fill = if response.hovered() { HOVER } else { RAISED };
     let painter = ui.painter();
-    painter.rect_filled(rect, 12.0, fill);
+    painter.rect_filled(rect, CARD_RADIUS, fill);
     if selected {
-        painter.rect_stroke(rect, 12.0, Stroke::new(1.5, ACCENT), StrokeKind::Inside);
+        painter.rect_stroke(
+            rect,
+            CARD_RADIUS,
+            Stroke::new(1.5, ACCENT),
+            StrokeKind::Inside,
+        );
     }
-    focus_ring(ui, &response, rect, 12.0);
+    focus_ring(ui, &response, rect, CARD_RADIUS);
     let tile = Rect::from_min_size(
         pos2(rect.left() + 14.0, rect.center().y - 18.0),
         vec2(36.0, 36.0),
     );
-    painter.rect_filled(tile, 10.0, if selected { ACCENT_TINT } else { PRESSED });
+    painter.rect_filled(
+        tile,
+        f32::from(RADIUS),
+        if selected { ACCENT_TINT } else { PRESSED },
+    );
     paint_icon(
         painter,
         icon,
@@ -495,7 +567,7 @@ pub fn choice_row(
 /// Equal-width choices in a rounded track. Returns the newly picked index.
 pub fn segmented(ui: &mut Ui, id: &str, options: &[&str], selected: usize) -> Option<usize> {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
-    ui.painter().rect_filled(rect, 12.0, RAISED);
+    ui.painter().rect_filled(rect, CARD_RADIUS, RAISED);
     let inner = rect.shrink(4.0);
     let width = inner.width() / options.len().max(1) as f32;
     let base = ui.make_persistent_id(id);
@@ -510,23 +582,27 @@ pub fn segmented(ui: &mut Ui, id: &str, options: &[&str], selected: usize) -> Op
         response.widget_info(|| {
             egui::WidgetInfo::selected(egui::Role::RadioButton, true, active, *label)
         });
-        let fill = if active {
-            TEXT
-        } else if response.hovered() {
+        // The pause menu's language: a lighter cell with accent text.
+        let fill = if response.hovered() {
+            PRESSED
+        } else if active {
             HOVER
         } else {
             Color32::TRANSPARENT
         };
-        ui.painter().rect_filled(cell, 9.0, fill);
-        focus_ring(ui, &response, cell, 9.0);
-        let label =
-            egui::WidgetText::from(text(*label, 14.0, 600.0).color(if active { BG } else { SOFT }))
-                .into_galley(
-                    ui,
-                    Some(TextWrapMode::Truncate),
-                    cell.width() - 8.0,
-                    egui::FontSelection::Default,
-                );
+        ui.painter().rect_filled(cell, 5.0, fill);
+        focus_ring(ui, &response, cell, 5.0);
+        let label = egui::WidgetText::from(text(*label, 14.0, 600.0).color(if active {
+            ACCENT
+        } else {
+            MUTED
+        }))
+        .into_galley(
+            ui,
+            Some(TextWrapMode::Truncate),
+            cell.width() - 8.0,
+            egui::FontSelection::Default,
+        );
         ui.painter()
             .galley(cell.center() - label.size() / 2.0, label, TEXT);
         if response.clicked() && !active {
@@ -628,8 +704,8 @@ fn nav_button(
         Color32::TRANSPARENT
     };
     let painter = ui.painter();
-    painter.rect_filled(rect, 10.0, fill);
-    focus_ring(ui, &response, rect, 10.0);
+    painter.rect_filled(rect, CARD_RADIUS, fill);
+    focus_ring(ui, &response, rect, CARD_RADIUS);
     let color = if active {
         ACCENT
     } else if response.hovered() {
@@ -867,7 +943,11 @@ pub fn footer(ui: &mut Ui, rect: Rect, summary: &[Summary<'_>], actions: impl Fn
         );
         let tile = Rect::from_min_size(area.min, Vec2::splat(40.0));
         let painter = ui.painter();
-        painter.rect_filled(tile, 11.0, if item.active { ACCENT_TINT } else { RAISED });
+        painter.rect_filled(
+            tile,
+            CARD_RADIUS,
+            if item.active { ACCENT_TINT } else { RAISED },
+        );
         paint_icon(
             painter,
             item.icon,

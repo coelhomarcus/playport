@@ -6,13 +6,18 @@ use egui::{
     TextWrapMode, Ui, Vec2, pos2, vec2,
 };
 
-use crate::ui::{ACCENT, BG, Icon, MUTED, SOFT, TEXT, WARN, paint_icon, text};
+use crate::ui::{ACCENT, ACCENT_TINT, BG, Icon, MUTED, SOFT, TEXT, WARN, paint_icon, text};
 
 pub const ROW_LINE: Color32 = Color32::from_rgb(44, 49, 59);
 pub const TILE: Color32 = Color32::from_rgb(55, 61, 73);
-pub const TILE_HOVER: Color32 = Color32::from_rgb(80, 88, 103);
-const RADIUS: u8 = 3;
+/// A tile that is on: a lighter tile, marked by an accent bar.
+const TILE_ACTIVE: Color32 = Color32::from_rgb(70, 78, 92);
+pub const TILE_HOVER: Color32 = Color32::from_rgb(84, 93, 109);
+/// How long windows take to open, close, and slide into a snapped place.
+const WINDOW_ANIMATION: f32 = 0.12;
+const RADIUS: u8 = 5;
 pub const WINDOW_WIDTH: f32 = 380.0;
+const MIN_WINDOW_WIDTH: f32 = 260.0;
 
 fn line_galley(ui: &Ui, rich: egui::RichText, width: f32) -> std::sync::Arc<egui::Galley> {
     egui::WidgetText::from(rich).into_galley(
@@ -38,29 +43,61 @@ fn focus_ring(ui: &Ui, response: &Response, rect: Rect) {
 fn tile(ui: &Ui, rect: Rect, id: Id, icon: Icon, label: &str, active: bool) -> Response {
     let response = ui.interact(rect, id, Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, label));
-    let fill = match (active, response.hovered()) {
-        (true, false) => ACCENT,
-        (true, true) => Color32::from_rgb(180, 238, 128),
-        (false, true) => TILE_HOVER,
-        (false, false) => TILE,
+    let fill = if response.hovered() {
+        TILE_HOVER
+    } else if active {
+        TILE_ACTIVE
+    } else {
+        TILE
     };
     ui.painter().rect_filled(rect, RADIUS, fill);
     focus_ring(ui, &response, rect);
-    let size = (rect.width() * 0.5).round();
+    let size = (rect.width() * 0.46).round();
     paint_icon(
         ui.painter(),
         icon,
         Rect::from_center_size(rect.center(), Vec2::splat(size)),
-        if active { BG } else { TEXT },
+        if active || response.hovered() {
+            TEXT
+        } else {
+            SOFT
+        },
     );
+    if active {
+        let bar = Rect::from_center_size(
+            pos2(rect.center().x, rect.bottom() - 4.0),
+            vec2((rect.width() * 0.34).round(), 3.0),
+        );
+        ui.painter().rect_filled(bar, 1.5, ACCENT);
+    }
     response
 }
 
 /// Dims the blurred preview behind the overlay.
-pub fn backdrop(root: &mut Ui) {
+/// Dims the preview behind the menu. While the picture is being adjusted it
+/// stays sharp and only lightly dimmed, with darker bands behind the header
+/// and taskbar so they stay readable.
+pub fn backdrop(root: &mut Ui, sharp: bool) {
     let screen = root.ctx().content_rect();
-    root.painter()
-        .rect_filled(screen, 0.0, Color32::from_black_alpha(110));
+    let painter = root.painter();
+    if sharp {
+        // A light shade over the picture, and darker bands that keep the
+        // header and the taskbar readable over bright video.
+        painter.rect_filled(screen, 0.0, Color32::from_black_alpha(30));
+        let band = (screen.height() * 0.24).min(210.0);
+        let solid = band * 0.6;
+        let top = screen.top();
+        let bottom = screen.bottom();
+        let strip = |from: f32, to: f32| {
+            Rect::from_x_y_ranges(screen.x_range(), from.min(to)..=from.max(to))
+        };
+        fade(painter, strip(top, top + solid), 200, 170);
+        fade(painter, strip(top + solid, top + band), 170, 0);
+        fade(painter, strip(bottom - band, bottom - solid), 0, 170);
+        fade(painter, strip(bottom - solid, bottom), 170, 200);
+    } else {
+        painter.rect_filled(screen, 0.0, Color32::from_black_alpha(110));
+    }
     // Swallow clicks on empty space so they never reach the preview.
     root.interact(screen, Id::unique("overlay backdrop"), Sense::click());
 }
@@ -76,12 +113,17 @@ pub struct Header<'a> {
     pub back: &'a str,
     pub back_hint: &'a str,
     pub home: &'a str,
+    /// Short names of the languages, with their full names for the hover
+    /// text, and the one in use.
+    pub languages: [(&'a str, &'a str); 2],
+    pub language: usize,
 }
 
 #[derive(Default)]
 pub struct HeaderResponse {
     pub close: bool,
     pub home: bool,
+    pub switch_language: bool,
     /// The space left between the header and the taskbar.
     pub bottom: f32,
 }
@@ -160,6 +202,63 @@ pub fn header(root: &mut Ui, header: &Header<'_>) -> HeaderResponse {
     );
     response.home = home.clicked();
     let mut bottom = button.bottom();
+
+    // Beside it, the language as a two-part switch.
+    let mut x = button.right() + 8.0;
+    for (index, (short, full)) in header.languages.iter().enumerate() {
+        let active = index == header.language;
+        let label = painter.layout_no_wrap(
+            (*short).to_owned(),
+            FontId::proportional(12.5),
+            if active { ACCENT } else { MUTED },
+        );
+        let rect = Rect::from_min_size(
+            pos2(x, button.top()),
+            vec2(label.size().x + 20.0, button.height()),
+        );
+        let segment = root.interact(
+            rect,
+            Id::unique(("overlay language", index)),
+            Sense::click(),
+        );
+        segment.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::RadioButton, true, active, *full)
+        });
+        let corners = if index == 0 {
+            CornerRadius {
+                nw: RADIUS,
+                sw: RADIUS,
+                ne: 0,
+                se: 0,
+            }
+        } else {
+            CornerRadius {
+                nw: 0,
+                sw: 0,
+                ne: RADIUS,
+                se: RADIUS,
+            }
+        };
+        let fill = if segment.hovered() {
+            TILE_HOVER
+        } else if active {
+            TILE_ACTIVE
+        } else {
+            TILE
+        };
+        painter.rect_filled(rect, corners, fill);
+        focus_ring(root, &segment, rect);
+        painter.galley(
+            rect.center() - label.size() / 2.0,
+            label,
+            if active { ACCENT } else { MUTED },
+        );
+        if segment.clicked() && !active {
+            response.switch_language = true;
+        }
+        segment.on_hover_text(*full);
+        x = rect.right();
+    }
 
     // Right: back to the preview, as text and as a close tile.
     let close = Rect::from_min_size(pos2(screen.right() - margin - 44.0, top), Vec2::splat(44.0));
@@ -253,18 +352,36 @@ pub struct Tool<'a> {
 
 /// Evenly spaced square icon tiles centered at the bottom. The label of the
 /// hovered tile is drawn under it.
-pub fn taskbar(root: &mut Ui, tools: &[Tool<'_>]) -> (Option<usize>, Rect) {
+/// The icon bar. A thin divider goes before `actions`, the index of the first
+/// tool that acts instead of opening a window. The tiles shrink to fit
+/// narrow windows.
+pub fn taskbar(root: &mut Ui, tools: &[Tool<'_>], actions: usize) -> (Option<usize>, Rect) {
     let screen = root.ctx().content_rect();
     let compact = screen.width() < 820.0 || screen.height() < 520.0;
-    let size = if compact { 38.0 } else { 48.0 };
-    let gap = if compact { 6.0 } else { 10.0 };
+    let mut size: f32 = if compact { 38.0 } else { 48.0 };
+    let mut gap: f32 = if compact { 6.0 } else { 10.0 };
     let label_space = if compact { 22.0 } else { 34.0 };
-    let width = tools.len() as f32 * size + tools.len().saturating_sub(1) as f32 * gap;
+    let gaps = tools.len().saturating_sub(1) as f32 + if actions < tools.len() { 2.0 } else { 0.0 };
+    let full = tools.len() as f32 * size + gaps * gap;
+    let fit = ((screen.width() - 16.0) / full).min(1.0);
+    size = (size * fit).floor();
+    gap = (gap * fit).floor().max(2.0);
+    let width = tools.len() as f32 * size + gaps * gap;
     let top = screen.bottom() - label_space - size - if compact { 4.0 } else { 14.0 };
     let mut x = screen.center().x - width / 2.0;
     let mut clicked = None;
     let mut hovered = None;
     for (index, tool) in tools.iter().enumerate() {
+        if index == actions && index > 0 {
+            // The divider sits in a gap twice as wide as the others.
+            let divider = x + gap / 2.0;
+            root.painter().vline(
+                divider,
+                (top + size * 0.2)..=(top + size * 0.8),
+                Stroke::new(1.0, Color32::from_white_alpha(40)),
+            );
+            x += gap * 2.0;
+        }
         let rect = Rect::from_min_size(pos2(x, top), Vec2::splat(size));
         let response = tile(
             root,
@@ -300,56 +417,99 @@ pub fn taskbar(root: &mut Ui, tools: &[Tool<'_>]) -> (Option<usize>, Rect) {
     (clicked, bar)
 }
 
-/// Which tool windows are open or pinned. Kept in egui memory for the session.
-#[derive(Clone, Default)]
-pub struct Windows {
-    pub open: Vec<bool>,
-    pub pinned: Vec<bool>,
+/// The id of a tool window. `generation` changes when the windows are
+/// rearranged, so egui forgets where they were.
+pub fn window_id(index: usize, generation: u32) -> Id {
+    Id::unique(("overlay window", index, generation))
 }
 
-impl Windows {
-    fn id() -> Id {
-        Id::unique("overlay windows")
-    }
+/// Space kept between snapped windows, and how close an edge must come to
+/// snap.
+const SNAP_GAP: f32 = 8.0;
+const SNAP_DISTANCE: f32 = 14.0;
 
-    pub fn load(ctx: &egui::Context, count: usize, initially_open: usize) -> Self {
-        let mut state = ctx
-            .data(|d| d.get_temp::<Self>(Self::id()))
-            .unwrap_or_else(|| Self {
-                open: (0..count).map(|i| i == initially_open).collect(),
-                pinned: vec![false; count],
-            });
-        state.open.resize(count, false);
-        state.pinned.resize(count, false);
-        state
+/// Where a window dropped at `rect` comes to rest: an edge within reach of
+/// the area's edges, or of another window's, lines up with it. Returns the
+/// new corner and the lines it lined up with, to draw while dragging.
+pub fn snap(rect: Rect, area: Rect, others: &[Rect]) -> (egui::Pos2, [Option<f32>; 2]) {
+    let size = rect.size();
+    let mut corner = rect.min;
+    let mut guides = [None; 2];
+    for axis in 0..2 {
+        let (start, end, length) = if axis == 0 {
+            (area.left(), area.right(), size.x)
+        } else {
+            (area.top(), area.bottom(), size.y)
+        };
+        // Candidate corners, each with the line it lines up with.
+        let mut candidates = vec![(start, start), (end - length, end)];
+        for other in others {
+            let (low, high) = if axis == 0 {
+                (other.left(), other.right())
+            } else {
+                (other.top(), other.bottom())
+            };
+            // Beside or after it, then edges aligned with its edges.
+            candidates.push((high + SNAP_GAP, high));
+            candidates.push((low - SNAP_GAP - length, low));
+            candidates.push((low, low));
+            candidates.push((high - length, high));
+        }
+        let current = corner[axis];
+        if let Some((value, line)) = candidates
+            .into_iter()
+            .filter(|(value, _)| (value - current).abs() <= SNAP_DISTANCE)
+            .filter(|(value, _)| *value >= start - 0.5 && value + length <= end + 0.5)
+            .min_by(|a, b| (a.0 - current).abs().total_cmp(&(b.0 - current).abs()))
+        {
+            corner[axis] = value;
+            guides[axis] = Some(line);
+        }
     }
-
-    pub fn store(self, ctx: &egui::Context) {
-        ctx.data_mut(|d| d.insert_temp(Self::id(), self));
-    }
-
-    pub fn any_pinned(&self) -> bool {
-        self.open
-            .iter()
-            .zip(&self.pinned)
-            .any(|(open, pinned)| *open && *pinned)
-    }
+    (corner, guides)
 }
 
 /// A floating tool window. When `interactive` is false the window is shown
-/// pinned over the running preview and ignores the pointer.
+/// pinned over the running preview and ignores the pointer. `state` holds
+/// where it was left, and is updated with where it is now. `others` are the
+/// other open windows, for snapping.
 #[allow(clippy::too_many_arguments)]
 pub fn window(
     ctx: &egui::Context,
-    index: usize,
+    id: Id,
     title: &str,
     default_pos: egui::Pos2,
     area: Rect,
     interactive: bool,
     width: f32,
-    state: &mut Windows,
+    others: &[Rect],
+    state: &mut crate::layout::WindowLayout,
     content: impl FnOnce(&mut Ui),
 ) -> Option<Rect> {
+    // Opening and closing: egui fades the window, and it grows from 96%.
+    let shown = ctx.animate_bool_with_time_and_easing(
+        id.with("shown"),
+        state.open,
+        WINDOW_ANIMATION,
+        egui::emath::easing::cubic_out,
+    );
+    if !state.open && shown <= 0.0 {
+        return None;
+    }
+    let layer = egui::LayerId::new(egui::Order::Middle, id);
+    let scale = 0.96 + 0.04 * shown;
+    match ctx.memory(|memory| memory.area_rect(id)) {
+        Some(last) if scale < 1.0 => {
+            let center = last.center().to_vec2();
+            ctx.set_transform_layer(
+                layer,
+                egui::emath::TSTransform::from_translation(center * (1.0 - scale))
+                    * egui::emath::TSTransform::from_scaling(scale),
+            );
+        }
+        _ => ctx.set_transform_layer(layer, egui::emath::TSTransform::IDENTITY),
+    }
+
     let frame = egui::Frame::new()
         .fill(Color32::from_rgba_unmultiplied(
             30,
@@ -360,10 +520,10 @@ pub fn window(
         .stroke(Stroke::new(1.0, Color32::from_rgb(52, 58, 70)))
         .corner_radius(CornerRadius::same(RADIUS))
         .inner_margin(Margin {
-            left: 16,
-            right: 16,
-            top: 12,
-            bottom: 16,
+            left: 14,
+            right: 12,
+            top: 10,
+            bottom: 14,
         })
         .shadow(egui::Shadow {
             offset: [0, 14],
@@ -371,34 +531,76 @@ pub fn window(
             spread: 0,
             color: Color32::from_black_alpha(120),
         });
-    let width = width.min(area.width() - 8.0).max(200.0);
-    let mut open = state.open[index];
-    let mut pinned = state.pinned[index];
-    let shown = egui::Window::new(title)
-        .id(Id::unique(("overlay window", index)))
+    let screen = ctx.content_rect();
+    let saved_pos = state
+        .position
+        .map(|[x, y]| screen.min + vec2(x * screen.width(), y * screen.height()));
+    let width = state
+        .width
+        .unwrap_or(width)
+        .min(area.width() - 8.0)
+        .max(MIN_WINDOW_WIDTH);
+    let mut open = state.open;
+    let mut visible = state.open;
+    let mut pinned = state.pinned;
+    let snap_target = id.with("snap target");
+    let slide_id = id.with("snap slide");
+    let dragging = ctx.is_being_dragged(id.with("move"));
+    // A dropped window slides to where it snaps.
+    let slide = ctx
+        .data(|d| d.get_temp::<(egui::Pos2, egui::Pos2, f64)>(slide_id))
+        .filter(|_| !dragging)
+        .map(|(from, to, start)| {
+            let age = (ctx.input(|input| input.time) - start) as f32;
+            let t = egui::emath::easing::cubic_out((age / WINDOW_ANIMATION).clamp(0.0, 1.0));
+            if t >= 1.0 {
+                ctx.data_mut(|d| d.remove::<(egui::Pos2, egui::Pos2, f64)>(slide_id));
+            } else {
+                ctx.request_repaint();
+            }
+            from + (to - from) * t
+        });
+    if dragging {
+        ctx.data_mut(|d| d.remove::<(egui::Pos2, egui::Pos2, f64)>(slide_id));
+    }
+    // Dragging an edge or corner sets the width and the most height the
+    // window takes; shorter content shrinks it. A pinned window keeps the
+    // size it had in the menu.
+    let mut window = egui::Window::new(title)
+        .id(id)
+        .open(&mut visible)
         .title_bar(false)
-        .resizable(false)
+        .resizable(interactive && state.open)
         .collapsible(false)
         .frame(frame)
-        .default_pos(default_pos)
+        .default_pos(saved_pos.unwrap_or(default_pos))
+        .default_width(width)
+        .default_height(state.height.unwrap_or(area.height()))
+        .min_width(MIN_WINDOW_WIDTH)
+        .min_height(120.0)
+        .max_size(area.size())
         .constrain_to(area)
-        .interactable(interactive)
-        .show(ctx, |ui| {
-            ui.set_width(width - 32.0);
-            ui.spacing_mut().item_spacing.y = 0.0;
-            ui.horizontal(|ui| {
-                ui.label(text(title, if interactive { 21.0 } else { 16.0 }, 700.0).color(TEXT));
+        .interactable(interactive && state.open);
+    if let Some(position) = slide {
+        window = window.current_pos(position);
+    }
+    let mut overflowing = false;
+    let shown = window.show(ctx, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.allocate_ui_with_layout(
+            vec2(ui.available_width(), 24.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.add_space(2.0);
+                ui.label(text(title, if interactive { 16.0 } else { 14.0 }, 650.0).color(TEXT));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if interactive {
-                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
-                        if chrome_button(ui, rect, ("close", index), Icon::Close, "Close", false)
-                            .clicked()
-                        {
+                        if chrome_button(ui, (title, 0), Icon::Close, "Close", false).clicked() {
                             open = false;
                             pinned = false;
                         }
-                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
-                        if chrome_button(ui, rect, ("pin", index), Icon::Pin, "Pin", pinned)
+                        ui.add_space(2.0);
+                        if chrome_button(ui, (title, 1), Icon::Pin, "Pin", pinned)
                             .on_hover_text(if pinned {
                                 "Unpin"
                             } else {
@@ -409,50 +611,109 @@ pub fn window(
                             pinned = !pinned;
                         }
                     } else {
-                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
                         paint_icon(ui.painter(), Icon::Pin, rect, ACCENT);
                     }
                 });
+            },
+        );
+        ui.add_space(8.0);
+        let body = egui::ScrollArea::vertical()
+            .id_salt(id.with("body"))
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                content(ui);
             });
-            ui.add_space(10.0);
-            egui::ScrollArea::vertical()
-                .id_salt(("overlay window body", index))
-                .max_height((area.height() - 90.0).max(60.0))
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    content(ui);
-                });
-        });
-    state.open[index] = open;
-    state.pinned[index] = pinned;
-    shown.map(|shown| shown.response.rect)
+        overflowing = body.content_size.y > body.inner_rect.height() + 1.0;
+    });
+    if state.open {
+        state.open = open;
+        state.pinned = pinned;
+    }
+    let rect = shown.map(|shown| shown.response.rect)?;
+    if !state.open {
+        // Fading out: keep the saved place as it was.
+        return Some(rect);
+    }
+
+    // Snapping: while the window is dragged, show what it will line up
+    // with; when it is dropped, slide it there.
+    if interactive {
+        if dragging {
+            let (target, guides) = snap(rect, area, others);
+            ctx.data_mut(|d| d.insert_temp(snap_target, target));
+            let painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                Id::unique("overlay snap guides"),
+            ));
+            let stroke = Stroke::new(1.0, ACCENT.gamma_multiply(0.7));
+            if let Some(x) = guides[0] {
+                painter.vline(x, area.y_range(), stroke);
+            }
+            if let Some(y) = guides[1] {
+                painter.hline(area.x_range(), y, stroke);
+            }
+        } else if let Some(target) = ctx.data_mut(|d| d.remove_temp::<egui::Pos2>(snap_target))
+            && target != rect.min
+        {
+            let now = ctx.input(|input| input.time);
+            ctx.data_mut(|d| d.insert_temp(slide_id, (rect.min, target, now)));
+            ctx.request_repaint();
+        }
+    }
+    // While sliding, save where the window will end up.
+    let resting = ctx
+        .data(|d| d.get_temp::<(egui::Pos2, egui::Pos2, f64)>(slide_id))
+        .map_or(rect.min, |(_, to, _)| to);
+
+    let round = |value: f32| (value * 10_000.0).round() / 10_000.0;
+    state.position = Some([
+        round((resting.x - screen.left()) / screen.width()),
+        round((resting.y - screen.top()) / screen.height()),
+    ]);
+    state.width = Some(rect.width().round());
+    // A height is kept only when it is the user's limit, not the content's
+    // or the screen's.
+    state.height =
+        (overflowing && rect.height() < area.height() - 2.0).then(|| rect.height().round());
+    Some(rect)
 }
 
+/// A small icon button in a window's title row. It takes little room in the
+/// row but answers to clicks a few points around the icon.
 fn chrome_button(
-    ui: &Ui,
-    rect: Rect,
+    ui: &mut Ui,
     salt: (&str, usize),
     icon: Icon,
     label: &str,
     active: bool,
 ) -> Response {
-    let response = ui.interact(rect, Id::unique(("overlay chrome", salt)), Sense::click());
+    let (rect, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
+    let target = rect.expand2(vec2(3.0, 5.0));
+    let response = ui.interact(target, Id::unique(("overlay chrome", salt)), Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, label));
-    if response.hovered() {
-        ui.painter().rect_filled(rect, RADIUS, TILE);
+    let fill = if response.hovered() {
+        Some(TILE)
+    } else if active {
+        Some(ACCENT_TINT)
+    } else {
+        None
+    };
+    if let Some(fill) = fill {
+        ui.painter().rect_filled(target, RADIUS, fill);
     }
-    focus_ring(ui, &response, rect);
+    focus_ring(ui, &response, target);
     paint_icon(
         ui.painter(),
         icon,
-        rect.shrink(7.0),
+        Rect::from_center_size(rect.center(), Vec2::splat(15.0)),
         if active {
             ACCENT
         } else if response.hovered() {
             TEXT
         } else {
-            MUTED
+            SOFT
         },
     );
     response
@@ -481,32 +742,76 @@ pub fn section(ui: &mut Ui, label: &str) {
 /// A section label with a text action on the right, such as a reset. The
 /// action shows only when it would change something; returns true on click.
 pub fn section_action(ui: &mut Ui, label: &str, action: &str, available: bool) -> bool {
+    section_tools(ui, label, available.then_some(action), None).0
+}
+
+/// An icon toggle in a section's label row, such as a link between two
+/// controls.
+pub struct SectionToggle<'a> {
+    pub on: Icon,
+    pub off: Icon,
+    pub label: &'a str,
+    pub active: bool,
+}
+
+/// A section label with an optional text action and an optional icon toggle
+/// on the right. Returns whether each was clicked.
+pub fn section_tools(
+    ui: &mut Ui,
+    label: &str,
+    action: Option<&str>,
+    toggle: Option<SectionToggle<'_>>,
+) -> (bool, bool) {
     let top = ui.cursor().top();
     section(ui, label);
-    if !available {
-        return false;
+    let line = Rect::from_x_y_ranges(ui.max_rect().x_range(), top + 2.0..=ui.cursor().top());
+    let mut right = line.right() - 6.0;
+    let mut toggled = false;
+    if let Some(toggle) = toggle {
+        let rect = Rect::from_min_max(pos2(right - 26.0, line.top()), pos2(right, line.bottom()));
+        let response = ui.interact(rect, Id::unique(("section toggle", label)), Sense::click());
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::CheckBox, true, toggle.active, toggle.label)
+        });
+        if response.hovered() {
+            ui.painter().rect_filled(rect, RADIUS, TILE);
+        } else if toggle.active {
+            ui.painter().rect_filled(rect, RADIUS, ACCENT_TINT);
+        }
+        focus_ring(ui, &response, rect);
+        paint_icon(
+            ui.painter(),
+            if toggle.active { toggle.on } else { toggle.off },
+            Rect::from_center_size(rect.center(), Vec2::splat(16.0)),
+            if toggle.active { ACCENT } else { SOFT },
+        );
+        toggled = response.on_hover_text(toggle.label).clicked();
+        right = rect.left() - 4.0;
     }
-    let galley = line_galley(ui, text(action, 12.5, 600.0).color(ACCENT), 160.0);
-    let right = ui.max_rect().right() - 10.0;
-    let rect = Rect::from_min_max(
-        pos2(right - galley.size().x - 8.0, top + 2.0),
-        pos2(right + 4.0, ui.cursor().top()),
-    );
-    let response = ui.interact(rect, Id::unique(("section action", label)), Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, action));
-    if response.hovered() {
-        ui.painter().rect_filled(rect, RADIUS, TILE);
+    let mut clicked = false;
+    if let Some(action) = action {
+        let galley = line_galley(ui, text(action, 12.5, 600.0).color(ACCENT), 160.0);
+        let rect = Rect::from_min_max(
+            pos2(right - galley.size().x - 12.0, line.top()),
+            pos2(right, line.bottom()),
+        );
+        let response = ui.interact(rect, Id::unique(("section action", label)), Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, action));
+        if response.hovered() {
+            ui.painter().rect_filled(rect, RADIUS, TILE);
+        }
+        focus_ring(ui, &response, rect);
+        ui.painter().galley(
+            pos2(
+                rect.right() - 6.0 - galley.size().x,
+                rect.center().y - galley.size().y / 2.0,
+            ),
+            galley,
+            if response.hovered() { TEXT } else { ACCENT },
+        );
+        clicked = response.clicked();
     }
-    focus_ring(ui, &response, rect);
-    ui.painter().galley(
-        pos2(
-            rect.right() - 4.0 - galley.size().x,
-            rect.center().y - galley.size().y / 2.0,
-        ),
-        galley,
-        if response.hovered() { TEXT } else { ACCENT },
-    );
-    response.clicked()
+    (clicked, toggled)
 }
 
 /// A compact slider row: label, track and value on one line. Double-click
@@ -610,6 +915,26 @@ fn slider_track(
     *value != before
 }
 
+/// A vertical black gradient from `top` to `bottom` alpha.
+fn fade(painter: &egui::Painter, rect: Rect, top: u8, bottom: u8) {
+    let mut mesh = egui::Mesh::default();
+    let (high, low) = (
+        Color32::from_black_alpha(top),
+        Color32::from_black_alpha(bottom),
+    );
+    for (pos, color) in [
+        (rect.left_top(), high),
+        (rect.right_top(), high),
+        (rect.right_bottom(), low),
+        (rect.left_bottom(), low),
+    ] {
+        mesh.colored_vertex(pos, color);
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(mesh);
+}
+
 /// Space between two sections.
 pub fn gap(ui: &mut Ui) {
     ui.add_space(16.0);
@@ -706,18 +1031,18 @@ pub fn key_row(ui: &mut Ui, key: &str, label: &str) {
     separator(ui, rect);
 }
 
-/// A clickable list row with a square check on the right.
+/// A clickable list row with a switch on the right.
 pub fn toggle_row(ui: &mut Ui, value: &mut bool, label: &str, hint: Option<&str>) {
     let width = ui.available_width();
-    let label_galley = line_galley(ui, text(label, 14.0, 500.0).color(TEXT), width - 60.0);
-    let hint = hint.map(|hint| line_galley(ui, text(hint, 12.5, 400.0).color(MUTED), width - 60.0));
+    let label_galley = line_galley(ui, text(label, 14.0, 500.0).color(TEXT), width - 66.0);
+    let hint = hint.map(|hint| line_galley(ui, text(hint, 12.5, 400.0).color(MUTED), width - 66.0));
     let height = if hint.is_some() { 50.0 } else { 38.0 };
     let (rect, mut response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     if response.clicked() {
         *value = !*value;
         response.mark_changed();
     }
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, *value, label));
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, true, *value, label));
     if response.hovered() {
         ui.painter()
             .rect_filled(rect, 2.0, Color32::from_white_alpha(8));
@@ -735,24 +1060,17 @@ pub fn toggle_row(ui: &mut Ui, value: &mut bool, label: &str, hint: Option<&str>
             MUTED,
         );
     }
-    let check = Rect::from_center_size(
-        pos2(rect.right() - 20.0, rect.center().y),
-        Vec2::splat(20.0),
+    let track =
+        Rect::from_center_size(pos2(rect.right() - 28.0, rect.center().y), vec2(36.0, 20.0));
+    let t = ui.ctx().animate_bool_responsive(response.id, *value);
+    ui.painter()
+        .rect_filled(track, 10.0, TILE_HOVER.lerp_to_gamma(ACCENT, t));
+    let knob = pos2(
+        egui::lerp(track.left() + 10.0..=track.right() - 10.0, t),
+        track.center().y,
     );
-    if *value {
-        ui.painter().rect_filled(check, 2.0, ACCENT);
-        ui.painter().add(egui::Shape::line(
-            vec![
-                check.left_center() + vec2(4.5, 0.5),
-                check.center() + vec2(-1.5, 5.0),
-                check.right_top() + vec2(-4.5, 5.5),
-            ],
-            Stroke::new(2.2, BG),
-        ));
-    } else {
-        ui.painter()
-            .rect_stroke(check, 2.0, Stroke::new(1.5, MUTED), StrokeKind::Inside);
-    }
+    ui.painter()
+        .circle_filled(knob, 7.0, TEXT.lerp_to_gamma(BG, t));
     separator(ui, rect);
 }
 
@@ -1018,5 +1336,39 @@ pub fn frame_graph(
             BG.gamma_multiply(0.85),
         );
         painter.galley(at, label, SOFT);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_snap_to_the_area_and_beside_each_other() {
+        let area = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 600.0));
+        let other = Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(300.0, 200.0));
+        let size = egui::vec2(200.0, 150.0);
+
+        // Near the left edge of the area.
+        let (corner, guides) = snap(
+            Rect::from_min_size(egui::pos2(9.0, 400.0), size),
+            area,
+            &[other],
+        );
+        assert_eq!(corner, egui::pos2(0.0, 400.0));
+        assert_eq!(guides, [Some(0.0), None]);
+
+        // Near the other window's right side: lands one gap away, with the
+        // tops lined up.
+        let (corner, _) = snap(
+            Rect::from_min_size(egui::pos2(415.0, 108.0), size),
+            area,
+            &[other],
+        );
+        assert_eq!(corner, egui::pos2(400.0 + SNAP_GAP, 100.0));
+
+        // Far from everything: stays put.
+        let free = Rect::from_min_size(egui::pos2(600.0, 330.0), size);
+        assert_eq!(snap(free, area, &[other]), (free.min, [None, None]));
     }
 }
