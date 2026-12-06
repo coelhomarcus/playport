@@ -1465,24 +1465,27 @@ impl ApplicationHandler<Event> for App {
                 size.to_physical(monitor.scale_factor()),
             ));
         }
+        let language = self.language;
         let result = event_loop
             .create_window(attributes)
-            .inspect(|window| {
+            .map(|window| {
                 if !window.is_decorated() {
-                    titlebar::take_hit_testing(window);
+                    titlebar::take_hit_testing(&window);
                 }
-                // Created hidden, it appears with its icons, background and
-                // logo while the renderer starts.
-                splash::set_icons(window, theme::current());
-                splash::show(window, theme::current());
+                // Created hidden, it appears with its icons, background, logo
+                // and a progress bar while the renderer starts.
+                splash::set_icons(&window, theme::current());
+                let splash = splash::Splash::show(&window, theme::current(), language);
+                splash.progress(0.1);
+                (Arc::new(window), splash)
             })
-            .map(Arc::new)
             .map_err(anyhow::Error::from)
-            .and_then(|window| {
+            .and_then(|(window, splash)| {
                 pollster::block_on(Presenter::new(
                     window,
                     self.proxy.clone(),
                     self.display_output,
+                    &mut |fraction| splash.progress(fraction),
                 ))
             });
         match result {

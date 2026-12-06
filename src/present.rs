@@ -1251,6 +1251,8 @@ impl Presenter {
         window: Arc<Window>,
         proxy: EventLoopProxy<Event>,
         output: DisplayOutput,
+        // Told how far the start has got, from 0 to 1, for the splash.
+        progress: &mut dyn FnMut(f32),
     ) -> Result<Self> {
         let instance = Instance::new(InstanceDescriptor::new_without_display_handle());
         let surface = instance.create_surface(window.clone())?;
@@ -1264,7 +1266,9 @@ impl Presenter {
             })
             .await
             .context("no compatible GPU adapter")?;
+        progress(0.35);
         let (device, queue) = adapter.request_device(&DeviceDescriptor::default()).await?;
+        progress(0.5);
         let fail = proxy.clone();
         device.set_device_lost_callback(move |reason, message| {
             if reason != DeviceLostReason::Destroyed {
@@ -1323,12 +1327,16 @@ impl Presenter {
             ),
         );
 
+        progress(0.55);
         let pipeline = video_pipeline(&device, config.format);
+        progress(0.7);
         let uniforms = video_uniform_buffer(&device);
         let context = egui::Context::default();
         ui::configure(&context);
         let crt = crt_pass::CrtPasses::new(&device, config.format);
+        progress(0.85);
         let resample = resample_pass::ResamplePasses::new(&device, config.format);
+        progress(0.9);
         let ui = egui_winit::State::new(
             context.clone(),
             egui::ViewportId::ROOT,
@@ -1338,6 +1346,7 @@ impl Presenter {
             None,
         );
         let renderer = Renderer::new(&device, config.format, RendererOptions::default());
+        progress(1.0);
         Ok(Self {
             window,
             instance,

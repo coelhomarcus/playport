@@ -278,12 +278,7 @@ fn gradient_texture(
     }
     const STEPS: usize = 128;
     let pixels: Vec<Color32> = (0..STEPS)
-        .map(|step| {
-            let at = step as f32 / (STEPS - 1) as f32 * (stops.len() - 1) as f32;
-            let index = (at.floor() as usize).min(stops.len() - 2);
-            let fraction = at - index as f32;
-            lerp(stops[index], stops[index + 1], fraction)
-        })
+        .map(|step| sample(stops, step as f32 / (STEPS - 1) as f32))
         .collect();
     let size = if vertical { [1, STEPS] } else { [STEPS, 1] };
     let texture = ctx.load_texture(
@@ -298,6 +293,19 @@ fn gradient_texture(
     let handle = texture.id();
     ctx.data_mut(|data| data.insert_temp(id, texture));
     handle
+}
+
+/// The color `t` of the way along `stops`, spread evenly from 0 to 1.
+pub fn sample(stops: &[Color32], t: f32) -> Color32 {
+    match stops {
+        [] => Color32::TRANSPARENT,
+        [only] => *only,
+        _ => {
+            let at = t.clamp(0.0, 1.0) * (stops.len() - 1) as f32;
+            let index = (at.floor() as usize).min(stops.len() - 2);
+            lerp(stops[index], stops[index + 1], at - index as f32)
+        }
+    }
 }
 
 fn lerp(from: Color32, to: Color32, fraction: f32) -> Color32 {
