@@ -393,6 +393,7 @@ fn preview_controls_fit_inside_the_window_with_and_without_audio() {
     let mut open = true;
     let mut fullscreen = false;
     let mut scale = Scaling::Fit;
+    let mut crt = crate::crt::Crt::default();
     for (mut language, with_audio) in [
         (crate::i18n::Language::English, true),
         (crate::i18n::Language::English, false),
@@ -412,6 +413,7 @@ fn preview_controls_fit_inside_the_window_with_and_without_audio() {
                 alternate_audio: true,
             },
             scaling: &mut scale,
+            crt: &mut crt,
             fullscreen: &mut fullscreen,
             menu_open: &mut open,
             show_picture: true,
@@ -430,7 +432,7 @@ fn preview_controls_fit_inside_the_window_with_and_without_audio() {
                     ..Default::default()
                 };
                 let mut output = ctx.run_ui(input, |root| {
-                    drawn = preview_overlay(root, &mut controls, None);
+                    drawn = preview_overlay(root, &mut controls, None, Some(120_000));
                 });
                 output.textures_delta.clear();
             }
@@ -445,4 +447,257 @@ fn preview_controls_fit_inside_the_window_with_and_without_audio() {
             assert!(*controls.menu_open);
         }
     }
+}
+
+/// Draws a flat linear-light picture, one texel per simulated pixel, through
+/// the CRT shader into a 32 × 64 RGBA8 target and returns its rows. The same
+/// picture stands in for the previous frame and the halation.
+fn render_crt(
+    device: &Device,
+    queue: &Queue,
+    source: (u32, u32),
+    level: f32,
+    settings: &crate::crt::Uniforms,
+) -> Result<Vec<[u8; 128]>> {
+    let (width, height) = (32, 64);
+    let extent = |width, height| Extent3d {
+        width,
+        height,
+        depth_or_array_layers: 1,
+    };
+    let picture = device.create_texture(&TextureDescriptor {
+        label: Some("CRT validation source"),
+        size: extent(source.0, source.1),
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: TextureFormat::Rgba16Float,
+        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let half = half_float(level).to_le_bytes();
+    let one = half_float(1.0).to_le_bytes();
+    let texel = [
+        half[0], half[1], half[0], half[1], half[0], half[1], one[0], one[1],
+    ];
+    let pixels = texel.repeat((source.0 * source.1) as usize);
+    queue.write_texture(
+        picture.as_image_copy(),
+        &pixels,
+        TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(source.0 * 8),
+            rows_per_image: Some(source.1),
+        },
+        extent(source.0, source.1),
+    );
+    let pipeline = crt_pipeline(device, TextureFormat::Rgba8Unorm);
+    let buffer = device.create_buffer_init(&util::BufferInitDescriptor {
+        label: Some("CRT validation settings"),
+        contents: bytemuck::bytes_of(settings),
+        usage: BufferUsages::UNIFORM,
+    });
+    let sampler = device.create_sampler(&SamplerDescriptor {
+        mag_filter: FilterMode::Linear,
+        min_filter: FilterMode::Linear,
+        ..Default::default()
+    });
+    let view = picture.create_view(&Default::default());
+    let bind = device.create_bind_group(&BindGroupDescriptor {
+        label: Some("CRT validation inputs"),
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[
+            BindGroupEntry {
+                binding: 0,
+                resource: BindingResource::TextureView(&view),
+            },
+            BindGroupEntry {
+                binding: 1,
+                resource: BindingResource::TextureView(&view),
+            },
+            BindGroupEntry {
+                binding: 2,
+                resource: BindingResource::TextureView(&view),
+            },
+            BindGroupEntry {
+                binding: 3,
+                resource: BindingResource::Sampler(&sampler),
+            },
+            BindGroupEntry {
+                binding: 4,
+                resource: buffer.as_entire_binding(),
+            },
+        ],
+    });
+    let target = device.create_texture(&TextureDescriptor {
+        label: Some("CRT validation target"),
+        size: extent(width, height),
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: TextureFormat::Rgba8Unorm,
+        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let target_view = target.create_view(&Default::default());
+    let stride = COPY_BYTES_PER_ROW_ALIGNMENT.max(width * 4);
+    let readback = device.create_buffer(&BufferDescriptor {
+        label: Some("CRT validation readback"),
+        size: u64::from(stride * height),
+        usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+            color_attachments: &[Some(RenderPassColorAttachment {
+                view: &target_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Operations {
+                    load: LoadOp::Clear(Color::BLACK),
+                    store: StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &bind, &[]);
+        pass.draw(0..3, 0..1);
+    }
+    encoder.copy_texture_to_buffer(
+        target.as_image_copy(),
+        TexelCopyBufferInfo {
+            buffer: &readback,
+            layout: TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(stride),
+                rows_per_image: Some(height),
+            },
+        },
+        extent(width, height),
+    );
+    let work = queue.submit([encoder.finish()]);
+    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    let slice = readback.slice(..);
+    slice.map_async(MapMode::Read, move |result| {
+        let _ = send.try_send(result);
+    });
+    device.poll(PollType::Wait {
+        submission_index: Some(work),
+        timeout: Some(Duration::from_secs(5)),
+    })?;
+    receive
+        .recv_timeout(Duration::from_secs(5))
+        .context("GPU pixel readback timeout")??;
+    let bytes = slice.get_mapped_range()?;
+    Ok((0..height as usize)
+        .map(|row| bytes[row * stride as usize..][..128].try_into().unwrap())
+        .collect())
+}
+
+/// IEEE half precision for values in 0..=1.
+fn half_float(value: f32) -> u16 {
+    if value <= 0.0 {
+        return 0;
+    }
+    let bits = value.to_bits();
+    let exponent = ((bits >> 23) & 0xff) as i32 - 127 + 15;
+    ((exponent as u16) << 10) | ((bits >> 13) & 0x3ff) as u16
+}
+
+#[test]
+#[ignore = "requires a physical Metal or DX12 adapter"]
+fn gpu_crt_draws_scanlines_and_curved_corners() -> Result<()> {
+    use crate::crt::{Crt, Lines, Preset, Uniforms};
+    let instance = Instance::new(InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&RequestAdapterOptions::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&DeviceDescriptor::default()))?;
+    let rect = [0.0, 0.0, 32.0, 64.0];
+    let red = |rows: &[[u8; 128]], x: usize, y: usize| rows[y][x * 4];
+
+    // Four source lines drawn 16 pixels tall: bright centers, darker gaps.
+    let flat = Crt {
+        preset: Preset::Arcade,
+        lines: Lines::Native,
+        ..Crt::default()
+    };
+    let mut settings = Uniforms::new(flat, 8, 4, rect, 1.0, true);
+    settings.mask[0] = 0.0;
+    settings.finish[1] = 0.0;
+    let rows = render_crt(&device, &queue, (8, 4), 0.5, &settings)?;
+    for line in 1..3 {
+        let center = red(&rows, 16, line * 16 + 8);
+        let gap = red(&rows, 16, line * 16);
+        ensure!(
+            center > gap.saturating_add(30),
+            "line {line}: center {center} gap {gap}"
+        );
+    }
+
+    // The tube preset bends the picture and rounds its corners.
+    let tube = Crt {
+        preset: Preset::Tube,
+        lines: Lines::Native,
+        ..Crt::default()
+    };
+    let rows = render_crt(
+        &device,
+        &queue,
+        (8, 4),
+        1.0,
+        &Uniforms::new(tube, 8, 4, rect, 1.0, true),
+    )?;
+    ensure!(red(&rows, 0, 0) == 0, "corner {}", red(&rows, 0, 0));
+    ensure!(red(&rows, 16, 24) > 150, "center {}", red(&rows, 16, 24));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a physical Metal or DX12 adapter"]
+fn gpu_crt_rolling_scan_keeps_brightness_across_the_cycle() -> Result<()> {
+    use crate::crt::{Crt, Lines, Preset, Uniforms};
+    let instance = Instance::new(InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&RequestAdapterOptions::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&DeviceDescriptor::default()))?;
+    let crt = Crt {
+        preset: Preset::Arcade,
+        lines: Lines::Native,
+        ..Crt::default()
+    };
+    let mut settings = Uniforms::new(crt, 8, 4, [0.0, 0.0, 32.0, 64.0], 1.0, true);
+    settings.mask[0] = 0.0;
+    settings.finish[1] = 0.0;
+    let linear = |rows: &[[u8; 128]], y: usize| {
+        let code = f64::from(rows[y][16 * 4]) / 255.0;
+        if code <= 0.04045 {
+            code / 12.92
+        } else {
+            ((code + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    // Dark grey uses about half of a two-refresh cycle. The top line is lit
+    // just after the beam draws it and dark in the next refresh, and every
+    // line averages to its brightness without the scan.
+    let steady = render_crt(&device, &queue, (8, 4), 0.2, &settings)?;
+    let mut refreshes = Vec::new();
+    for refresh in 0..2 {
+        settings.scan = [2.0, refresh as f32, 0.0, 0.0];
+        refreshes.push(render_crt(&device, &queue, (8, 4), 0.2, &settings)?);
+    }
+    ensure!(
+        linear(&refreshes[0], 8) > 0.4 && linear(&refreshes[1], 8) < 0.01,
+        "top line: {} then {}",
+        linear(&refreshes[0], 8),
+        linear(&refreshes[1], 8)
+    );
+    for y in [8, 24, 40, 56] {
+        let average = (linear(&refreshes[0], y) + linear(&refreshes[1], y)) / 2.0;
+        let expected = linear(&steady, y);
+        ensure!(
+            (average - expected).abs() < 0.015,
+            "row {y}: scan average {average:.3}, steady {expected:.3}"
+        );
+    }
+    Ok(())
 }

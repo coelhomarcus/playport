@@ -6,6 +6,7 @@ compile_error!("PlayPort currently targets Windows and macOS.");
 mod audio;
 mod capture;
 mod clock;
+mod crt;
 #[cfg(target_os = "windows")]
 mod diagnostics;
 mod i18n;
@@ -100,6 +101,7 @@ enum Command {
         duration: Option<Duration>,
         report: Option<PathBuf>,
         preview_menu_enabled: bool,
+        crt: crt::Crt,
         audio: Option<audio::Options>,
     },
     Help,
@@ -109,8 +111,8 @@ const HELP: &str = "PlayPort — video diagnostics
   playport [--setup] [--profile file]
   playport --list
   playport --list-audio
-  playport --capture <device> <mode> [--video-path upload|iosurface] [--preview-p010|--capture-hdr pq|hlg] [--seconds N] [--report file] [--hide-controls]
-  playport --synthetic [nv12|yuy2|uyvy|mjpeg|p010|hdr-pq|hdr-hlg|signal|reconnect] [--seconds N] [--report file] [--hide-controls]
+  playport --capture <device> <mode> [--video-path upload|iosurface] [--preview-p010|--capture-hdr pq|hlg] [--seconds N] [--report file] [--hide-controls] [--crt arcade|tube|pvm] [--crt-signal rgb|s-video|composite] [--crt-scan]
+  playport --synthetic [nv12|yuy2|uyvy|mjpeg|p010|hdr-pq|hdr-hlg|signal|reconnect] [--seconds N] [--report file] [--hide-controls] [--crt arcade|tube|pvm] [--crt-signal rgb|s-video|composite] [--crt-scan]
 
 Optional preview audio
   --audio-input ID|default --audio-output ID|default
@@ -187,6 +189,7 @@ fn parse_args() -> Result<Command> {
     let mut duration = None;
     let mut report = None;
     let mut preview_menu_enabled = true;
+    let mut crt = crt::Crt::default();
     let mut video_path = VideoPath::Upload;
     let mut preview_p010 = false;
     let mut sdr_surface_10bit = false;
@@ -208,6 +211,21 @@ fn parse_args() -> Result<Command> {
                 duration = Some(Duration::from_secs(seconds.into()));
             }
             "--hide-controls" => preview_menu_enabled = false,
+            "--crt" => {
+                crt.preset = args
+                    .next()
+                    .as_deref()
+                    .and_then(crt::Preset::parse)
+                    .context("--crt requires off, arcade, tube or pvm")?;
+            }
+            "--crt-scan" => crt.scan = true,
+            "--crt-signal" => {
+                crt.signal = args
+                    .next()
+                    .as_deref()
+                    .and_then(crt::Signal::parse)
+                    .context("--crt-signal requires rgb, s-video or composite")?;
+            }
             "--preview-p010" => preview_p010 = true,
             "--sdr-surface-10bit" => sdr_surface_10bit = true,
             "--hlg-to-pq" => hlg_to_pq = true,
@@ -334,6 +352,7 @@ fn parse_args() -> Result<Command> {
         duration,
         report,
         preview_menu_enabled: preview_menu_enabled && hdr.is_none(),
+        crt,
         audio,
     })
 }
@@ -386,6 +405,7 @@ struct App {
     duration: Option<Duration>,
     failure: Option<String>,
     scaling: Scaling,
+    crt: crt::Crt,
     fullscreen: bool,
     preview_menu_enabled: bool,
     menu_open: bool,
@@ -477,6 +497,7 @@ impl App {
         };
         let was_fullscreen = self.fullscreen;
         let was_menu_open = self.menu_open;
+        let previous_crt = self.crt;
         let previous_mix = self.audio.as_ref().map(audio::Monitor::mix);
         let mut mix = previous_mix;
         let mut go_home = false;
@@ -502,6 +523,7 @@ impl App {
                         .is_some_and(audio::Monitor::has_alternate),
                 },
                 scaling: &mut self.scaling,
+                crt: &mut self.crt,
                 fullscreen: &mut self.fullscreen,
                 menu_open: &mut self.menu_open,
                 show_picture: !matches!(
@@ -548,6 +570,13 @@ impl App {
             && Some(mix) != previous_mix
         {
             self.update_mix(mix);
+        }
+        if self.crt != previous_crt {
+            if let Some(profile) = &mut self.active_profile {
+                profile.crt = self.crt;
+                self.profile_dirty = true;
+            }
+            self.ui_dirty = true;
         }
         if let Some(frame) = frame
             && self.first_sample.is_none()
@@ -747,6 +776,7 @@ impl App {
             self.preview_p010 = p010;
             self.pending_video = Some(profile.clone());
         }
+        self.crt = profile.crt;
         self.active_profile = Some(profile);
         self.profile_dirty = true;
         self.close_setup();
@@ -1408,6 +1438,7 @@ impl ApplicationHandler<Event> for App {
                 if let Some(retry) = presenter.retry_at.filter(|&at| at > now) {
                     next_wake = Some(next_wake.map_or(retry, |at| at.min(retry)));
                 } else if presenter.retry_at.is_some()
+                    || presenter.scanning
                     || self.ui_dirty
                     || presenter.ui_repaint_at.is_some_and(|at| at <= now)
                     || (self.setup.is_none() && !self.mailbox.is_empty())
@@ -1487,6 +1518,7 @@ fn run() -> Result<()> {
         duration,
         report,
         preview_menu_enabled,
+        crt,
         requested_audio,
         setup_force,
     ) = match parse_args()? {
@@ -1504,6 +1536,7 @@ fn run() -> Result<()> {
             None,
             None,
             true,
+            crt::Crt::default(),
             None,
             Some((force, path)),
         ),
@@ -1515,6 +1548,7 @@ fn run() -> Result<()> {
             duration,
             report,
             preview_menu_enabled,
+            crt,
             audio,
         } => (
             source,
@@ -1524,6 +1558,7 @@ fn run() -> Result<()> {
             duration,
             report,
             preview_menu_enabled,
+            crt,
             audio,
             None,
         ),
@@ -1617,6 +1652,7 @@ fn run() -> Result<()> {
         finished: None,
         failure: None,
         scaling: Scaling::Fit,
+        crt,
         fullscreen: false,
         preview_menu_enabled,
         menu_open: false,

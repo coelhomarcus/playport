@@ -92,6 +92,13 @@ pub struct Presenter {
     ui: egui_winit::State,
     blur: RenderPipeline,
     backdrop: Option<Backdrop>,
+    crt: crt_pass::CrtPasses,
+    /// This refresh's place in the rolling scan cycle.
+    scan_refresh: u32,
+    /// The rolling scan redraws on every display refresh.
+    pub scanning: bool,
+    /// The display's refresh rate and when it was last read.
+    display_rate: Option<(Instant, Option<u32>)>,
     cursor_hidden: bool,
     renderer: Renderer,
     pub in_flight: bool,
@@ -166,6 +173,7 @@ pub struct Controls<'a> {
     pub language: &'a mut crate::i18n::Language,
     pub session: crate::setup::SessionInfo<'a>,
     pub scaling: &'a mut Scaling,
+    pub crt: &'a mut crate::crt::Crt,
     pub fullscreen: &'a mut bool,
     pub menu_open: &'a mut bool,
     pub show_picture: bool,
@@ -191,7 +199,13 @@ fn tool_name(index: usize, lang: crate::i18n::Language) -> (ui::Icon, &'static s
     }
 }
 
-fn tool_content(ui: &mut egui::Ui, index: usize, controls: &mut Controls<'_>, mode: Option<&Mode>) {
+fn tool_content(
+    ui: &mut egui::Ui,
+    index: usize,
+    controls: &mut Controls<'_>,
+    mode: Option<&Mode>,
+    display_rate: Option<u32>,
+) {
     use crate::overlay::{dropdown, gap, key_row, note, row, section, toggle_row, volume};
     let lang = *controls.language;
     match index {
@@ -230,6 +244,64 @@ fn tool_content(ui: &mut egui::Ui, index: usize, controls: &mut Controls<'_>, mo
                     .unwrap_or(0),
             ) {
                 *controls.scaling = modes[index];
+            }
+            gap(ui);
+            section(ui, "CRT");
+            let presets = crate::crt::Preset::ALL;
+            let options: Vec<_> = presets
+                .iter()
+                .map(|preset| (preset.label(lang), preset.detail(lang)))
+                .collect();
+            let current = presets.iter().position(|p| *p == controls.crt.preset);
+            if let Some(index) = dropdown(ui, "crt", &options, current.unwrap_or(0)) {
+                controls.crt.preset = presets[index];
+            }
+            if controls.crt.enabled() {
+                ui.add_space(6.0);
+                section(ui, lang.text("Scanlines", "Linhas de varredura"));
+                let counts = crate::crt::Lines::ALL;
+                let options: Vec<_> = counts
+                    .iter()
+                    .map(|lines| (lines.label(lang), lines.detail(lang)))
+                    .collect();
+                let current = counts.iter().position(|l| *l == controls.crt.lines);
+                if let Some(index) = dropdown(ui, "crt lines", &options, current.unwrap_or(0)) {
+                    controls.crt.lines = counts[index];
+                }
+                ui.add_space(6.0);
+                section(ui, lang.text("Signal", "Sinal"));
+                let signals = crate::crt::Signal::ALL;
+                let options: Vec<_> = signals
+                    .iter()
+                    .map(|signal| (signal.label(lang), signal.detail(lang)))
+                    .collect();
+                let current = signals.iter().position(|s| *s == controls.crt.signal);
+                if let Some(index) = dropdown(ui, "crt signal", &options, current.unwrap_or(0)) {
+                    controls.crt.signal = signals[index];
+                }
+                let cycle = mode
+                    .zip(display_rate)
+                    .and_then(|(mode, display)| crate::crt::scan_cycle(display, mode.rate));
+                let hint = match (cycle, display_rate) {
+                    (Some(cycle), Some(display)) => format!(
+                        "{} Hz · {cycle} {}",
+                        (display + 500) / 1000,
+                        lang.text("refreshes per frame", "atualizações por quadro"),
+                    ),
+                    _ => lang
+                        .text(
+                            "Needs a display with twice the video's frame rate",
+                            "Precisa de uma tela com o dobro da taxa do vídeo",
+                        )
+                        .to_owned(),
+                };
+                ui.add_space(8.0);
+                toggle_row(
+                    ui,
+                    &mut controls.crt.scan,
+                    lang.text("Rolling scan", "Varredura de feixe"),
+                    Some(&hint),
+                );
             }
             gap(ui);
             section(ui, lang.text("Window", "Janela"));
@@ -335,6 +407,7 @@ fn preview_overlay(
     root: &mut egui::Ui,
     controls: &mut Controls<'_>,
     mode: Option<&Mode>,
+    display_rate: Option<u32>,
 ) -> Vec<egui::Rect> {
     use crate::overlay;
     let lang = *controls.language;
@@ -441,7 +514,7 @@ fn preview_overlay(
             area,
             true,
             &mut windows,
-            |ui| tool_content(ui, index, controls, mode),
+            |ui| tool_content(ui, index, controls, mode, display_rate),
         ) {
             rects.push(rect);
         }
@@ -451,7 +524,12 @@ fn preview_overlay(
 }
 
 /// Pinned tool windows stay over the running preview, without taking input.
-fn pinned_windows(root: &mut egui::Ui, controls: &mut Controls<'_>, mode: Option<&Mode>) {
+fn pinned_windows(
+    root: &mut egui::Ui,
+    controls: &mut Controls<'_>,
+    mode: Option<&Mode>,
+    display_rate: Option<u32>,
+) {
     let ctx = root.ctx().clone();
     let mut windows = crate::overlay::Windows::load(&ctx, TOOLS, 0);
     if !windows.any_pinned() {
@@ -472,7 +550,7 @@ fn pinned_windows(root: &mut egui::Ui, controls: &mut Controls<'_>, mode: Option
             area,
             false,
             &mut windows,
-            |ui| tool_content(ui, index, controls, mode),
+            |ui| tool_content(ui, index, controls, mode, display_rate),
         );
     }
 }
@@ -648,6 +726,7 @@ impl Presenter {
         let context = egui::Context::default();
         ui::configure(&context);
         let blur = blur_pipeline(&device, config.format);
+        let crt = crt_pass::CrtPasses::new(&device, config.format);
         let ui = egui_winit::State::new(
             context.clone(),
             egui::ViewportId::ROOT,
@@ -677,6 +756,10 @@ impl Presenter {
             ui,
             blur,
             backdrop: None,
+            crt,
+            scan_refresh: 0,
+            scanning: false,
+            display_rate: None,
             cursor_hidden: false,
             renderer,
             in_flight: false,
@@ -691,6 +774,22 @@ impl Presenter {
         self.hdr_adapter
             .as_ref()
             .map(|adapter| self.surface.display_hdr_info(adapter))
+    }
+
+    /// The current display's refresh rate, read at most once a second.
+    fn display_millihertz(&mut self) -> Option<u32> {
+        let now = Instant::now();
+        if self
+            .display_rate
+            .is_none_or(|(at, _)| now.duration_since(at) > Duration::from_secs(1))
+        {
+            let rate = self
+                .window
+                .current_monitor()
+                .and_then(|monitor| monitor.refresh_rate_millihertz());
+            self.display_rate = Some((now, rate));
+        }
+        self.display_rate.and_then(|(_, rate)| rate)
     }
 
     pub fn editing_text(&self) -> bool {
@@ -812,6 +911,7 @@ impl Presenter {
         metrics.acquire.record(acquire_start.elapsed());
         let view = target.texture.create_view(&Default::default());
         let showing_setup = controls.setup.is_some();
+        let display_rate = self.display_millihertz();
         // The overlay grows and shrinks with the window, so it scales along with
         // the picture instead of snapping when the window changes size, as in
         // the macOS fullscreen animation.
@@ -831,9 +931,9 @@ impl Presenter {
                     *controls.language = lang.other();
                 }
             } else if *controls.menu_open {
-                preview_overlay(ui, &mut controls, mode);
+                preview_overlay(ui, &mut controls, mode, display_rate);
             } else if controls.overlay_enabled {
-                pinned_windows(ui, &mut controls, mode);
+                pinned_windows(ui, &mut controls, mode, display_rate);
             }
         });
         self.ui_repaint_at = output
@@ -867,8 +967,18 @@ impl Presenter {
             self.renderer
                 .update_buffers(&self.device, &self.queue, &mut encoder, &paint, &screen);
 
+        // HDR output keeps the picture untouched.
+        let crt_settings =
+            Some(*controls.crt).filter(|crt| crt.enabled() && self.output.hdr_input().is_none());
+        let scan = crt_settings
+            .filter(|crt| crt.scan && !showing_setup && !*controls.menu_open)
+            .zip(mode)
+            .and_then(|(_, mode)| crate::crt::scan_cycle(display_rate?, mode.rate));
+        let refresh = scan.map_or(0, |cycle| self.scan_refresh % cycle);
+        // The rolling scan takes a new frame once per cycle.
+        let new_frame = refresh == 0;
         // Consume after obtaining the drawable and preparing controls.
-        let observation = if self.video.is_some() && !showing_setup {
+        let observation = if self.video.is_some() && !showing_setup && new_frame {
             mailbox
                 .pop()
                 .filter(|frame| frame.generation == generation)
@@ -900,10 +1010,19 @@ impl Presenter {
             None
         };
         let backdrop = blurred.then_some(self.backdrop.as_ref()).flatten();
+        let mut fresh_crt = false;
+        let crt = match (crt_settings, mode, video_bind) {
+            (Some(crt), Some(mode), Some(_)) => Some((crt, mode)),
+            _ => None,
+        };
+        if crt_settings.is_none() {
+            self.crt.release();
+        }
         if let (Some(mode), Some(_)) = (mode, video_bind) {
+            let color = self.observed_color.as_deref().unwrap_or(&mode.color);
             let mut uniforms = uniforms(
                 mode,
-                self.observed_color.as_deref().unwrap_or(&mode.color),
+                color,
                 size.width,
                 size.height,
                 *controls.scaling,
@@ -917,33 +1036,63 @@ impl Presenter {
                     *value *= scale;
                 }
             }
+            if let Some((crt, mode)) = crt {
+                let mut settings = crate::crt::Uniforms::new(
+                    crt,
+                    mode.width,
+                    mode.height,
+                    uniforms.rect,
+                    self.window.scale_factor() as f32,
+                    !self.config.format.is_srgb(),
+                );
+                if backdrop.is_some() {
+                    // The mask only adds moiré to the blurred backdrop.
+                    settings.mask[0] = 0.0;
+                }
+                if let Some(cycle) = scan {
+                    settings.scan = [cycle as f32, refresh as f32, 0.0, 0.0];
+                }
+                fresh_crt = self.crt.prepare(
+                    &self.device,
+                    &self.queue,
+                    crt,
+                    (mode.width, mode.height),
+                    &settings,
+                );
+                // The decode pass fills the source-sized texture in linear light.
+                uniforms =
+                    self::uniforms(mode, color, mode.width, mode.height, Scaling::Stretch, true);
+            }
             self.queue
                 .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
         }
+        if let (Some(_), Some(bind)) = (crt, video_bind)
+            && (new_frame || fresh_crt)
+        {
+            self.crt.encode(&mut encoder, bind);
+        }
+        let crt_draw = crt.and(self.crt.draw());
         let backdrop = backdrop.filter(|_| video_bind.is_some());
         if let (Some(backdrop), Some(bind)) = (backdrop, video_bind) {
-            let mut draw = |target: &TextureView, pipeline: &RenderPipeline, bind: &BindGroup| {
-                let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                    label: Some("backdrop"),
-                    color_attachments: &[Some(RenderPassColorAttachment {
-                        view: target,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: Operations {
-                            load: LoadOp::Clear(Color::BLACK),
-                            store: StoreOp::Store,
-                        },
-                    })],
-                    ..Default::default()
-                });
-                pass.set_pipeline(pipeline);
-                pass.set_bind_group(0, bind, &[]);
-                pass.draw(0..3, 0..1);
-            };
-            draw(&backdrop.views[0], &self.pipeline, bind);
+            match crt_draw {
+                Some((pipeline, inputs)) => {
+                    offscreen(&mut encoder, &backdrop.views[0], pipeline, inputs);
+                }
+                None => offscreen(&mut encoder, &backdrop.views[0], &self.pipeline, bind),
+            }
             for _ in 0..BACKDROP_ROUNDS {
-                draw(&backdrop.views[1], &self.blur, &backdrop.passes[0]);
-                draw(&backdrop.views[0], &self.blur, &backdrop.passes[1]);
+                offscreen(
+                    &mut encoder,
+                    &backdrop.views[1],
+                    &self.blur,
+                    &backdrop.passes[0],
+                );
+                offscreen(
+                    &mut encoder,
+                    &backdrop.views[0],
+                    &self.blur,
+                    &backdrop.passes[1],
+                );
             }
         }
         {
@@ -963,6 +1112,10 @@ impl Presenter {
             if let Some(backdrop) = backdrop {
                 pass.set_pipeline(&self.blur);
                 pass.set_bind_group(0, &backdrop.passes[2], &[]);
+                pass.draw(0..3, 0..1);
+            } else if let Some((pipeline, inputs)) = crt_draw {
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, inputs, &[]);
                 pass.draw(0..3, 0..1);
             } else if let Some(bind) = video_bind {
                 pass.set_pipeline(&self.pipeline);
@@ -1015,6 +1168,8 @@ impl Presenter {
             }
             let _ = proxy.send_event(Event::GpuReady);
         });
+        self.scan_refresh = scan.map_or(0, |cycle| (refresh + 1) % cycle);
+        self.scanning = scan.is_some();
         self.window.pre_present_notify();
         self.queue.present(target);
         metrics.surface_presents.fetch_add(1, Relaxed);
@@ -1141,14 +1296,78 @@ fn uniforms(
     }
 }
 
+/// The video shader has an explicit layout so its bind groups work with every
+/// video pipeline, whatever the target format.
 fn video_pipeline(device: &Device, format: TextureFormat) -> RenderPipeline {
     let shader = device.create_shader_module(include_wgsl!("present.wgsl"));
-    fullscreen_pipeline(device, format, &shader, "PlayPort video")
+    let plane = |binding| BindGroupLayoutEntry {
+        binding,
+        visibility: ShaderStages::FRAGMENT,
+        ty: BindingType::Texture {
+            sample_type: TextureSampleType::Float { filterable: true },
+            view_dimension: TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    };
+    let inputs = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+        label: Some("video inputs"),
+        entries: &[
+            plane(0),
+            plane(1),
+            BindGroupLayoutEntry {
+                binding: 2,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Buffer {
+                    ty: BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+        ],
+    });
+    let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+        label: Some("video"),
+        bind_group_layouts: &[Some(&inputs)],
+        immediate_size: 0,
+    });
+    fullscreen_pipeline(device, format, &shader, "PlayPort video", Some(&layout))
 }
 
 fn blur_pipeline(device: &Device, format: TextureFormat) -> RenderPipeline {
     let shader = device.create_shader_module(include_wgsl!("backdrop.wgsl"));
-    fullscreen_pipeline(device, format, &shader, "PlayPort backdrop")
+    fullscreen_pipeline(device, format, &shader, "PlayPort backdrop", None)
+}
+
+/// Draws one full-screen triangle into a cleared offscreen target.
+fn offscreen(
+    encoder: &mut CommandEncoder,
+    target: &TextureView,
+    pipeline: &RenderPipeline,
+    bind: &BindGroup,
+) {
+    let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+        label: Some("offscreen"),
+        color_attachments: &[Some(RenderPassColorAttachment {
+            view: target,
+            depth_slice: None,
+            resolve_target: None,
+            ops: Operations {
+                load: LoadOp::Clear(Color::BLACK),
+                store: StoreOp::Store,
+            },
+        })],
+        ..Default::default()
+    });
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, bind, &[]);
+    pass.draw(0..3, 0..1);
+}
+
+fn crt_pipeline(device: &Device, format: TextureFormat) -> RenderPipeline {
+    let shader = device.create_shader_module(include_wgsl!("crt.wgsl"));
+    fullscreen_pipeline(device, format, &shader, "PlayPort CRT", None)
 }
 
 /// A pipeline that draws one full-screen triangle with the shader's `vertex` and `fragment`.
@@ -1157,10 +1376,11 @@ fn fullscreen_pipeline(
     format: TextureFormat,
     shader: &ShaderModule,
     label: &str,
+    layout: Option<&PipelineLayout>,
 ) -> RenderPipeline {
     device.create_render_pipeline(&RenderPipelineDescriptor {
         label: Some(label),
-        layout: None,
+        layout,
         vertex: VertexState {
             module: shader,
             entry_point: Some("vertex"),
@@ -1250,6 +1470,8 @@ fn video_bind_group(
         ],
     })
 }
+
+mod crt_pass;
 
 #[cfg(test)]
 mod validation;

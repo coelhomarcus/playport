@@ -22,6 +22,8 @@ pub struct Profile {
     pub audio_output: Option<String>,
     #[serde(default)]
     pub mix: audio::Mix,
+    #[serde(default)]
+    pub crt: crate::crt::Crt,
     pub auto_open: bool,
 }
 
@@ -238,6 +240,7 @@ pub struct Setup {
     output_id: String,
     use_audio: bool,
     mix: audio::Mix,
+    crt: crate::crt::Crt,
     auto_open: bool,
 }
 
@@ -261,6 +264,7 @@ impl Setup {
                 .unwrap_or_else(|| "default".into()),
             use_audio: profile.is_some_and(|p| p.audio_input.is_some() || p.audio_output.is_some()),
             mix: profile.map(|p| p.mix).unwrap_or_default(),
+            crt: profile.map(|p| p.crt).unwrap_or_default(),
             auto_open: profile.is_none_or(|p| p.auto_open),
         }
     }
@@ -306,6 +310,7 @@ impl Setup {
                 audio_input: self.use_audio.then(|| self.input_id.clone()),
                 audio_output: self.use_audio.then(|| self.output_id.clone()),
                 mix: self.mix,
+                crt: self.crt,
                 auto_open: self.auto_open,
             },
             mode.packing == Packing::P010,
@@ -1083,6 +1088,12 @@ mod tests {
                 volume: 42,
                 muted: true,
             },
+            crt: crate::crt::Crt {
+                preset: crate::crt::Preset::Tube,
+                lines: crate::crt::Lines::L240,
+                signal: crate::crt::Signal::Composite,
+                scan: true,
+            },
             auto_open: true,
         };
         profile.save(&path)?;
@@ -1121,6 +1132,7 @@ mod tests {
             audio_input: Some("input".into()),
             audio_output: Some("output".into()),
             mix: audio::Mix::default(),
+            crt: crate::crt::Crt::default(),
             auto_open: true,
         };
         let mut next = original.clone();
@@ -1181,6 +1193,7 @@ mod tests {
             audio_input: None,
             audio_output: None,
             mix: audio::Mix::default(),
+            crt: crate::crt::Crt::default(),
             auto_open: true,
         };
         let catalog = || Catalog {
