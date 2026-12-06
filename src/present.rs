@@ -181,6 +181,8 @@ pub struct Controls<'a> {
     pub toast: Option<(&'a str, Option<&'a str>, bool)>,
     /// How long the recording in progress has run.
     pub recording: Option<Duration>,
+    /// Set when the overlay's replay or record button is clicked.
+    pub record_request: &'a mut Option<crate::record::Request>,
     /// Whether the pause overlay exists in this window (it is off for HDR).
     pub overlay_enabled: bool,
     /// How long the app has been open, shown in the pause overlay.
@@ -1523,6 +1525,18 @@ fn preview_overlay(
         *controls.menu_open = false;
     }
 
+    // The stop button says how long the recording has run, since the
+    // corner badge hides under the menu.
+    let stop_label = controls.recording.map(|elapsed| {
+        ctx.request_repaint_after(Duration::from_millis(500));
+        let seconds = elapsed.as_secs();
+        format!(
+            "{} · {:02}:{:02}",
+            lang.text("Stop recording", "Parar gravação"),
+            seconds / 60,
+            seconds % 60
+        )
+    });
     let count = Tool::ALL.len();
     let mut tools: Vec<_> = Tool::ALL
         .iter()
@@ -1538,6 +1552,22 @@ fn preview_overlay(
         active: false,
     });
     tools.push(overlay::Tool {
+        icon: ui::Icon::Replay,
+        label: lang.text("Save replay", "Salvar replay"),
+        active: false,
+    });
+    tools.push(overlay::Tool {
+        icon: if stop_label.is_some() {
+            ui::Icon::Stop
+        } else {
+            ui::Icon::Record
+        },
+        label: stop_label
+            .as_deref()
+            .unwrap_or_else(|| lang.text("Record", "Gravar")),
+        active: stop_label.is_some(),
+    });
+    tools.push(overlay::Tool {
         icon: ui::Icon::Fullscreen,
         label: if *controls.fullscreen {
             lang.text("Exit fullscreen", "Sair da tela cheia")
@@ -1549,7 +1579,13 @@ fn preview_overlay(
     let (clicked, taskbar) = overlay::taskbar(root, &tools, count);
     match clicked {
         Some(index) if index == count => *controls.screenshot = true,
-        Some(index) if index == count + 1 => *controls.fullscreen = !*controls.fullscreen,
+        Some(index) if index == count + 1 => {
+            *controls.record_request = Some(crate::record::Request::SaveReplay);
+        }
+        Some(index) if index == count + 2 => {
+            *controls.record_request = Some(crate::record::Request::ToggleRecording);
+        }
+        Some(index) if index == count + 3 => *controls.fullscreen = !*controls.fullscreen,
         Some(index) => {
             let tool = Tool::ALL[index];
             let layer = window_layer(tool.id());
@@ -2162,13 +2198,11 @@ impl Presenter {
             if let Some((title, detail, ok)) = controls.toast.filter(|_| !showing_setup) {
                 crate::overlay::toast(ui.ctx(), title, detail, ok);
             }
-            if let Some(elapsed) = controls.recording.filter(|_| !showing_setup) {
-                let top = if title_bar {
-                    crate::titlebar::HEIGHT * chrome_scale
-                } else {
-                    0.0
-                };
-                crate::overlay::recording_badge(ui.ctx(), elapsed, top, *controls.language);
+            if let Some(elapsed) = controls
+                .recording
+                .filter(|_| !showing_setup && !*controls.menu_open)
+            {
+                crate::overlay::recording_badge(ui.ctx(), elapsed, *controls.language);
             }
             if title_bar {
                 close = crate::titlebar::bar(ui.ctx(), &self.window, "PlayPort", chrome_scale);

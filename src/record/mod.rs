@@ -252,6 +252,13 @@ pub struct Cli {
     pub folder: Option<PathBuf>,
 }
 
+/// A replay or recording action asked for from the pause overlay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Request {
+    SaveReplay,
+    ToggleRecording,
+}
+
 /// Why a request could not be carried out, for the notice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {

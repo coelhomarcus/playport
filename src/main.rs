@@ -573,6 +573,8 @@ struct App {
     screenshot_requested: bool,
     /// The Filters window asked for a `.cube` file.
     lut_import: bool,
+    /// A replay or recording action from the pause overlay.
+    record_request: Option<record::Request>,
     toast: Option<Toast>,
     fullscreen: bool,
     preview_menu_enabled: bool,
@@ -785,6 +787,33 @@ impl App {
     }
 
     /// Says why a replay or recording could not start.
+    /// Saves the replay or starts or stops recording, from a key or the
+    /// pause overlay.
+    fn run_record_request(&mut self, request: record::Request) {
+        match request {
+            record::Request::SaveReplay => {
+                if let Err(refusal) = self.recorder.save_replay() {
+                    self.refuse(refusal);
+                }
+            }
+            record::Request::ToggleRecording => {
+                match self.recorder.toggle_recording() {
+                    Ok(true) => {
+                        let lang = self.language;
+                        self.notify(
+                            lang.text("Recording started", "Gravação iniciada"),
+                            Some(lang.text("F8 stops it", "F8 para parar").to_owned()),
+                            true,
+                        );
+                    }
+                    Ok(false) => {}
+                    Err(refusal) => self.refuse(refusal),
+                }
+                self.ui_dirty = true;
+            }
+        }
+    }
+
     fn refuse(&mut self, refusal: record::Refusal) {
         let lang = self.language;
         let (title, detail) = match refusal {
@@ -1093,6 +1122,7 @@ impl App {
                 overlay_enabled: self.preview_menu_enabled,
                 session_time: self.opened.elapsed(),
                 recording,
+                record_request: &mut self.record_request,
             },
         )?;
         if let Some(setup) = &mut self.setup {
@@ -1159,6 +1189,9 @@ impl App {
         }
         if choose_folder {
             self.ask_for_folder();
+        }
+        if let Some(request) = self.record_request.take() {
+            self.run_record_request(request);
         }
         if self.filters != previous_filters {
             let filters = self.filters.clone();
@@ -2092,26 +2125,11 @@ impl ApplicationHandler<Event> for App {
                         return;
                     }
                     Key::Named(NamedKey::F9) if self.setup.is_none() => {
-                        let result = self.recorder.save_replay();
-                        if let Err(refusal) = result {
-                            self.refuse(refusal);
-                        }
+                        self.run_record_request(record::Request::SaveReplay);
                         return;
                     }
                     Key::Named(NamedKey::F8) if self.setup.is_none() => {
-                        match self.recorder.toggle_recording() {
-                            Ok(true) => {
-                                let lang = self.language;
-                                self.notify(
-                                    lang.text("Recording started", "Gravação iniciada"),
-                                    Some(lang.text("F8 stops it", "F8 para parar").to_owned()),
-                                    true,
-                                );
-                            }
-                            Ok(false) => {}
-                            Err(refusal) => self.refuse(refusal),
-                        }
-                        self.ui_dirty = true;
+                        self.run_record_request(record::Request::ToggleRecording);
                         return;
                     }
                     Key::Character("o" | "O") => {
@@ -2599,6 +2617,7 @@ fn run() -> Result<()> {
         picture,
         screenshot_requested: false,
         lut_import: false,
+        record_request: None,
         toast: None,
         fullscreen: false,
         preview_menu_enabled,

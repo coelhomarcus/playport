@@ -1326,11 +1326,10 @@ pub fn toast(ctx: &egui::Context, title: &str, detail: Option<&str>, ok: bool) {
 }
 
 /// The recording indicator in the preview's top-left corner: a red dot that
-/// pulses and the time recorded so far. `top` clears the title bar.
+/// pulses and the time recorded so far, under the title bar.
 pub fn recording_badge(
     ctx: &egui::Context,
     elapsed: std::time::Duration,
-    top: f32,
     lang: crate::i18n::Language,
 ) {
     const RED: Color32 = Color32::from_rgb(232, 64, 64);
@@ -1353,20 +1352,25 @@ pub fn recording_badge(
     egui::Area::new(Id::unique("recording badge"))
         .order(egui::Order::Foreground)
         .interactable(false)
-        .fixed_pos(pos2(area.left() + 14.0, area.top() + top + 12.0))
+        .fixed_pos(pos2(area.left() + 8.0, area.top() + 8.0))
         .show(ctx, |ui| {
+            // Small and see-through, so it stays out of the game's way.
             egui::Frame::new()
-                .fill(BG.gamma_multiply(0.85))
-                .stroke(Stroke::new(1.0, ROW_LINE))
-                .corner_radius(CornerRadius::same(RADIUS))
-                .inner_margin(Margin::symmetric(10, 6))
+                .fill(Color32::from_black_alpha(70))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(6, 2))
                 .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
+                    ui.spacing_mut().item_spacing = vec2(4.0, 0.0);
+                    ui.spacing_mut().interact_size.y = 0.0;
                     ui.horizontal(|ui| {
-                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
-                        let color = if lit { RED } else { RED.gamma_multiply(0.35) };
-                        ui.painter().circle_filled(rect.center(), 5.0, color);
-                        ui.label(text(label, 13.0, 650.0).color(TEXT));
+                        let (rect, _) = ui.allocate_exact_size(vec2(7.0, 13.0), Sense::hover());
+                        let color = if lit {
+                            RED.gamma_multiply(0.8)
+                        } else {
+                            RED.gamma_multiply(0.3)
+                        };
+                        ui.painter().circle_filled(rect.center(), 3.0, color);
+                        ui.label(text(label, 10.5, 600.0).color(TEXT.gamma_multiply(0.6)));
                     });
                 });
         });

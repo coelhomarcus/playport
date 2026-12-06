@@ -159,6 +159,10 @@ pub enum Icon {
     Export,
     Trash,
     Record,
+    /// A circular arrow around a play mark: save the replay.
+    Replay,
+    /// A ring around a square: stop recording.
+    Stop,
 }
 
 pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
@@ -433,6 +437,20 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
         Icon::Record => {
             arc((12.0, 12.0), 9.0, 0.0, 360.0);
             painter.circle_filled(at(12.0, 12.0), 4.5 * s, color);
+        }
+        Icon::Replay => {
+            // Open at the top left, with the arrow turning back.
+            arc((12.0, 12.0), 8.5, -90.0, 180.0);
+            line(&[(14.5, 0.8), (11.2, 3.5), (14.5, 6.2)]);
+            closed(&[(10.2, 9.0), (15.2, 12.0), (10.2, 15.0)]);
+        }
+        Icon::Stop => {
+            arc((12.0, 12.0), 9.0, 0.0, 360.0);
+            painter.rect_filled(
+                Rect::from_min_max(at(8.5, 8.5), at(15.5, 15.5)),
+                1.5 * s,
+                color,
+            );
         }
     }
 }
