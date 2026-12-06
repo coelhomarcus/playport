@@ -1071,15 +1071,48 @@ pub fn row(ui: &mut Ui, label: &str, value: &str) {
 
 /// A list row with a key chip on the right.
 pub fn key_row(ui: &mut Ui, key: &str, label: &str) {
+    key_row_inner(ui, key, label, None);
+}
+
+/// A key row whose chip is clicked to choose another key; `listening`
+/// highlights it while it waits for one. Returns whether it was clicked.
+pub fn key_row_button(ui: &mut Ui, key: &str, label: &str, listening: bool) -> bool {
+    key_row_inner(ui, key, label, Some(listening))
+}
+
+fn key_row_inner(ui: &mut Ui, key: &str, label: &str, button: Option<bool>) -> bool {
     let width = ui.available_width();
-    let chip = line_galley(ui, text(key, 12.5, 650.0).color(TEXT), 140.0);
-    let chip_size = chip.size() + vec2(14.0, 8.0);
+    let listening = button == Some(true);
+    let accent = crate::theme::accent();
+    let chip = line_galley(
+        ui,
+        text(key, 12.5, 650.0).color(if listening { accent } else { TEXT }),
+        140.0,
+    );
+    let mut chip_size = chip.size() + vec2(14.0, 8.0);
+    if button.is_some() {
+        chip_size.x = chip_size.x.max(44.0);
+    }
+    let name = label;
     let label = line_galley(
         ui,
         text(label, 14.0, 450.0).color(SOFT),
         width - chip_size.x - 30.0,
     );
-    let (rect, _) = ui.allocate_exact_size(vec2(width, 38.0), Sense::hover());
+    let sense = if button.is_some() {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 38.0), sense);
+    if button.is_some() {
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name} {key}"))
+        });
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+    }
     ui.painter().galley(
         pos2(rect.left() + 10.0, rect.center().y - label.size().y / 2.0),
         label,
@@ -1092,10 +1125,20 @@ pub fn key_row(ui: &mut Ui, key: &str, label: &str) {
         ),
         chip_size,
     );
-    ui.painter().rect_filled(chip_rect, 2.0, TILE);
+    let fill = if button.is_some() && (response.hovered() || listening) {
+        TILE_HOVER
+    } else {
+        TILE
+    };
+    ui.painter().rect_filled(chip_rect, 2.0, fill);
+    if listening {
+        ui.painter()
+            .rect_stroke(chip_rect, 2.0, Stroke::new(1.0, accent), StrokeKind::Inside);
+    }
     ui.painter()
         .galley(chip_rect.center() - chip.size() / 2.0, chip, TEXT);
     separator(ui, rect);
+    response.clicked()
 }
 
 /// A clickable list row with a switch on the right.

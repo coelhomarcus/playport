@@ -475,6 +475,49 @@ pub fn key(ui: &mut Ui, label: &str, key: &str) {
     );
 }
 
+/// A key row whose value is a button that listens for a new key;
+/// `listening` highlights it while it waits. Returns whether it was clicked.
+pub fn key_button(ui: &mut Ui, label: &str, key: &str, listening: bool) -> bool {
+    let cell = row(ui, label, None);
+    let accent = crate::theme::accent();
+    let color = if listening { accent } else { pal().bright };
+    let galley = line(ui, key, 14.0, 650.0, color, cell.width() - 40.0);
+    let button = Rect::from_min_size(
+        pos2(cell.left(), cell.center().y - 15.0),
+        vec2((galley.size().x + 24.0).max(64.0), 30.0),
+    );
+    let response = ui.interact(button, Id::unique(("key button", label)), Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{label} {key}"))
+    });
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let fill = if response.hovered() || listening {
+        pal().cell_hover
+    } else {
+        pal().row_line
+    };
+    ui.painter().rect_filled(button, 3.0, fill);
+    if listening {
+        ui.painter().rect_stroke(
+            button,
+            3.0,
+            Stroke::new(1.0, accent),
+            egui::StrokeKind::Inside,
+        );
+    }
+    ui.painter().galley(
+        pos2(
+            button.left() + 12.0,
+            button.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        color,
+    );
+    response.clicked()
+}
+
 /// A row with a list to choose from. A single choice still opens as a list
 /// text; long lists get a filter. Returns the index picked.
 #[allow(clippy::too_many_arguments)]

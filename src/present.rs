@@ -2189,6 +2189,7 @@ impl Presenter {
         let mut close = false;
         let mut overlay = OverlayOutput::default();
         let mut output = self.context.run_ui(ui_input, |ui| {
+            crate::keys::begin_frame();
             if let Some(setup) = controls.setup.as_deref_mut() {
                 let lang = *controls.language;
                 if setup.draw(ui, &controls.session, mode, lang) {
@@ -2211,6 +2212,7 @@ impl Presenter {
             if title_bar {
                 close = crate::titlebar::bar(ui.ctx(), &self.window, "PlayPort", chrome_scale);
             }
+            crate::keys::end_frame();
         });
         if close {
             let _ = self.proxy.send_event(crate::Event::Close);

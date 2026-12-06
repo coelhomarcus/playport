@@ -33,6 +33,7 @@ mod grade;
 mod home;
 mod hotplug;
 mod i18n;
+mod keys;
 mod layout;
 mod lcd;
 mod look;
@@ -493,6 +494,9 @@ struct Toast {
 struct App {
     language: i18n::Language,
     language_path: Option<PathBuf>,
+    keys_path: Option<PathBuf>,
+    /// Ctrl, Shift and Alt as the window last reported them.
+    modifiers: winit::keyboard::ModifiersState,
     theme_path: Option<PathBuf>,
     /// The pause menu's tool windows, and the copy last written to disk.
     layout: layout::Layout,
@@ -1071,6 +1075,8 @@ impl App {
         let mut choose_folder = None;
         let previous_language = self.language;
         let previous_theme = theme::current();
+        let previous_keys = keys::current();
+        let was_capturing = keys::capturing();
         let was_logging = diagnostics::enabled();
         let Some(presenter) = &mut self.presenter else {
             return Ok(());
@@ -1161,6 +1167,18 @@ impl App {
         }
         if self.layout_save_at.is_none() && self.layout != self.saved_layout {
             self.layout_save_at = Some(Instant::now() + Duration::from_secs(1));
+        }
+        let keymap = keys::current();
+        if keymap != previous_keys {
+            if let Some(path) = &self.keys_path
+                && let Err(error) = keymap.save(path)
+            {
+                eprintln!("Could not save the shortcuts: {error:#}");
+            }
+            self.ui_dirty = true;
+        }
+        if keys::capturing() != was_capturing {
+            self.ui_dirty = true;
         }
         if theme::current() != previous_theme {
             if let Some(path) = &self.theme_path
@@ -2059,6 +2077,8 @@ impl ApplicationHandler<Event> for App {
         if self.setup.is_none()
             && self.preview_menu_enabled
             && !on_title_bar
+            // While a shortcut listens for its key, Esc cancels that instead.
+            && keys::capturing().is_none()
             && let Some(toggle) = preview_pointer::menu_toggle(&event)
         {
             if toggle {
@@ -2071,6 +2091,7 @@ impl ApplicationHandler<Event> for App {
         self.ui_dirty |= presenter.window_event(&event);
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
             WindowEvent::CursorMoved { position, .. } => self.pointer.moved(
                 position.to_logical(presenter.window.scale_factor()),
                 Instant::now(),
@@ -2110,42 +2131,46 @@ impl ApplicationHandler<Event> for App {
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed
                     && !event.repeat
-                    && !presenter.editing_text() =>
+                    && !presenter.editing_text()
+                    && keys::capturing().is_none() =>
             {
-                match event.logical_key.as_ref() {
-                    Key::Named(NamedKey::Escape)
-                        if self.fullscreen && !self.preview_menu_enabled =>
-                    {
-                        self.fullscreen = false
+                if event.logical_key == Key::Named(NamedKey::Escape) {
+                    if !self.fullscreen || self.preview_menu_enabled {
+                        return;
                     }
-                    Key::Character("m" | "M") => {
-                        if let Some(audio) = &self.audio {
-                            let mut mix = audio.mix();
-                            mix.muted = !mix.muted;
-                            self.update_mix(mix);
+                    self.fullscreen = false;
+                } else {
+                    let Some(action) = keys::from_winit(&event.logical_key)
+                        .and_then(|key| keys::current().action(key, self.modifiers.into()))
+                    else {
+                        return;
+                    };
+                    match action {
+                        keys::Action::Mute => {
+                            if let Some(audio) = &self.audio {
+                                let mut mix = audio.mix();
+                                mix.muted = !mix.muted;
+                                self.update_mix(mix);
+                            }
                         }
-                        return;
-                    }
-                    Key::Named(NamedKey::F12) => {
-                        self.screenshot_requested = true;
-                        presenter.window.request_redraw();
-                        return;
-                    }
-                    Key::Named(NamedKey::F9) if self.setup.is_none() => {
-                        self.run_record_request(record::Request::SaveReplay);
-                        return;
-                    }
-                    Key::Named(NamedKey::F8) if self.setup.is_none() => {
-                        self.run_record_request(record::Request::ToggleRecording);
-                        return;
-                    }
-                    Key::Character("o" | "O") => {
-                        if let Some(audio) = &self.audio {
-                            audio.switch_output();
+                        keys::Action::Screenshot => {
+                            self.screenshot_requested = true;
+                            presenter.window.request_redraw();
                         }
-                        return;
+                        keys::Action::SaveReplay if self.setup.is_none() => {
+                            self.run_record_request(record::Request::SaveReplay);
+                        }
+                        keys::Action::ToggleRecording if self.setup.is_none() => {
+                            self.run_record_request(record::Request::ToggleRecording);
+                        }
+                        keys::Action::SwitchOutput => {
+                            if let Some(audio) = &self.audio {
+                                audio.switch_output();
+                            }
+                        }
+                        keys::Action::SaveReplay | keys::Action::ToggleRecording => {}
                     }
-                    _ => return,
+                    return;
                 }
                 presenter
                     .window
@@ -2555,11 +2580,19 @@ fn run() -> Result<()> {
             .map(theme::Theme::load)
             .unwrap_or_default(),
     );
+    let keys_path = setup::Profile::path()
+        .ok()
+        .map(|path| path.with_file_name("keys.json"));
+    if let Some(path) = &keys_path {
+        keys::set(keys::Keymap::load(path));
+    }
     let layout = layout::Layout::load();
     let mut app = App {
         language,
         language_path,
         theme_path,
+        keys_path,
+        modifiers: winit::keyboard::ModifiersState::empty(),
         saved_layout: layout.clone(),
         layout,
         layout_save_at: None,

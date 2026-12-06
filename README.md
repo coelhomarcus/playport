@@ -45,6 +45,8 @@ The executable targets Windows 11 x64, is unsigned, and needs the [Visual C++ Re
 | **F8** | Start or stop a recording |
 | **M** | Mute or unmute the monitored audio |
 
+These are the defaults: on the **Shortcuts** page of the home screen or the pause menu, click a key and press another, with Ctrl, Shift or Alt if you like. **Esc** and the mouse gestures stay fixed.
+
 The [usage guide](docs/USAGE.md) covers the home screen, the profile manager, every window of the pause menu and the filters.
 
 ## 🧰 Development

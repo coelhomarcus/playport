@@ -545,7 +545,7 @@ impl Setup {
                         .map(|audio| audio.inputs.as_slice());
                     crate::record::page::draw(ui, &mut self.recording, inputs, lang);
                 }
-                SetupPage::Shortcuts => home_shortcuts(ui, session.alternate_audio, lang),
+                SetupPage::Shortcuts => home_shortcuts(ui, lang),
                 SetupPage::Signal => home_signal(ui, session, mode, lang),
                 SetupPage::Settings => switch_language = home_settings(ui, lang),
             }
@@ -917,15 +917,67 @@ fn home_settings(ui: &mut egui::Ui, lang: Language) -> bool {
     switch
 }
 
-/// The Shortcuts page of the home screen: one card per context.
-fn home_shortcuts(ui: &mut egui::Ui, alternate_audio: bool, lang: Language) {
-    for (group, keys) in shortcut_groups(alternate_audio, lang) {
-        crate::home::card(ui, group, None, |ui| {
-            for (key, label) in keys {
-                crate::home::key(ui, label, key);
+/// The Shortcuts page of the home screen: one card per context. Clicking a
+/// key listens for a new one.
+fn home_shortcuts(ui: &mut egui::Ui, lang: Language) {
+    crate::keys::capture_input(ui.ctx());
+    crate::home::notice(ui, shortcuts_hint(lang), false);
+    let map = crate::keys::current();
+    let capturing = crate::keys::capturing();
+    for (index, (group, rows)) in shortcut_groups(true, lang).into_iter().enumerate() {
+        let reset = (index == 0).then(|| {
+            (
+                lang.text("Restore defaults", "Restaurar padrões"),
+                !map.is_default(),
+            )
+        });
+        let restore = crate::home::card(ui, group, reset, |ui| {
+            for row in rows {
+                match row {
+                    ShortcutRow::Fixed(key, label) => crate::home::key(ui, label, key),
+                    ShortcutRow::Action(action) => {
+                        let listening = capturing == Some(action);
+                        let key = binding_label(&map, action, listening, lang);
+                        if crate::home::key_button(ui, action.label(lang), &key, listening) {
+                            toggle_capture(action);
+                        }
+                    }
+                }
             }
         });
+        if restore {
+            crate::keys::set(crate::keys::Keymap::default());
+            crate::keys::set_capturing(None);
+        }
     }
+}
+
+fn shortcuts_hint(lang: Language) -> &'static str {
+    lang.text(
+        "Click a shortcut and press the new key, with Ctrl, Shift or Alt if you like. Esc cancels; Backspace leaves it without a key.",
+        "Clique em um atalho e pressione a nova tecla, com Ctrl, Shift ou Alt se quiser. Esc cancela; Backspace deixa sem tecla.",
+    )
+}
+
+fn binding_label(
+    map: &crate::keys::Keymap,
+    action: crate::keys::Action,
+    listening: bool,
+    lang: Language,
+) -> String {
+    if listening {
+        lang.text("Press a key…", "Pressione uma tecla…").to_owned()
+    } else {
+        map.get(action).map_or_else(
+            || lang.text("None", "Nenhuma").to_owned(),
+            crate::keys::Binding::text,
+        )
+    }
+}
+
+fn toggle_capture(action: crate::keys::Action) {
+    let next = (crate::keys::capturing() != Some(action)).then_some(action);
+    crate::keys::set_capturing(next);
 }
 
 /// What the Signal views show, shared by the home screen and the overlay.
@@ -1015,36 +1067,35 @@ pub(crate) fn signal_details(
     }
 }
 
+/// One row of a Shortcuts view: a fixed key or gesture, or an action whose
+/// key the user can change.
+pub(crate) enum ShortcutRow {
+    Fixed(&'static str, &'static str),
+    Action(crate::keys::Action),
+}
+
 /// Key and mouse bindings grouped by context, shared by both Shortcuts views.
 pub(crate) fn shortcut_groups(
     alternate_audio: bool,
     lang: Language,
-) -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
+) -> Vec<(&'static str, Vec<ShortcutRow>)> {
+    use crate::keys::Action;
     let menu = lang.text("Open or close the menu", "Abrir ou fechar o menu");
-    let mut audio = vec![(
-        "M",
-        lang.text("Mute or unmute", "Ativar ou desativar o mudo"),
-    )];
+    let mut audio = vec![ShortcutRow::Action(Action::Mute)];
     if alternate_audio {
-        audio.push((
-            "O",
-            lang.text("Switch audio output", "Trocar saída de áudio"),
-        ));
+        audio.push(ShortcutRow::Action(Action::SwitchOutput));
     }
     vec![
         (
             lang.text("Preview", "Prévia"),
             vec![
-                ("Esc", menu),
-                (lang.text("Right click", "Clique direito"), menu),
-                (
+                ShortcutRow::Fixed("Esc", menu),
+                ShortcutRow::Fixed(lang.text("Right click", "Clique direito"), menu),
+                ShortcutRow::Fixed(
                     lang.text("Double click", "Clique duplo"),
                     lang.text("Toggle fullscreen", "Alternar tela cheia"),
                 ),
-                (
-                    "F12",
-                    lang.text("Save a screenshot", "Salvar um print da tela"),
-                ),
+                ShortcutRow::Action(Action::Screenshot),
             ],
         ),
         (
@@ -1057,35 +1108,47 @@ pub(crate) fn shortcut_groups(
         (
             lang.text("Replay and recording", "Replay e gravação"),
             vec![
-                (
-                    "F9",
-                    lang.text(
-                        "Save the last 30 or 60 seconds",
-                        "Salvar os últimos 30 ou 60 segundos",
-                    ),
-                ),
-                (
-                    "F8",
-                    lang.text("Start or stop recording", "Iniciar ou parar a gravação"),
-                ),
+                ShortcutRow::Action(Action::SaveReplay),
+                ShortcutRow::Action(Action::ToggleRecording),
             ],
         ),
     ]
 }
 
-/// The Shortcuts view, shared by the home screen and the pause menu.
+/// The Shortcuts view of the pause menu. Clicking a key listens for a new one.
 pub(crate) fn shortcuts(ui: &mut egui::Ui, alternate_audio: bool, lang: Language) {
-    use crate::overlay::{gap, key_row, section};
-    for (index, (group, keys)) in shortcut_groups(alternate_audio, lang)
+    use crate::overlay::{gap, key_row, key_row_button, note, section, section_action};
+    crate::keys::capture_input(ui.ctx());
+    let map = crate::keys::current();
+    let capturing = crate::keys::capturing();
+    note(ui, shortcuts_hint(lang), crate::ui::MUTED);
+    for (index, (group, rows)) in shortcut_groups(alternate_audio, lang)
         .into_iter()
         .enumerate()
     {
         if index > 0 {
             gap(ui);
+            section(ui, group);
+        } else if section_action(
+            ui,
+            group,
+            lang.text("Restore defaults", "Restaurar padrões"),
+            !map.is_default(),
+        ) {
+            crate::keys::set(crate::keys::Keymap::default());
+            crate::keys::set_capturing(None);
         }
-        section(ui, group);
-        for (key, label) in keys {
-            key_row(ui, key, label);
+        for row in rows {
+            match row {
+                ShortcutRow::Fixed(key, label) => key_row(ui, key, label),
+                ShortcutRow::Action(action) => {
+                    let listening = capturing == Some(action);
+                    let key = binding_label(&map, action, listening, lang);
+                    if key_row_button(ui, &key, action.label(lang), listening) {
+                        toggle_capture(action);
+                    }
+                }
+            }
         }
     }
 }
