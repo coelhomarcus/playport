@@ -220,6 +220,15 @@ fn media_scan(media: &IMFMediaType) -> MFVideoInterlaceMode {
     )
 }
 
+/// Whether every sample of this scan mode holds both fields woven into one
+/// frame, as 480i and 576i capture usually arrives. The preview deinterlaces
+/// woven frames; single fields would need line doubling it does not do.
+fn woven(scan: MFVideoInterlaceMode) -> bool {
+    scan == MFVideoInterlace_FieldInterleavedUpperFirst
+        || scan == MFVideoInterlace_FieldInterleavedLowerFirst
+        || scan == MFVideoInterlace_MixedInterlaceOrProgressive
+}
+
 fn video_mode(media: &IMFMediaType) -> Result<Mode> {
     unsafe {
         let packing = match media.GetGUID(&MF_MT_SUBTYPE)? {
@@ -232,8 +241,10 @@ fn video_mode(media: &IMFMediaType) -> Result<Mode> {
         };
         let scan = media_scan(media);
         ensure!(
-            scan == MFVideoInterlace_Unknown || scan == MFVideoInterlace_Progressive,
-            "interlaced or mixed scan mode"
+            scan == MFVideoInterlace_Unknown
+                || scan == MFVideoInterlace_Progressive
+                || woven(scan),
+            "single-field interlaced scan mode"
         );
         let (width, height) = tuple(media.GetUINT64(&MF_MT_FRAME_SIZE)?);
         let (num, den) = tuple(media.GetUINT64(&MF_MT_FRAME_RATE)?);
@@ -499,7 +510,7 @@ fn check_sample_scan(sample: &IMFSample, scan: MFVideoInterlaceMode) -> Result<b
         !flag(&MFSampleExtension_SingleField),
         "single-field video sample"
     );
-    if !flag(&MFSampleExtension_Interlaced) {
+    if !flag(&MFSampleExtension_Interlaced) || woven(scan) {
         return Ok(false);
     }
     ensure!(
@@ -1032,14 +1043,22 @@ mod tests {
             sample.SetUINT32(&MFSampleExtension_Interlaced, 1)?;
             assert!(check_sample_scan(&sample, scan)?);
             assert!(check_sample_scan(&sample, MFVideoInterlace_Unknown).is_err());
-            assert!(
-                check_sample_scan(&sample, MFVideoInterlace_FieldInterleavedUpperFirst).is_err()
-            );
+            for woven in [
+                MFVideoInterlace_FieldInterleavedUpperFirst,
+                MFVideoInterlace_FieldInterleavedLowerFirst,
+                MFVideoInterlace_MixedInterlaceOrProgressive,
+            ] {
+                assert!(!check_sample_scan(&sample, woven)?);
+            }
+            assert!(check_sample_scan(&sample, MFVideoInterlace_FieldSingleUpper).is_err());
             sample.SetUINT32(&MFSampleExtension_RepeatFirstField, 1)?;
             assert!(check_sample_scan(&sample, scan).is_err());
             sample.SetUINT32(&MFSampleExtension_RepeatFirstField, 0)?;
             sample.SetUINT32(&MFSampleExtension_SingleField, 1)?;
             assert!(check_sample_scan(&sample, scan).is_err());
+            assert!(
+                check_sample_scan(&sample, MFVideoInterlace_FieldInterleavedUpperFirst).is_err()
+            );
             sample.SetUINT32(&MFSampleExtension_Interlaced, 0)?;
             assert!(check_sample_scan(&sample, scan).is_err());
         }

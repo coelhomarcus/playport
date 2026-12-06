@@ -6,7 +6,7 @@
 | --- | --- | --- | --- |
 | Windows x64 | Windows 11 with Media Foundation and D3D12 | A native MSVC build, the tests on the WARP adapter, and a smoke test of the packaged executable on GitHub Actions | D3D12 preview on a physical GPU, WASAPI endpoints, HDMI capture, and the DirectShow comparison are pending on a physical Windows machine. |
 
-Still to validate on Windows hardware: device selection and physical reconnection, switching between two capture cards, MJPEG and P010 capture, HDR capture with static mastering metadata and panel luminance, and acoustic and end-to-end latency. The initial hardware matrix should include a UVC capture card offering both 59.94 and 60 fps, a card with a 4:2:2 mode, embedded audio, and an independent audio output. The proposed minimum OS versions depend on building and running on the target systems.
+Still to validate on Windows hardware: device selection and physical reconnection, native 480i and 576i modes that deliver both fields woven in one sample, switching between two capture cards, MJPEG and P010 capture, HDR capture with static mastering metadata and panel luminance, and acoustic and end-to-end latency. The initial hardware matrix should include a UVC capture card offering both 59.94 and 60 fps, a card with a 4:2:2 mode, embedded audio, and an independent audio output. The proposed minimum OS versions depend on building and running on the target systems.
 
 ## Reproducible protocol
 
