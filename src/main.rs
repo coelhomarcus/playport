@@ -40,6 +40,7 @@ mod preview_pointer;
 mod resample;
 mod setup;
 mod signal;
+mod splash;
 mod theme;
 mod titlebar;
 mod ui;
@@ -1226,10 +1227,7 @@ impl ApplicationHandler<Event> for App {
         if self.presenter.is_some() {
             return;
         }
-        use winit::{
-            platform::windows::{IconExtWindows, WindowAttributesExtWindows},
-            window::Icon,
-        };
+        use winit::platform::windows::WindowAttributesExtWindows;
 
         // Windows with the menu draw their own title bar. HDR and measurement
         // windows, which have no menu, keep the system one.
@@ -1239,13 +1237,17 @@ impl ApplicationHandler<Event> for App {
             .with_title(self.window_title())
             .with_inner_size(LogicalSize::new(1100, 690))
             .with_min_inner_size(LogicalSize::new(340, 240))
-            .with_window_icon(Icon::from_resource(theme::current().icon_resource(), None).ok());
+            .with_visible(false);
         let result = event_loop
             .create_window(attributes)
             .inspect(|window| {
                 if !window.is_decorated() {
                     titlebar::take_hit_testing(window);
                 }
+                // Created hidden, it appears with its icons, background and
+                // logo while the renderer starts.
+                splash::set_icons(window, theme::current());
+                splash::show(window, theme::current());
             })
             .map(Arc::new)
             .map_err(anyhow::Error::from)

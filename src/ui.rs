@@ -363,7 +363,7 @@ pub fn paint_logo(ctx: &egui::Context, painter: &Painter, rect: Rect) {
     );
 }
 
-fn logo_image(theme: crate::theme::Theme) -> Option<egui::ColorImage> {
+pub fn logo_image(theme: crate::theme::Theme) -> Option<egui::ColorImage> {
     let bytes: &[u8] = match theme {
         crate::theme::Theme::Vice => include_bytes!("../assets/playport-logo-256.png"),
         crate::theme::Theme::Classic => include_bytes!("../assets/playport-logo-classic-256.png"),

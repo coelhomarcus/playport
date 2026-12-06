@@ -1678,10 +1678,7 @@ impl Presenter {
         let theme = crate::theme::current();
         if theme != self.styled_theme {
             ui::apply_theme(&self.context);
-            use winit::platform::windows::IconExtWindows;
-            self.window.set_window_icon(
-                winit::window::Icon::from_resource(theme.icon_resource(), None).ok(),
-            );
+            crate::splash::set_icons(&self.window, theme);
             self.styled_theme = theme;
         }
         let mut ui_input = self.ui.take_egui_input(&self.window);

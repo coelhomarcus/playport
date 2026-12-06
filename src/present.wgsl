@@ -81,17 +81,22 @@ fn sample(pixel: vec2i) -> vec3f {
     return clamp(vec3f(r, g, b), vec3f(0.0), vec3f(1.0));
 }
 
-// The source pixel at a continuous position, deinterlaced when asked.
+// The source pixel at a continuous position, deinterlaced when asked. The
+// one or two source pixels are read in a loop, which keeps a single copy of
+// `sample` in the compiled shader: DX12's compiler takes over a second to
+// build one that inlines it at every call.
 fn deinterlaced(position: vec2f) -> vec3f {
     let last = vec2i(video.sample_layout.xy) - 1;
     let pixel = clamp(vec2i(floor(position)), vec2i(0), last);
     let mode = u32(video.field.x);
+    var first_pixel = pixel;
+    var second_pixel = pixel;
+    var weight = 0.0;
     if mode == 1u {
         // Blend: this line and its partner from the other field.
-        let partner = vec2i(pixel.x, pixel.y ^ 1);
-        return (sample(pixel) + sample(clamp(partner, vec2i(0), last))) * 0.5;
-    }
-    if mode == 2u {
+        second_pixel = clamp(vec2i(pixel.x, pixel.y ^ 1), vec2i(0), last);
+        weight = 0.5;
+    } else if mode == 2u {
         // Bob: rebuild the frame from one field, between its two nearest lines.
         let field = f32(video.field.y);
         // The field's first and last lines.
@@ -101,11 +106,17 @@ fn deinterlaced(position: vec2f) -> vec3f {
         let along = max((position.y - 0.5 - field) * 0.5, 0.0);
         let line = floor(along);
         let above = clamp(i32(line * 2.0 + field), first, final_line);
-        let below = min(above + 2, final_line);
-        let weight = clamp(along - line, 0.0, 1.0);
-        return mix(sample(vec2i(pixel.x, above)), sample(vec2i(pixel.x, below)), weight);
+        first_pixel = vec2i(pixel.x, above);
+        second_pixel = vec2i(pixel.x, min(above + 2, final_line));
+        weight = clamp(along - line, 0.0, 1.0);
     }
-    return sample(pixel);
+    let taps = select(1, 2, mode == 1u || mode == 2u);
+    var rgb = vec3f(0.0);
+    for (var tap = 0; tap < taps; tap++) {
+        let second = tap == 1;
+        rgb += sample(select(first_pixel, second_pixel, second)) * select(1.0 - weight, weight, second);
+    }
+    return rgb;
 }
 
 fn adjusted(rgb: vec3f) -> vec3f {
@@ -122,19 +133,29 @@ fn adjusted(rgb: vec3f) -> vec3f {
 
 // The source pixel with its edges sharpened: the difference from its four
 // neighbours is added back, held inside their range so edges gain no halo.
+// The taps are read in a loop, for the reason `deinterlaced` gives.
 fn sharpened(position: vec2f) -> vec3f {
-    let center = deinterlaced(position);
     let strength = video.field.z;
-    if strength <= 0.0 {
+    let offsets = array(vec2f(0.0, 0.0), vec2f(-1.0, 0.0), vec2f(1.0, 0.0), vec2f(0.0, -1.0), vec2f(0.0, 1.0));
+    let taps = select(1, 5, strength > 0.0);
+    var center = vec3f(0.0);
+    var sum = vec3f(0.0);
+    var low = vec3f(1.0);
+    var high = vec3f(0.0);
+    for (var tap = 0; tap < taps; tap++) {
+        let rgb = deinterlaced(position + offsets[tap]);
+        if tap == 0 {
+            center = rgb;
+        } else {
+            sum += rgb;
+        }
+        low = min(low, rgb);
+        high = max(high, rgb);
+    }
+    if taps == 1 {
         return center;
     }
-    let left = deinterlaced(position - vec2f(1.0, 0.0));
-    let right = deinterlaced(position + vec2f(1.0, 0.0));
-    let up = deinterlaced(position - vec2f(0.0, 1.0));
-    let down = deinterlaced(position + vec2f(0.0, 1.0));
-    let average = (left + right + up + down) * 0.25;
-    let low = min(center, min(min(left, right), min(up, down)));
-    let high = max(center, max(max(left, right), max(up, down)));
+    let average = sum * 0.25;
     return clamp(center + (center - average) * strength, low, high);
 }
 
