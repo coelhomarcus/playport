@@ -28,6 +28,7 @@ mod clock;
 mod crt;
 mod diagnostics;
 mod filter;
+mod grade;
 mod home;
 mod hotplug;
 mod i18n;
@@ -98,6 +99,9 @@ enum Event {
     DevicesChanged,
     /// The file picked for a profile import or export, if any.
     ProfileFile(profiles::FileRequest, Result<Option<PathBuf>, String>),
+    /// The `.cube` file picked for the color LUT filter, already read once
+    /// to check it.
+    LutFile(Result<Option<PathBuf>, String>),
     /// The title bar's close button was clicked.
     Close,
 }
@@ -137,8 +141,8 @@ const HELP: &str = "PlayPort — video diagnostics
   playport [--setup] [--profile file]
   playport --list
   playport --list-audio
-  playport --capture <device> <mode> [--preview-p010|--capture-hdr pq|hlg] [--seconds N] [--report file] [--hide-controls] [--crt arcade|tube|pvm] [--crt-signal rgb|s-video|composite] [--crt-scan] [--lcd gb|pocket|gbc|gba|lcd] [--sharpen 0-100] [--resample nearest|bilinear|bicubic|lanczos|xbrz|scalefx|fsr]
-  playport --synthetic [nv12|yuy2|uyvy|mjpeg|p010|hdr-pq|hdr-hlg|signal|reconnect] [--seconds N] [--report file] [--hide-controls] [--crt arcade|tube|pvm] [--crt-signal rgb|s-video|composite] [--crt-scan] [--lcd gb|pocket|gbc|gba|lcd] [--sharpen 0-100] [--resample nearest|bilinear|bicubic|lanczos|xbrz|scalefx|fsr]
+  playport --capture <device> <mode> [--preview-p010|--capture-hdr pq|hlg] [--seconds N] [--report file] [--hide-controls] [--crt arcade|tube|pvm] [--crt-signal rgb|s-video|composite] [--crt-scan] [--lcd gb|pocket|gbc|gba|lcd] [--lut preset|file.cube] [--sharpen 0-100] [--resample nearest|bilinear|bicubic|lanczos|xbrz|scalefx|fsr]
+  playport --synthetic [nv12|yuy2|uyvy|mjpeg|p010|hdr-pq|hdr-hlg|signal|reconnect] [--seconds N] [--report file] [--hide-controls] [--crt arcade|tube|pvm] [--crt-signal rgb|s-video|composite] [--crt-scan] [--lcd gb|pocket|gbc|gba|lcd] [--lut preset|file.cube] [--sharpen 0-100] [--resample nearest|bilinear|bicubic|lanczos|xbrz|scalefx|fsr]
 
 Optional preview audio
   --audio-input ID|default --audio-output ID|default
@@ -217,6 +221,7 @@ fn parse_args() -> Result<Command> {
     let mut crt = crt::Crt::default();
     let mut sharpen = None;
     let mut lcd = None;
+    let mut lut = None;
     let mut picture = picture::Picture::default();
     let mut preview_p010 = false;
     let mut sdr_surface_10bit = false;
@@ -246,6 +251,28 @@ fn parse_args() -> Result<Command> {
                     .context("--crt requires off, arcade, tube or pvm")?;
             }
             "--crt-scan" => crt.scan = true,
+            "--lut" => {
+                let value = args
+                    .next()
+                    .context("--lut requires a preset or a .cube file")?;
+                lut = Some(match grade::Preset::parse(&value) {
+                    Some(preset) => grade::Grade {
+                        preset,
+                        ..grade::Grade::default()
+                    },
+                    None => {
+                        let path = PathBuf::from(&value);
+                        grade::Lut::load(&path).with_context(|| {
+                            format!("--lut requires warm, cool, cinema, neon, black-and-white, retro-handheld or a .cube file; {value}")
+                        })?;
+                        grade::Grade {
+                            preset: grade::Preset::File,
+                            file: Some(path),
+                            ..grade::Grade::default()
+                        }
+                    }
+                });
+            }
             "--lcd" => {
                 lcd = Some(
                     args.next()
@@ -380,10 +407,19 @@ fn parse_args() -> Result<Command> {
         fallback_output: false,
     });
     ensure!(
-        u8::from(sharpen.is_some()) + u8::from(crt.enabled()) + u8::from(lcd.is_some()) <= 1,
-        "--sharpen, --crt and --lcd are different filters; choose one"
+        u8::from(sharpen.is_some())
+            + u8::from(crt.enabled())
+            + u8::from(lcd.is_some())
+            + u8::from(lut.is_some())
+            <= 1,
+        "--sharpen, --crt, --lcd and --lut are different filters; choose one"
     );
     let filters = match (sharpen, lcd) {
+        _ if let Some(grade) = lut => filter::Filters {
+            kind: filter::Kind::Grade,
+            grade,
+            ..filter::Filters::default()
+        },
         (Some(amount), _) => filter::Filters {
             kind: filter::Kind::Sharpen,
             sharpen: filter::Sharpen { amount },
@@ -496,6 +532,8 @@ struct App {
     picture: picture::Picture,
     /// Saves the next frame as a PNG.
     screenshot_requested: bool,
+    /// The Filters window asked for a `.cube` file.
+    lut_import: bool,
     toast: Option<Toast>,
     fullscreen: bool,
     preview_menu_enabled: bool,
@@ -616,13 +654,90 @@ impl App {
         let spawned = thread::Builder::new()
             .name("profile file dialog".into())
             .spawn(move || {
-                let picked = profiles::choose_file(owner, save, title, &name)
-                    .map_err(|error| format!("{error:#}"));
+                let picked =
+                    profiles::choose_file(owner, save, title, &name, profiles::FileKind::PROFILE)
+                        .map_err(|error| format!("{error:#}"));
                 let _ = proxy.send_event(Event::ProfileFile(request, picked));
             });
         if spawned.is_err() {
             self.file_dialog_open = false;
         }
+    }
+
+    /// Shows the open dialog for a `.cube` file, on its own thread so the
+    /// preview keeps drawing, and reads the file there to check it.
+    fn ask_for_lut(&mut self) {
+        let Some(owner) = self
+            .presenter
+            .as_ref()
+            .and_then(|presenter| splash::hwnd(&presenter.window))
+        else {
+            return;
+        };
+        if std::mem::replace(&mut self.file_dialog_open, true) {
+            return;
+        }
+        let title = self.language.text("Import a 3D LUT", "Importar uma LUT 3D");
+        let owner = owner.0 as isize;
+        let proxy = self.proxy.clone();
+        let spawned = thread::Builder::new()
+            .name("LUT file dialog".into())
+            .spawn(move || {
+                let picked =
+                    profiles::choose_file(owner, false, title, "", profiles::FileKind::CUBE)
+                        .and_then(|picked| {
+                            if let Some(path) = &picked {
+                                grade::Lut::load(path)?;
+                            }
+                            Ok(picked)
+                        })
+                        .map_err(|error| format!("{error:#}"));
+                let _ = proxy.send_event(Event::LutFile(picked));
+            });
+        if spawned.is_err() {
+            self.file_dialog_open = false;
+        }
+    }
+
+    /// Turns on the color LUT filter with the `.cube` file the dialog
+    /// returned, or says why it could not be used.
+    fn finish_lut(&mut self, picked: Result<Option<PathBuf>, String>) {
+        self.file_dialog_open = false;
+        let lang = self.language;
+        self.toast = Some(match picked {
+            Ok(None) => return,
+            Ok(Some(path)) => {
+                diagnostics::event("filters", format_args!("Imported LUT {}", path.display()));
+                // A file imported again may have changed.
+                grade::forget();
+                let name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned());
+                self.filters.kind = filter::Kind::Grade;
+                self.filters.grade.preset = grade::Preset::File;
+                self.filters.grade.file = Some(path);
+                let filters = self.filters.clone();
+                self.remember(|profile| profile.filters = filters.clone());
+                Toast {
+                    title: lang.text("LUT imported", "LUT importada").to_owned(),
+                    detail: name,
+                    ok: true,
+                    until: Instant::now() + Duration::from_millis(2500),
+                }
+            }
+            Err(error) => {
+                eprintln!("LUT import failed: {error}");
+                Toast {
+                    title: lang
+                        .text("Couldn't import the LUT", "Não foi possível importar a LUT")
+                        .to_owned(),
+                    detail: Some(error),
+                    ok: false,
+                    until: Instant::now() + Duration::from_secs(4),
+                }
+            }
+        });
+        self.ui_dirty = true;
     }
 
     /// Imports or exports the profile file the dialog returned.
@@ -750,7 +865,7 @@ impl App {
         };
         let was_fullscreen = self.fullscreen;
         let was_menu_open = self.menu_open;
-        let previous_filters = self.filters;
+        let previous_filters = self.filters.clone();
         let previous_picture = self.picture;
         let previous_scaling = self.scaling;
         let previous_mix = self.audio.as_ref().map(audio::Monitor::mix);
@@ -794,6 +909,7 @@ impl App {
                 audio_delay: audio_delay.as_mut(),
                 go_home: &mut go_home,
                 screenshot: &mut self.screenshot_requested,
+                lut_import: &mut self.lut_import,
                 toast: self
                     .toast
                     .as_ref()
@@ -854,9 +970,12 @@ impl App {
             self.audio_delay_at = Some(Instant::now() + Duration::from_millis(500));
             self.remember(|profile| profile.audio_delay_ms = delay);
         }
+        if std::mem::take(&mut self.lut_import) {
+            self.ask_for_lut();
+        }
         if self.filters != previous_filters {
-            let filters = self.filters;
-            self.remember(|profile| profile.filters = filters);
+            let filters = self.filters.clone();
+            self.remember(|profile| profile.filters = filters.clone());
             self.ui_dirty = true;
         }
         if self.picture != previous_picture {
@@ -1092,7 +1211,7 @@ impl App {
             self.preview_p010 = p010;
             self.pending_video = Some(profile.clone());
         }
-        self.filters = profile.filters;
+        self.filters = profile.filters.clone();
         self.picture = profile.picture;
         self.scaling = profile.scaling;
         diagnostics::event(
@@ -1545,6 +1664,7 @@ impl ApplicationHandler<Event> for App {
             }
             Event::Close => event_loop.exit(),
             Event::ProfileFile(request, picked) => self.finish_file(request, picked),
+            Event::LutFile(picked) => self.finish_lut(picked),
             Event::DevicesChanged => {
                 // One device brings several interfaces, and its driver may
                 // still be starting, so wait for the burst to settle.
@@ -2231,6 +2351,7 @@ fn run() -> Result<()> {
         filters,
         picture,
         screenshot_requested: false,
+        lut_import: false,
         toast: None,
         fullscreen: false,
         preview_menu_enabled,

@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::crt::{Crt, Preset};
+use crate::grade::Grade;
 use crate::i18n::Language;
 use crate::lcd::Lcd;
 use crate::look::Look;
@@ -20,10 +21,12 @@ pub enum Kind {
     Sharpen,
     /// A handheld or retro LCD: pixel grid, screen color and trails.
     Lcd,
+    /// A 3D color LUT: a built-in preset or a `.cube` file.
+    Grade,
 }
 
 impl Kind {
-    pub const ALL: [Self; 4] = [Self::None, Self::Crt, Self::Lcd, Self::Sharpen];
+    pub const ALL: [Self; 5] = [Self::None, Self::Crt, Self::Lcd, Self::Grade, Self::Sharpen];
 
     pub fn label(self, lang: Language) -> &'static str {
         match self {
@@ -31,6 +34,7 @@ impl Kind {
             Self::Crt => "CRT",
             Self::Sharpen => lang.text("Sharpen", "Nitidez"),
             Self::Lcd => lang.text("LCD and handheld", "LCD e portátil"),
+            Self::Grade => lang.text("Color LUT", "LUT de cor"),
         }
     }
 
@@ -46,6 +50,7 @@ impl Kind {
                 "Game Boy screens, LCD grid",
                 "Telas de Game Boy, grade de LCD",
             ),
+            Self::Grade => lang.text("Presets and .cube files", "Predefinições e arquivos .cube"),
         }
     }
 }
@@ -57,6 +62,7 @@ pub enum Choice {
     None,
     Crt(Preset),
     Lcd(crate::lcd::Screen),
+    Grade(crate::grade::Preset),
     Sharpen,
 }
 
@@ -65,6 +71,7 @@ impl Choice {
         let mut all = vec![Self::None];
         all.extend(Preset::DISPLAYS.map(Self::Crt));
         all.extend(crate::lcd::Screen::ALL.map(Self::Lcd));
+        all.extend(crate::grade::Preset::ALL.map(Self::Grade));
         all.push(Self::Sharpen);
         all
     }
@@ -74,6 +81,7 @@ impl Choice {
             Self::None => Kind::None.label(lang).to_owned(),
             Self::Crt(preset) => format!("CRT · {}", preset.label(lang)),
             Self::Lcd(screen) => format!("LCD · {}", screen.label(lang)),
+            Self::Grade(preset) => format!("LUT · {}", preset.label(lang)),
             Self::Sharpen => Kind::Sharpen.label(lang).to_owned(),
         }
     }
@@ -84,6 +92,7 @@ impl Choice {
             Kind::None => Self::None,
             Kind::Crt => Self::Crt(filters.crt.preset),
             Kind::Lcd => Self::Lcd(filters.lcd.screen),
+            Kind::Grade => Self::Grade(filters.grade.preset),
             Kind::Sharpen => Self::Sharpen,
         }
     }
@@ -99,6 +108,10 @@ impl Choice {
             Self::Lcd(screen) => {
                 filters.kind = Kind::Lcd;
                 filters.lcd.switch(screen);
+            }
+            Self::Grade(preset) => {
+                filters.kind = Kind::Grade;
+                filters.grade.preset = preset;
             }
             Self::Sharpen => filters.kind = Kind::Sharpen,
         }
@@ -129,13 +142,14 @@ impl Sharpen {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Filters {
     pub kind: Kind,
     pub crt: Crt,
     pub sharpen: Sharpen,
     pub lcd: Lcd,
+    pub grade: Grade,
     /// Saves screenshots without the filter.
     pub plain_screenshots: bool,
 }
@@ -150,6 +164,7 @@ impl Default for Filters {
             },
             sharpen: Sharpen::default(),
             lcd: Lcd::default(),
+            grade: Grade::default(),
             plain_screenshots: false,
         }
     }
@@ -182,6 +197,13 @@ impl Filters {
     pub fn active_look(&self) -> Option<Look> {
         match self.kind {
             Kind::Lcd => Some(Look::Lcd(self.lcd)),
+            // A LUT file that cannot be read leaves the picture as it is;
+            // the Filters window says why.
+            Kind::Grade => self
+                .grade
+                .lut()
+                .ok()
+                .map(|lut| Look::Grade(self.grade.clone(), lut)),
             Kind::None | Kind::Crt | Kind::Sharpen => None,
         }
     }
@@ -242,7 +264,12 @@ mod tests {
         filters.kind = Kind::Lcd;
         assert_eq!(filters.active_crt(), None);
         assert!(filters.draws_picture());
-        assert_eq!(filters.active_look(), Some(Look::Lcd(filters.lcd)));
+        assert!(matches!(filters.active_look(), Some(Look::Lcd(lcd)) if lcd == filters.lcd));
+        filters.kind = Kind::Grade;
+        assert!(matches!(filters.active_look(), Some(Look::Grade(..))));
+        // A LUT file that cannot be read draws nothing of its own.
+        filters.grade.preset = crate::grade::Preset::File;
+        assert!(filters.active_look().is_none() && !filters.draws_picture());
         let json = serde_json::to_string(&filters).unwrap();
         assert_eq!(serde_json::from_str::<Filters>(&json).unwrap(), filters);
         assert_eq!(
@@ -267,6 +294,7 @@ mod tests {
         assert_eq!(filters.kind, Kind::Crt);
         assert_eq!(filters.sharpen.amount, 20);
         assert_eq!(filters.lcd, Lcd::default());
+        assert_eq!(filters.grade, Grade::default());
         assert!(filters.plain_screenshots);
     }
 }

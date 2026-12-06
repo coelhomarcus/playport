@@ -626,6 +626,7 @@ fn preview_controls_fit_inside_the_window_with_and_without_audio() {
             audio_delay: None,
             go_home: &mut home,
             screenshot: &mut screenshot,
+            lut_import: &mut false,
             toast: None,
             overlay_enabled: true,
             session_time: std::time::Duration::from_secs(754),
@@ -699,6 +700,7 @@ fn tool_windows_resize_from_their_edges_and_keep_the_size_when_pinned() {
         audio_delay: None,
         go_home: &mut home,
         screenshot: &mut screenshot,
+        lut_import: &mut false,
         toast: None,
         overlay_enabled: true,
         session_time: Duration::ZERO,
@@ -1084,6 +1086,7 @@ fn a_dropped_window_snaps_beside_another() {
         audio_delay: None,
         go_home: &mut home,
         screenshot: &mut screenshot,
+        lut_import: &mut false,
         toast: None,
         overlay_enabled: true,
         session_time: Duration::ZERO,
@@ -1416,7 +1419,7 @@ impl LookRig {
 
     /// Draws a gray 8 × 8 frame of `luma` through `look` into 32 × 32
     /// pixels and reads back RGB.
-    fn frame(&mut self, look: crate::look::Look, luma: &[u8; 64]) -> Result<Vec<Vec<[u8; 3]>>> {
+    fn frame(&mut self, look: &crate::look::Look, luma: &[u8; 64]) -> Result<Vec<Vec<[u8; 3]>>> {
         self.draw(look, luma, &[128; 32], (32, 32))
     }
 
@@ -1424,7 +1427,7 @@ impl LookRig {
     /// and reads back RGB rows.
     fn draw(
         &mut self,
-        look: crate::look::Look,
+        look: &crate::look::Look,
         luma: &[u8],
         chroma: &[u8],
         (width, height): (u32, u32),
@@ -1436,7 +1439,7 @@ impl LookRig {
         let rect = [0.0, 0.0, width as f32, height as f32];
         let settings = look.uniforms(source_width, source_height, rect, false);
         self.passes
-            .prepare(&self.device, &self.queue, grid, &settings);
+            .prepare(&self.device, &self.queue, grid, look.lut(), &settings);
         let video = uniforms(
             &self.mode,
             &self.mode.color,
@@ -1527,7 +1530,7 @@ fn gpu_lcd_grid_darkens_pixel_edges_and_keeps_centers() -> Result<()> {
     use crate::lcd::Screen;
     use crate::look::Look;
     let mut rig = LookRig::new()?;
-    let mut flat = |lcd| rig.frame(Look::Lcd(lcd), &[160; 64]);
+    let mut flat = |lcd| rig.frame(&Look::Lcd(lcd), &[160; 64]);
     let lcd = crate::lcd::Lcd {
         grid: 100,
         spacing: 25,
@@ -1571,7 +1574,7 @@ fn gpu_game_boy_maps_to_four_shades_over_a_pale_panel() -> Result<()> {
     let levels = [0u8, 90, 170, 255];
     let luma: [u8; 64] = std::array::from_fn(|i| levels[i % 8 / 2]);
     let lcd = test_lcd(Screen::GameBoy);
-    let rows = rig.frame(Look::Lcd(lcd), &luma)?;
+    let rows = rig.frame(&Look::Lcd(lcd), &luma)?;
     let (shades, background) = Screen::GameBoy.shades();
     for (index, shade) in shades.iter().enumerate() {
         let x = index * 8 + 2;
@@ -1607,8 +1610,8 @@ fn gpu_lcd_ghosting_keeps_a_share_of_the_previous_frame() -> Result<()> {
         ..test_lcd(Screen::Generic)
     };
     // Clean motion: black follows white at once.
-    rig.frame(Look::Lcd(lcd), &[255; 64])?;
-    let rows = rig.frame(Look::Lcd(lcd), &[0; 64])?;
+    rig.frame(&Look::Lcd(lcd), &[255; 64])?;
+    let rows = rig.frame(&Look::Lcd(lcd), &[0; 64])?;
     ensure!(rows[10][10][0] == 0, "clean motion left {:?}", rows[10][10]);
     // Half the light stays for a frame: 50% linear light encodes as 188.
     // The first frame after the textures are made starts without a trail.
@@ -1617,18 +1620,104 @@ fn gpu_lcd_ghosting_keeps_a_share_of_the_previous_frame() -> Result<()> {
         ghosting: 50,
         ..lcd
     });
-    rig.frame(trails, &[255; 64])?;
-    let rows = rig.frame(trails, &[0; 64])?;
+    rig.frame(&trails, &[255; 64])?;
+    let rows = rig.frame(&trails, &[0; 64])?;
     ensure!(
         rows[10][10][0].abs_diff(188) <= 2,
         "trail {:?}",
         rows[10][10]
     );
-    let rows = rig.frame(trails, &[0; 64])?;
+    let rows = rig.frame(&trails, &[0; 64])?;
     ensure!(
         rows[10][10][0].abs_diff(137) <= 2,
         "second frame {:?}",
         rows[10][10]
+    );
+    Ok(())
+}
+
+/// Full-range BT.601 NV12 planes for a `width` × `height` picture.
+fn nv12(width: u32, height: u32, rgb: impl Fn(u32, u32) -> [u8; 3]) -> (Vec<u8>, Vec<u8>) {
+    let yuv = |[r, g, b]: [u8; 3]| {
+        let [r, g, b] = [r, g, b].map(f32::from);
+        let y = 0.299 * r + 0.587 * g + 0.114 * b;
+        [y, (b - y) / 1.772 + 128.0, (r - y) / 1.402 + 128.0]
+    };
+    let mut luma = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            luma.push(yuv(rgb(x, y))[0].round().clamp(0.0, 255.0) as u8);
+        }
+    }
+    let mut chroma = Vec::new();
+    for y in (0..height).step_by(2) {
+        for x in (0..width).step_by(2) {
+            let [_, u, v] = yuv(rgb(x, y));
+            chroma.push(u.round().clamp(0.0, 255.0) as u8);
+            chroma.push(v.round().clamp(0.0, 255.0) as u8);
+        }
+    }
+    (luma, chroma)
+}
+
+#[test]
+#[ignore = "requires a physical DX12 adapter"]
+fn gpu_lut_grades_by_strength_and_domain() -> Result<()> {
+    use crate::grade::{Grade, Lut, Preset};
+    use crate::look::Look;
+    use std::sync::Arc;
+    let mut rig = LookRig::new()?;
+    let (luma, chroma) = nv12(8, 8, |_, _| [255, 0, 0]);
+    let grade = |strength| Grade {
+        preset: Preset::File,
+        strength,
+        ..Grade::default()
+    };
+    let swap = Arc::new(Lut::from_fn(2, |[r, g, b]| [b, g, r]));
+    let center = |rows: Vec<Vec<[u8; 3]>>| rows[17][17];
+    // The table swaps red and blue, all of it or half.
+    let full = center(rig.draw(
+        &Look::Grade(grade(100), Arc::clone(&swap)),
+        &luma,
+        &chroma,
+        (32, 32),
+    )?);
+    ensure!(
+        full[0] <= 2 && full[1] <= 2 && full[2] >= 253,
+        "full strength {full:?}"
+    );
+    let half = center(rig.draw(
+        &Look::Grade(grade(50), Arc::clone(&swap)),
+        &luma,
+        &chroma,
+        (32, 32),
+    )?);
+    ensure!(
+        half[0].abs_diff(128) <= 3 && half[2].abs_diff(128) <= 3,
+        "half strength {half:?}"
+    );
+    let none = center(rig.draw(&Look::Grade(grade(0), swap), &luma, &chroma, (32, 32))?);
+    ensure!(none[0] >= 253 && none[2] <= 2, "no strength {none:?}");
+    // A table over 0 to 2 reads white halfway along.
+    let wide = Lut {
+        domain: [[0.0; 3], [2.0; 3]],
+        ..Lut::from_fn(2, |rgb| rgb)
+    };
+    let gray = center(rig.frame(&Look::Grade(grade(100), Arc::new(wide)), &[255; 64])?);
+    ensure!(
+        gray.iter().all(|c| c.abs_diff(128) <= 2),
+        "wide domain {gray:?}"
+    );
+    // Black and white turns red to gray.
+    let preset = Grade {
+        preset: Preset::BlackAndWhite,
+        ..Grade::default()
+    };
+    let lut = preset.lut().map_err(anyhow::Error::msg)?;
+    let gray = center(rig.draw(&Look::Grade(preset, lut), &luma, &chroma, (32, 32))?);
+    ensure!(
+        gray[0] == gray[1] && gray[1] == gray[2] && gray[0] > 60,
+        "black and white {gray:?}"
     );
     Ok(())
 }

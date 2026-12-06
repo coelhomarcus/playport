@@ -230,7 +230,7 @@ impl Columns {
         }
     }
 
-    fn count(self) -> Option<u32> {
+    pub(crate) fn count(self) -> Option<u32> {
         match self {
             Self::Auto => None,
             Self::C160 => Some(160),

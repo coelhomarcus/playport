@@ -1,6 +1,6 @@
 // The filters that draw the game's own pixels: `grade` treats the color of
-// the picture decoded at one texel per game pixel and keeps a share of the
-// previous frame; `draw` draws those pixels into the window with the grid
+// the picture decoded at one texel per game pixel, through a 3D LUT and the
+// screen's own color, and keeps a share of the previous frame; `draw` draws those pixels into the window with the grid
 // of an LCD between them. Colors between the passes are linear light.
 struct Look {
     // Picture rectangle in the target: left, top, width, height.
@@ -20,11 +20,18 @@ struct Look {
     background: vec4f,
     // Four shades, dark to light, gamma encoded.
     shades: array<vec4f, 4>,
+    // LUT strength (0 to 1), its size, 1 when it is used, then unused.
+    lut: vec4f,
+    // The input range the LUT covers: its low and high ends per channel.
+    lut_low: vec4f,
+    lut_high: vec4f,
 };
 @group(0) @binding(0) var decoded: texture_2d<f32>;
 @group(0) @binding(1) var history: texture_2d<f32>;
 @group(0) @binding(2) var<uniform> look: Look;
 @group(0) @binding(3) var picture: texture_2d<f32>;
+@group(0) @binding(4) var table: texture_3d<f32>;
+@group(0) @binding(5) var smooth_sampler: sampler;
 
 @vertex
 fn vertex(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
@@ -93,11 +100,25 @@ fn screen_color(rgb: vec3f) -> vec3f {
     return clamp((treated - 0.5) * contrast + 0.5, vec3f(0.0), vec3f(1.0));
 }
 
+// The color through the 3D LUT, blended by its strength. The table holds
+// red along x, green along y and blue along z, with texel centres on its
+// grid points.
+fn graded(rgb: vec3f) -> vec3f {
+    if look.lut.z == 0.0 {
+        return rgb;
+    }
+    let size = look.lut.y;
+    let along = clamp((rgb - look.lut_low.rgb) / (look.lut_high.rgb - look.lut_low.rgb), vec3f(0.0), vec3f(1.0));
+    let at = (along * (size - 1.0) + 0.5) / size;
+    let color = textureSampleLevel(table, smooth_sampler, at, 0.0).rgb;
+    return mix(rgb, color, look.lut.x);
+}
+
 @fragment
 fn grade(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let cell = vec2i(floor(position.xy));
     let rgb = clamp(textureLoad(decoded, cell, 0).rgb, vec3f(0.0), vec3f(1.0));
-    var color = to_linear(screen_color(rgb));
+    var color = to_linear(screen_color(graded(rgb)));
     // A slow panel keeps part of what it showed before.
     let keep = select(look.screen.w, 0.0, look.options.z != 0.0);
     if keep > 0.0 {

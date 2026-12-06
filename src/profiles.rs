@@ -573,6 +573,28 @@ pub enum FileRequest {
     Export(u64),
 }
 
+/// The kind of file a dialog lists: its name, its pattern and the
+/// extension a saved file gets.
+#[derive(Clone, Copy, Debug)]
+pub struct FileKind {
+    pub name: &'static str,
+    pub pattern: &'static str,
+    pub extension: &'static str,
+}
+
+impl FileKind {
+    pub const PROFILE: Self = Self {
+        name: "PlayPort (*.json)",
+        pattern: "*.json",
+        extension: "json",
+    };
+    pub const CUBE: Self = Self {
+        name: "3D LUT (*.cube)",
+        pattern: "*.cube",
+        extension: "cube",
+    };
+}
+
 /// Shows the system's open or save dialog over `owner` and returns the file
 /// picked, or `None` when the dialog was cancelled. Blocks until it closes,
 /// so it runs on its own thread while the preview keeps drawing.
@@ -581,6 +603,7 @@ pub fn choose_file(
     save: bool,
     title: &str,
     file_name: &str,
+    kind: FileKind,
 ) -> Result<Option<PathBuf>> {
     use windows::{
         Win32::{
@@ -595,7 +618,7 @@ pub fn choose_file(
                 IFileSaveDialog, SIGDN_FILESYSPATH,
             },
         },
-        core::{HRESULT, HSTRING, Interface, PCWSTR, w},
+        core::{HRESULT, HSTRING, Interface, PCWSTR},
     };
     // SAFETY: COM is started and stopped on this thread around the dialog,
     // every string outlives the calls that read it, and the path the dialog
@@ -610,12 +633,13 @@ pub fn choose_file(
                 CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?
                     .cast()?
             };
-            let kind = HSTRING::from("PlayPort (*.json)");
+            let name = HSTRING::from(kind.name);
+            let pattern = HSTRING::from(kind.pattern);
             dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
-                pszName: PCWSTR(kind.as_ptr()),
-                pszSpec: w!("*.json"),
+                pszName: PCWSTR(name.as_ptr()),
+                pszSpec: PCWSTR(pattern.as_ptr()),
             }])?;
-            dialog.SetDefaultExtension(w!("json"))?;
+            dialog.SetDefaultExtension(&HSTRING::from(kind.extension))?;
             dialog.SetTitle(&HSTRING::from(title))?;
             if save {
                 dialog.SetFileName(&HSTRING::from(file_name))?;

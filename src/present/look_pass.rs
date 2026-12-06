@@ -2,9 +2,12 @@
 //! video at one texel per game pixel, treat its color and keep a share of
 //! the previous frame there, then draw the pixels into the target.
 
+use std::sync::Arc;
+
 use wgpu::*;
 
 use super::{offscreen, resample_pass::pipeline, video_pipeline};
+use crate::grade::Lut;
 use crate::look::Uniforms;
 
 /// Room for 10-bit sources, and linear light without banding.
@@ -15,6 +18,11 @@ pub(super) struct LookPasses {
     grade: RenderPipeline,
     draw: RenderPipeline,
     settings: Buffer,
+    /// The 3D LUT on the GPU and the table it holds; an identity table
+    /// until a LUT is used.
+    table: TextureView,
+    table_source: Option<Arc<Lut>>,
+    sampler: Sampler,
     targets: Option<Targets>,
     /// Whether the newest frame was graded since the textures were made,
     /// so the next one can keep part of it.
@@ -40,6 +48,14 @@ impl LookPasses {
     pub fn new(device: &Device, format: TextureFormat) -> Self {
         let shader = device.create_shader_module(include_wgsl!("../look.wgsl"));
         Self {
+            table: table_texture(device, None, &Lut::from_fn(2, |rgb| rgb)),
+            table_source: None,
+            sampler: device.create_sampler(&SamplerDescriptor {
+                label: Some("look LUT"),
+                mag_filter: FilterMode::Linear,
+                min_filter: FilterMode::Linear,
+                ..Default::default()
+            }),
             decode: video_pipeline(device, FORMAT),
             grade: pipeline(device, &shader, "grade", FORMAT, "PlayPort look grade"),
             draw: pipeline(device, &shader, "draw", format, "PlayPort look"),
@@ -54,15 +70,28 @@ impl LookPasses {
         }
     }
 
-    /// Sizes the textures for this grid and writes the frame's settings.
-    /// Returns true when the textures are new and hold no frame yet.
+    /// Sizes the textures for this grid, uploads `lut` when it is a new
+    /// table, and writes the frame's settings. Returns true when the
+    /// textures are new and hold no frame yet.
     pub fn prepare(
         &mut self,
         device: &Device,
         queue: &Queue,
         grid: (u32, u32),
+        lut: Option<&Arc<Lut>>,
         settings: &Uniforms,
     ) -> bool {
+        if let Some(lut) = lut
+            && !self
+                .table_source
+                .as_ref()
+                .is_some_and(|held| Arc::ptr_eq(held, lut))
+        {
+            self.table = table_texture(device, Some(queue), lut);
+            self.table_source = Some(Arc::clone(lut));
+            // The grading inputs bind the old table.
+            self.targets = None;
+        }
         let grid = (grid.0.max(1), grid.1.max(1));
         let fresh = self.targets.as_ref().is_none_or(|t| t.grid != grid);
         if fresh {
@@ -82,7 +111,8 @@ impl LookPasses {
         queue.write_buffer(&self.settings, 0, bytemuck::bytes_of(settings));
     }
 
-    /// Frees the textures while no look filter is on.
+    /// Frees the textures while no look filter is on. A LUT stays, so
+    /// switching back to it needs no upload.
     pub fn release(&mut self) {
         self.targets = None;
         self.primed = false;
@@ -160,6 +190,8 @@ impl Targets {
                     (0, view(&decoded)),
                     (1, view(&frames[newest ^ 1])),
                     (2, settings.clone()),
+                    (4, view(&passes.table)),
+                    (5, BindingResource::Sampler(&passes.sampler)),
                 ],
             )
         };
@@ -178,4 +210,47 @@ impl Targets {
             newest: 1,
         }
     }
+}
+
+/// A 3D texture for `lut`, 10 bits per channel, filled through `queue`
+/// when one is given. The placeholder made before any LUT is used is left
+/// empty: the shader does not read it.
+fn table_texture(device: &Device, queue: Option<&Queue>, lut: &Lut) -> TextureView {
+    let size = lut.size as u32;
+    let extent = Extent3d {
+        width: size,
+        height: size,
+        depth_or_array_layers: size,
+    };
+    let texture = device.create_texture(&TextureDescriptor {
+        label: Some("look LUT"),
+        size: extent,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D3,
+        format: TextureFormat::Rgb10a2Unorm,
+        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    if let Some(queue) = queue {
+        let quantize = |value: f32| (value.clamp(0.0, 1.0) * 1023.0).round() as u32;
+        let texels: Vec<u8> = lut
+            .entries
+            .iter()
+            .flat_map(|[r, g, b]| {
+                (quantize(*r) | quantize(*g) << 10 | quantize(*b) << 20 | 3 << 30).to_le_bytes()
+            })
+            .collect();
+        queue.write_texture(
+            texture.as_image_copy(),
+            &texels,
+            TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(size * 4),
+                rows_per_image: Some(size),
+            },
+            extent,
+        );
+    }
+    texture.create_view(&Default::default())
 }

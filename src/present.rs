@@ -175,6 +175,8 @@ pub struct Controls<'a> {
     pub go_home: &'a mut bool,
     /// Set to save the next frame as a PNG.
     pub screenshot: &'a mut bool,
+    /// Set to choose a `.cube` file for the color LUT filter.
+    pub lut_import: &'a mut bool,
     /// A notice over the picture: title, detail and whether it is good news.
     pub toast: Option<(&'a str, Option<&'a str>, bool)>,
     /// Whether the pause overlay exists in this window (it is off for HDR).
@@ -710,7 +712,15 @@ fn tool_content(
         Tool::Picture => color_controls(ui, &mut controls.picture.adjust, lang),
         Tool::Filters => {
             let region = mode.map(|mode| controls.picture.region(mode));
-            filter_controls(ui, controls.filters, mode, region, display_rate, lang);
+            filter_controls(
+                ui,
+                controls.filters,
+                mode,
+                region,
+                display_rate,
+                controls.lut_import,
+                lang,
+            );
         }
         Tool::Audio => {
             section(ui, lang.text("Monitor", "Monitor"));
@@ -768,6 +778,7 @@ fn filter_controls(
     mode: Option<&Mode>,
     region: Option<[u32; 4]>,
     display_rate: Option<u32>,
+    lut_import: &mut bool,
     lang: crate::i18n::Language,
 ) {
     use crate::filter::{Kind, Sharpen};
@@ -785,6 +796,7 @@ fn filter_controls(
         }
         Kind::Sharpen => filters.sharpen != Sharpen::default(),
         Kind::Lcd => filters.lcd != filters.lcd.restored(),
+        Kind::Grade => filters.grade != filters.grade.restored(),
     };
     if section_action(
         ui,
@@ -802,6 +814,7 @@ fn filter_controls(
             }
             Kind::Sharpen => filters.sharpen = Sharpen::default(),
             Kind::Lcd => filters.lcd = filters.lcd.restored(),
+            Kind::Grade => filters.grade = filters.grade.restored(),
         }
     }
     let options: Vec<_> = Kind::ALL
@@ -817,6 +830,7 @@ fn filter_controls(
         Kind::None => return,
         Kind::Crt => crt_controls(ui, &mut filters.crt, mode, display_rate, lang),
         Kind::Lcd => lcd_controls(ui, &mut filters.lcd, region, lang),
+        Kind::Grade => grade_controls(ui, &mut filters.grade, region, lut_import, lang),
         Kind::Sharpen => {
             gap(ui);
             section(ui, lang.text("Sharpen", "Nitidez"));
@@ -978,6 +992,126 @@ fn lcd_controls(
             Some(lang.text("Needs large game pixels", "Precisa de pixels grandes")),
         );
     }
+}
+
+/// The color LUT filter's settings: the preset or `.cube` file, its
+/// strength, and the retro handheld's grid.
+fn grade_controls(
+    ui: &mut egui::Ui,
+    grade: &mut crate::grade::Grade,
+    region: Option<[u32; 4]>,
+    lut_import: &mut bool,
+    lang: crate::i18n::Language,
+) {
+    use crate::grade::{Grade, Preset};
+    use crate::i18n::Language;
+    use crate::lcd::{Columns, Lines};
+    use crate::overlay::{dropdown, gap, note, section, section_action, slider};
+    gap(ui);
+    if section_action(
+        ui,
+        lang.text("Look", "Visual"),
+        lang.text("Import .cube…", "Importar .cube…"),
+        true,
+    ) {
+        *lut_import = true;
+    }
+    let file_name = grade
+        .file
+        .as_deref()
+        .and_then(std::path::Path::file_name)
+        .map(|name| name.to_string_lossy().into_owned());
+    let options: Vec<_> = Preset::ALL
+        .iter()
+        .map(|preset| match (preset, &file_name) {
+            (Preset::File, Some(name)) => (preset.label(lang), name.as_str()),
+            _ => (preset.label(lang), preset.detail(lang)),
+        })
+        .collect();
+    let current = Preset::ALL.iter().position(|p| *p == grade.preset);
+    if let Some(index) = dropdown(ui, "grade preset", &options, current.unwrap_or(0)) {
+        grade.preset = Preset::ALL[index];
+    }
+    if grade.preset == Preset::File {
+        match (&grade.file, grade.lut()) {
+            (None, _) => note(
+                ui,
+                lang.text(
+                    "Import a .cube 3D LUT, the format FFmpeg's lut3d reads.",
+                    "Importe uma LUT 3D .cube, o formato que o lut3d do FFmpeg lê.",
+                ),
+                ui::MUTED,
+            ),
+            (Some(_), Ok(lut)) => note(
+                ui,
+                &format!(
+                    "{} · {}³",
+                    file_name.as_deref().unwrap_or_default(),
+                    lut.size
+                ),
+                ui::MUTED,
+            ),
+            (Some(_), Err(error)) => note(
+                ui,
+                &match lang {
+                    Language::English => format!("Couldn't read the LUT: {error}"),
+                    Language::Portuguese => format!("Não foi possível ler a LUT: {error}"),
+                },
+                ui::WARN,
+            ),
+        }
+    }
+    gap(ui);
+    section(ui, lang.text("Grade", "Ajuste"));
+    slider(
+        ui,
+        &mut grade.strength,
+        Grade::STRENGTH,
+        Grade::default().strength,
+        lang.text("Strength", "Força"),
+        |value| format!("{value}%"),
+    );
+    if grade.preset == Preset::RetroHandheld {
+        gap(ui);
+        section(ui, lang.text("Game lines", "Linhas do jogo"));
+        let options: Vec<_> = Lines::ALL
+            .iter()
+            .map(|lines| (lines.label(lang), lines.detail(lang)))
+            .collect();
+        let current = Lines::ALL.iter().position(|l| *l == grade.lines);
+        if let Some(index) = dropdown(ui, "grade lines", &options, current.unwrap_or(0)) {
+            grade.lines = Lines::ALL[index];
+        }
+        gap(ui);
+        section(ui, lang.text("Pixels per line", "Pixels por linha"));
+        let options: Vec<_> = Columns::ALL
+            .iter()
+            .map(|columns| (columns.label(lang), columns.detail(lang)))
+            .collect();
+        let current = Columns::ALL.iter().position(|c| *c == grade.columns);
+        if let Some(index) = dropdown(ui, "grade columns", &options, current.unwrap_or(0)) {
+            grade.columns = Columns::ALL[index];
+        }
+        if let Some([_, _, width, height]) = region {
+            let (columns, lines) = grade.grid(width, height);
+            note(
+                ui,
+                &match lang {
+                    Language::English => format!("{columns} × {lines} game pixels."),
+                    Language::Portuguese => format!("{columns} × {lines} pixels do jogo."),
+                },
+                ui::MUTED,
+            );
+        }
+    }
+    note(
+        ui,
+        lang.text(
+            "LUTs expect SDR video. HDR previews are shown without them.",
+            "LUTs esperam vídeo SDR. Prévias em HDR são mostradas sem elas.",
+        ),
+        ui::MUTED,
+    );
 }
 
 /// The CRT filter's settings: the display, how it draws, and fine tuning.
@@ -1966,10 +2100,11 @@ impl Presenter {
         if crt_settings.is_none() {
             self.crt.release();
         }
-        let look = look_settings.filter(|_| mode.is_some() && video_bind.is_some());
-        if look_settings.is_none() {
+        let has_look = look_settings.is_some();
+        if !has_look {
             self.look.release();
         }
+        let look = look_settings.filter(|_| mode.is_some() && video_bind.is_some());
         let mut fresh_look = false;
         let mut picture = *controls.picture;
         if overlay.crop_guide {
@@ -2010,7 +2145,7 @@ impl Presenter {
         let resample = picture
             .resample
             .active()
-            .filter(|_| !hdr && crt_settings.is_none() && look_settings.is_none())
+            .filter(|_| !hdr && crt_settings.is_none() && !has_look)
             .map(|_| picture.resample);
         if resample.is_none() {
             self.resample.release();
@@ -2067,7 +2202,7 @@ impl Presenter {
                     true,
                 );
                 uniforms.field[1] = field;
-            } else if let Some(look) = look {
+            } else if let Some(look) = &look {
                 let grid = look.grid(visible_width, visible_height);
                 let settings = look.uniforms(
                     visible_width,
@@ -2075,9 +2210,9 @@ impl Presenter {
                     uniforms.rect,
                     self.config.format.is_srgb(),
                 );
-                fresh_look = self
-                    .look
-                    .prepare(&self.device, &self.queue, grid, &settings);
+                fresh_look =
+                    self.look
+                        .prepare(&self.device, &self.queue, grid, look.lut(), &settings);
                 // The decode pass fills a texture with one texel per game
                 // pixel, gamma encoded as the console sent it.
                 uniforms = self::uniforms(
@@ -2130,7 +2265,7 @@ impl Presenter {
         }
         // A look with trails takes each frame once, so that redrawing the
         // same frame does not shorten them.
-        if let (Some(look), Some(bind)) = (look, video_bind)
+        if let (Some(look), Some(bind)) = (&look, video_bind)
             && (observation.is_some() || fresh_look || field_changed || look.persistence() == 0.0)
         {
             self.look.encode(&mut encoder, bind);
@@ -2141,7 +2276,7 @@ impl Presenter {
             self.resample.encode(&mut encoder, bind);
         }
         let crt_draw = crt.and(self.crt.draw());
-        let look_draw = look.and(self.look.draw());
+        let look_draw = look.as_ref().and(self.look.draw());
         let resample_draw = if resampling {
             self.resample.draw()
         } else {
