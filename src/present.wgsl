@@ -9,7 +9,8 @@ struct Video {
     crop: vec4f,
     // Brightness offset, contrast, saturation and gamma; 0, 1, 1, 1 is none.
     adjust: vec4f,
-    // Deinterlacing (0 off, 1 blend, 2 bob), the field bob shows, then unused.
+    // Deinterlacing (0 off, 1 blend, 2 bob), the field bob shows, sharpen
+    // strength (0 is off), then unused.
     field: vec4f,
 };
 @group(0) @binding(0) var plane0: texture_2d<f32>;
@@ -119,13 +120,31 @@ fn adjusted(rgb: vec3f) -> vec3f {
     return pow(color, vec3f(1.0 / factors.w));
 }
 
+// The source pixel with its edges sharpened: the difference from its four
+// neighbours is added back, held inside their range so edges gain no halo.
+fn sharpened(position: vec2f) -> vec3f {
+    let center = deinterlaced(position);
+    let strength = video.field.z;
+    if strength <= 0.0 {
+        return center;
+    }
+    let left = deinterlaced(position - vec2f(1.0, 0.0));
+    let right = deinterlaced(position + vec2f(1.0, 0.0));
+    let up = deinterlaced(position - vec2f(0.0, 1.0));
+    let down = deinterlaced(position + vec2f(0.0, 1.0));
+    let average = (left + right + up + down) * 0.25;
+    let low = min(center, min(min(left, right), min(up, down)));
+    let high = max(center, max(max(left, right), max(up, down)));
+    return clamp(center + (center - average) * strength, low, high);
+}
+
 @fragment
 fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let uv = (position.xy - video.rect.xy) / video.rect.zw;
     if any(uv < vec2f(0.0)) || any(uv >= vec2f(1.0)) {
         return vec4f(0.0, 0.0, 0.0, 1.0);
     }
-    var rgb = adjusted(deinterlaced(video.crop.xy + uv * video.crop.zw));
+    var rgb = adjusted(sharpened(video.crop.xy + uv * video.crop.zw));
     if video.sample_layout.z == 3u {
         return vec4f(select(rgb, inverse_srgb(rgb), video.color.z != 0.0), 1.0);
     }

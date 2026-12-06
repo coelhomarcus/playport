@@ -173,7 +173,7 @@ pub enum Icon {
     Pin,
     Camera,
     Gauge,
-    Tube,
+    Filters,
     Link,
     Unlink,
 }
@@ -311,18 +311,11 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
             ]);
             arc((12.0, 13.5), 3.6, 0.0, 360.0);
         }
-        Icon::Tube => {
-            // A tube TV: a rounded screen in a cabinet, with a stand.
-            frame((2.0, 5.0), (22.0, 18.0));
-            painter.rect_stroke(
-                Rect::from_min_max(at(5.0, 8.0), at(16.0, 15.0)),
-                3.0 * s,
-                stroke,
-                StrokeKind::Middle,
-            );
-            painter.circle_filled(at(19.0, 9.5), 1.1 * s, color);
-            painter.circle_filled(at(19.0, 13.0), 1.1 * s, color);
-            line(&[(7.0, 21.0), (17.0, 21.0)]);
+        Icon::Filters => {
+            // Three overlapping lenses, like stacked colour filters.
+            for (x, y) in [(9.0, 9.0), (15.0, 9.0), (12.0, 14.5)] {
+                painter.circle_stroke(at(x, y), 5.5 * s, stroke);
+            }
         }
         Icon::Link | Icon::Unlink => {
             // Two chain links, joined or pulled apart.

@@ -234,6 +234,65 @@ fn gpu_picture_crop_adjust_and_deinterlace() -> Result<()> {
     Ok(())
 }
 
+#[test]
+#[ignore = "requires a physical Metal or DX12 adapter"]
+fn gpu_sharpen_steepens_soft_edges_without_halos() -> Result<()> {
+    let instance = Instance::new(InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&RequestAdapterOptions::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&DeviceDescriptor::default()))?;
+    let format = TextureFormat::Rgba8Unorm;
+    let pipeline = video_pipeline(&device, format);
+    let uniform = video_uniform_buffer(&device);
+    let mode = Mode {
+        width: 4,
+        height: 2,
+        packing: Packing::Nv12,
+        rate: Rate::new(60, 1)?,
+        color: SourceColor {
+            range: Range::Full,
+            matrix: Matrix::Bt601,
+            ..Default::default()
+        },
+        pixel_aspect: Some((1, 1)),
+    };
+    let textures = UploadTextures::new(&device, &pipeline, &uniform, &mode);
+    textures.planes[1].upload(&queue, &[128; 4]);
+    let strength = crate::filter::Sharpen { amount: 100 }.strength();
+    let cases: [([u8; 4], f32, [f32; 4]); 3] = [
+        // Off leaves the picture as captured.
+        ([0, 64, 192, 255], 0.0, [0.0, 64.0, 192.0, 255.0]),
+        // A soft edge gets steeper, but never past its neighbours.
+        ([0, 64, 192, 255], strength, [0.0, 40.0, 216.4, 255.0]),
+        // A hard edge is already sharp and gains no halo.
+        ([0, 0, 255, 255], strength, [0.0, 0.0, 255.0, 255.0]),
+    ];
+    for (row, sharpen, expected) in cases {
+        textures.planes[0].upload(&queue, &[row, row].concat());
+        let mut settings = uniforms(
+            &mode,
+            &mode.color,
+            4,
+            2,
+            Scaling::Stretch,
+            &Picture::default(),
+            false,
+        );
+        settings.field[2] = sharpen;
+        queue.write_buffer(&uniform, 0, bytemuck::bytes_of(&settings));
+        let rows = read_pixels(&device, &queue, &pipeline, &textures.bind, format, ())?;
+        for row in rows {
+            let red = [0, 4, 8, 12].map(|i| row[i]);
+            ensure!(
+                red.iter()
+                    .zip(expected)
+                    .all(|(&actual, target)| (f32::from(actual) - target).abs() <= 2.0),
+                "sharpen {sharpen}: got {red:?}, expected {expected:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
 fn validate_pixels(
     device: &Device,
     queue: &Queue,
@@ -536,7 +595,7 @@ fn preview_controls_fit_inside_the_window_with_and_without_audio() {
     let mut open = true;
     let mut fullscreen = false;
     let mut scale = Scaling::Fit;
-    let mut crt = crate::crt::Crt::default();
+    let mut filters = crate::filter::Filters::default();
     let mut picture = Picture::default();
     let mut layout = crate::layout::Layout::default();
     let mut screenshot = false;
@@ -559,7 +618,7 @@ fn preview_controls_fit_inside_the_window_with_and_without_audio() {
                 alternate_audio: true,
             },
             scaling: &mut scale,
-            crt: &mut crt,
+            filters: &mut filters,
             picture: &mut picture,
             layout: &mut layout,
             fullscreen: &mut fullscreen,
@@ -612,8 +671,11 @@ fn tool_windows_resize_from_their_edges_and_keep_the_size_when_pinned() {
     let ctx = egui::Context::default();
     ui::configure(&ctx);
     let mut language = crate::i18n::Language::English;
-    let (mut scale, mut crt, mut picture) =
-        (Scaling::Fit, crate::crt::Crt::default(), Picture::default());
+    let (mut scale, mut filters, mut picture) = (
+        Scaling::Fit,
+        crate::filter::Filters::default(),
+        Picture::default(),
+    );
     let mut layout = crate::layout::Layout::default();
     let (mut fullscreen, mut open, mut home, mut screenshot) = (false, true, false, false);
     let mut controls = Controls {
@@ -629,7 +691,7 @@ fn tool_windows_resize_from_their_edges_and_keep_the_size_when_pinned() {
             alternate_audio: false,
         },
         scaling: &mut scale,
-        crt: &mut crt,
+        filters: &mut filters,
         picture: &mut picture,
         layout: &mut layout,
         fullscreen: &mut fullscreen,
@@ -993,8 +1055,11 @@ fn a_dropped_window_snaps_beside_another() {
     let ctx = egui::Context::default();
     ui::configure(&ctx);
     let mut language = crate::i18n::Language::English;
-    let (mut scale, mut crt, mut picture) =
-        (Scaling::Fit, crate::crt::Crt::default(), Picture::default());
+    let (mut scale, mut filters, mut picture) = (
+        Scaling::Fit,
+        crate::filter::Filters::default(),
+        Picture::default(),
+    );
     let mut layout = crate::layout::Layout::default();
     Tool::Picture.state(&mut layout).open = true;
     let (mut fullscreen, mut open, mut home, mut screenshot) = (false, true, false, false);
@@ -1011,7 +1076,7 @@ fn a_dropped_window_snaps_beside_another() {
             alternate_audio: false,
         },
         scaling: &mut scale,
-        crt: &mut crt,
+        filters: &mut filters,
         picture: &mut picture,
         layout: &mut layout,
         fullscreen: &mut fullscreen,

@@ -22,7 +22,8 @@ pub enum Preset {
 }
 
 impl Preset {
-    pub const ALL: [Self; 4] = [Self::Off, Self::Arcade, Self::Tube, Self::Pvm];
+    /// The display types to pick from once the CRT filter is on.
+    pub const DISPLAYS: [Self; 3] = [Self::Arcade, Self::Tube, Self::Pvm];
 
     pub fn label(self, lang: Language) -> &'static str {
         match self {
@@ -270,9 +271,6 @@ pub struct Crt {
     /// Draws each frame as a rolling scan over several display refreshes.
     #[serde(default)]
     pub scan: bool,
-    /// Saves screenshots without the simulation.
-    #[serde(default)]
-    pub plain_screenshots: bool,
 }
 
 /// Display refreshes per video frame for the rolling scan, when the display
@@ -453,12 +451,11 @@ mod tests {
                 curvature: 150,
             },
             scan: true,
-            plain_screenshots: true,
         };
         let json = serde_json::to_string(&crt).unwrap();
         assert_eq!(
             json,
-            r#"{"preset":"tube","lines":"240","columns":"320","signal":"s_video","tuning":{"scanlines":120,"mask":40,"sharpness":-30,"glow":0,"curvature":150},"scan":true,"plain_screenshots":true}"#
+            r#"{"preset":"tube","lines":"240","columns":"320","signal":"s_video","tuning":{"scanlines":120,"mask":40,"sharpness":-30,"glow":0,"curvature":150},"scan":true}"#
         );
         assert_eq!(serde_json::from_str::<Crt>(&json).unwrap(), crt);
         assert_eq!(serde_json::from_str::<Crt>("{}").unwrap(), Crt::default());

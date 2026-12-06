@@ -26,10 +26,21 @@ pub struct Profile {
     #[serde(default)]
     pub audio_delay_ms: u32,
     #[serde(default)]
-    pub crt: crate::crt::Crt,
+    pub filters: crate::filter::Filters,
+    /// The CRT settings of profiles from before filters, read once.
+    #[serde(default, rename = "crt", skip_serializing)]
+    legacy_crt: Option<LegacyCrt>,
     #[serde(default)]
     pub picture: crate::picture::Picture,
     pub auto_open: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+struct LegacyCrt {
+    #[serde(flatten)]
+    crt: crate::crt::Crt,
+    #[serde(default)]
+    plain_screenshots: bool,
 }
 
 impl Profile {
@@ -62,6 +73,12 @@ impl Profile {
         };
         let mut profile: Self = serde_json::from_slice(&bytes)?;
         profile.mix.volume = profile.mix.volume.min(100);
+        if let Some(legacy) = profile.legacy_crt.take()
+            && profile.filters == crate::filter::Filters::default()
+        {
+            profile.filters =
+                crate::filter::Filters::from_crt(legacy.crt, legacy.plain_screenshots);
+        }
         Ok(Some(profile))
     }
 
@@ -248,7 +265,7 @@ pub struct Setup {
     use_audio: bool,
     mix: audio::Mix,
     audio_delay_ms: u32,
-    crt: crate::crt::Crt,
+    filters: crate::filter::Filters,
     picture: crate::picture::Picture,
     auto_open: bool,
 }
@@ -274,7 +291,7 @@ impl Setup {
             use_audio: profile.is_some_and(|p| p.audio_input.is_some() || p.audio_output.is_some()),
             mix: profile.map(|p| p.mix).unwrap_or_default(),
             audio_delay_ms: profile.map_or(0, |p| p.audio_delay_ms),
-            crt: profile.map(|p| p.crt).unwrap_or_default(),
+            filters: profile.map(|p| p.filters).unwrap_or_default(),
             picture: profile.map(|p| p.picture).unwrap_or_default(),
             auto_open: profile.is_none_or(|p| p.auto_open),
         }
@@ -322,7 +339,8 @@ impl Setup {
                 audio_output: self.use_audio.then(|| self.output_id.clone()),
                 mix: self.mix,
                 audio_delay_ms: self.audio_delay_ms,
-                crt: self.crt,
+                filters: self.filters,
+                legacy_crt: None,
                 picture: self.picture,
                 auto_open: self.auto_open,
             },
@@ -1229,14 +1247,18 @@ mod tests {
                 volume: 42,
                 muted: true,
             },
-            crt: crate::crt::Crt {
-                preset: crate::crt::Preset::Tube,
-                lines: crate::crt::Lines::L240,
-                signal: crate::crt::Signal::Composite,
-                scan: true,
-                plain_screenshots: false,
-                ..crate::crt::Crt::default()
+            filters: crate::filter::Filters {
+                kind: crate::filter::Kind::Crt,
+                crt: crate::crt::Crt {
+                    preset: crate::crt::Preset::Tube,
+                    lines: crate::crt::Lines::L240,
+                    signal: crate::crt::Signal::Composite,
+                    scan: true,
+                    ..crate::crt::Crt::default()
+                },
+                ..crate::filter::Filters::default()
             },
+            legacy_crt: None,
             picture: crate::picture::Picture {
                 aspect: crate::picture::Aspect::R8x7,
                 ..crate::picture::Picture::default()
@@ -1247,6 +1269,27 @@ mod tests {
         assert_eq!(Profile::load(&path)?, Some(profile.clone()));
         profile.auto_open = false;
         profile.save(&path)?;
+        assert_eq!(Profile::load(&path)?, Some(profile));
+        Ok(())
+    }
+
+    #[test]
+    fn crt_settings_from_before_filters_become_the_crt_filter() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("profile.json");
+        fs::write(
+            &path,
+            r#"{"video_device":"camera","video_mode":"mode","audio_input":null,"audio_output":null,"crt":{"preset":"tube","lines":"240","signal":"rgb","scan":false,"plain_screenshots":true},"auto_open":true}"#,
+        )?;
+        let profile = Profile::load(&path)?.context("missing test profile")?;
+        assert_eq!(profile.filters.kind, crate::filter::Kind::Crt);
+        assert_eq!(profile.filters.crt.preset, crate::crt::Preset::Tube);
+        assert_eq!(profile.filters.crt.lines, crate::crt::Lines::L240);
+        assert!(profile.filters.plain_screenshots);
+        // Saved again, only the filters remain.
+        profile.save(&path)?;
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+        assert!(saved.get("crt").is_none() && saved.get("filters").is_some());
         assert_eq!(Profile::load(&path)?, Some(profile));
         Ok(())
     }
@@ -1280,7 +1323,8 @@ mod tests {
             audio_input: Some("input".into()),
             audio_output: Some("output".into()),
             mix: audio::Mix::default(),
-            crt: crate::crt::Crt::default(),
+            filters: crate::filter::Filters::default(),
+            legacy_crt: None,
             picture: crate::picture::Picture::default(),
             auto_open: true,
         };
@@ -1343,7 +1387,8 @@ mod tests {
             audio_input: None,
             audio_output: None,
             mix: audio::Mix::default(),
-            crt: crate::crt::Crt::default(),
+            filters: crate::filter::Filters::default(),
+            legacy_crt: None,
             picture: crate::picture::Picture::default(),
             auto_open: true,
         };

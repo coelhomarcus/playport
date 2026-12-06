@@ -10,6 +10,7 @@ mod clock;
 mod crt;
 #[cfg(target_os = "windows")]
 mod diagnostics;
+mod filter;
 mod i18n;
 mod layout;
 #[cfg(target_os = "macos")]
@@ -106,7 +107,7 @@ enum Command {
         duration: Option<Duration>,
         report: Option<PathBuf>,
         preview_menu_enabled: bool,
-        crt: crt::Crt,
+        filters: filter::Filters,
         audio: Option<audio::Options>,
     },
     Help,
@@ -116,8 +117,8 @@ const HELP: &str = "PlayPort — video diagnostics
   playport [--setup] [--profile file]
   playport --list
   playport --list-audio
-  playport --capture <device> <mode> [--video-path upload|iosurface] [--preview-p010|--capture-hdr pq|hlg] [--seconds N] [--report file] [--hide-controls] [--crt arcade|tube|pvm] [--crt-signal rgb|s-video|composite] [--crt-scan]
-  playport --synthetic [nv12|yuy2|uyvy|mjpeg|p010|hdr-pq|hdr-hlg|signal|reconnect] [--seconds N] [--report file] [--hide-controls] [--crt arcade|tube|pvm] [--crt-signal rgb|s-video|composite] [--crt-scan]
+  playport --capture <device> <mode> [--video-path upload|iosurface] [--preview-p010|--capture-hdr pq|hlg] [--seconds N] [--report file] [--hide-controls] [--crt arcade|tube|pvm] [--crt-signal rgb|s-video|composite] [--crt-scan] [--sharpen 0-100]
+  playport --synthetic [nv12|yuy2|uyvy|mjpeg|p010|hdr-pq|hdr-hlg|signal|reconnect] [--seconds N] [--report file] [--hide-controls] [--crt arcade|tube|pvm] [--crt-signal rgb|s-video|composite] [--crt-scan] [--sharpen 0-100]
 
 Optional preview audio
   --audio-input ID|default --audio-output ID|default
@@ -195,6 +196,7 @@ fn parse_args() -> Result<Command> {
     let mut report = None;
     let mut preview_menu_enabled = true;
     let mut crt = crt::Crt::default();
+    let mut sharpen = None;
     let mut video_path = VideoPath::Upload;
     let mut preview_p010 = false;
     let mut sdr_surface_10bit = false;
@@ -224,6 +226,17 @@ fn parse_args() -> Result<Command> {
                     .context("--crt requires off, arcade, tube or pvm")?;
             }
             "--crt-scan" => crt.scan = true,
+            "--sharpen" => {
+                let amount: i32 = args
+                    .next()
+                    .context("--sharpen requires a percentage")?
+                    .parse()?;
+                ensure!(
+                    filter::Sharpen::RANGE.contains(&amount),
+                    "--sharpen must be between 0 and 100"
+                );
+                sharpen = Some(amount);
+            }
             "--crt-signal" => {
                 crt.signal = args
                     .next()
@@ -349,6 +362,18 @@ fn parse_args() -> Result<Command> {
         bypass: audio_bypass,
         delay_ms: audio_delay.unwrap_or_default(),
     });
+    ensure!(
+        sharpen.is_none() || !crt.enabled(),
+        "--sharpen and --crt are different filters; choose one"
+    );
+    let filters = match sharpen {
+        Some(amount) => filter::Filters {
+            kind: filter::Kind::Sharpen,
+            sharpen: filter::Sharpen { amount },
+            ..filter::Filters::default()
+        },
+        None => filter::Filters::from_crt(crt, false),
+    };
     Ok(Command::Preview {
         source,
         video_path,
@@ -357,7 +382,7 @@ fn parse_args() -> Result<Command> {
         duration,
         report,
         preview_menu_enabled: preview_menu_enabled && hdr.is_none(),
-        crt,
+        filters,
         audio,
     })
 }
@@ -433,7 +458,7 @@ struct App {
     duration: Option<Duration>,
     failure: Option<String>,
     scaling: Scaling,
-    crt: crt::Crt,
+    filters: filter::Filters,
     picture: picture::Picture,
     /// Saves the next frame as a PNG.
     screenshot_requested: bool,
@@ -541,7 +566,7 @@ impl App {
         };
         let was_fullscreen = self.fullscreen;
         let was_menu_open = self.menu_open;
-        let previous_crt = self.crt;
+        let previous_filters = self.filters;
         let previous_picture = self.picture;
         let previous_mix = self.audio.as_ref().map(audio::Monitor::mix);
         let mut mix = previous_mix;
@@ -570,7 +595,7 @@ impl App {
                         .is_some_and(audio::Monitor::has_alternate),
                 },
                 scaling: &mut self.scaling,
-                crt: &mut self.crt,
+                filters: &mut self.filters,
                 picture: &mut self.picture,
                 layout: &mut self.layout,
                 fullscreen: &mut self.fullscreen,
@@ -639,9 +664,9 @@ impl App {
                 self.profile_dirty = true;
             }
         }
-        if self.crt != previous_crt || self.picture != previous_picture {
+        if self.filters != previous_filters || self.picture != previous_picture {
             if let Some(profile) = &mut self.active_profile {
-                profile.crt = self.crt;
+                profile.filters = self.filters;
                 profile.picture = self.picture;
                 self.profile_dirty = true;
             }
@@ -845,7 +870,7 @@ impl App {
             self.preview_p010 = p010;
             self.pending_video = Some(profile.clone());
         }
-        self.crt = profile.crt;
+        self.filters = profile.filters;
         self.picture = profile.picture;
         self.active_profile = Some(profile);
         self.profile_dirty = true;
@@ -1765,7 +1790,7 @@ fn run() -> Result<()> {
         duration,
         report,
         preview_menu_enabled,
-        crt,
+        filters,
         requested_audio,
         setup_force,
     ) = match parse_args()? {
@@ -1783,7 +1808,7 @@ fn run() -> Result<()> {
             None,
             None,
             true,
-            crt::Crt::default(),
+            filter::Filters::default(),
             None,
             Some((force, path)),
         ),
@@ -1795,7 +1820,7 @@ fn run() -> Result<()> {
             duration,
             report,
             preview_menu_enabled,
-            crt,
+            filters,
             audio,
         } => (
             source,
@@ -1805,7 +1830,7 @@ fn run() -> Result<()> {
             duration,
             report,
             preview_menu_enabled,
-            crt,
+            filters,
             audio,
             None,
         ),
@@ -1907,7 +1932,7 @@ fn run() -> Result<()> {
         finished: None,
         failure: None,
         scaling: Scaling::Fit,
-        crt,
+        filters,
         picture: picture::Picture::default(),
         screenshot_requested: false,
         toast: None,

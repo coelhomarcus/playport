@@ -185,7 +185,7 @@ pub struct Controls<'a> {
     pub language: &'a mut crate::i18n::Language,
     pub session: crate::setup::SessionInfo<'a>,
     pub scaling: &'a mut Scaling,
-    pub crt: &'a mut crate::crt::Crt,
+    pub filters: &'a mut crate::filter::Filters,
     pub picture: &'a mut Picture,
     /// Where the menu's tool windows are, saved between sessions.
     pub layout: &'a mut crate::layout::Layout,
@@ -212,7 +212,7 @@ pub struct Controls<'a> {
 enum Tool {
     Display,
     Picture,
-    Crt,
+    Filters,
     Audio,
     Signal,
     Performance,
@@ -223,7 +223,7 @@ impl Tool {
     const ALL: [Self; 7] = [
         Self::Display,
         Self::Picture,
-        Self::Crt,
+        Self::Filters,
         Self::Audio,
         Self::Signal,
         Self::Performance,
@@ -239,7 +239,7 @@ impl Tool {
         match self {
             Self::Display => "display",
             Self::Picture => "picture",
-            Self::Crt => "crt",
+            Self::Filters => "filters",
             Self::Audio => "audio",
             Self::Signal => "signal",
             Self::Performance => "performance",
@@ -261,7 +261,7 @@ impl Tool {
         match self {
             Self::Display => (Icon::Display, lang.text("Display", "Exibição")),
             Self::Picture => (Icon::Sliders, lang.text("Picture", "Imagem")),
-            Self::Crt => (Icon::Tube, "CRT"),
+            Self::Filters => (Icon::Filters, lang.text("Filters", "Filtros")),
             Self::Audio => (Icon::Audio, lang.text("Audio", "Áudio")),
             Self::Signal => (Icon::Signal, lang.text("Signal", "Sinal")),
             Self::Performance => (Icon::Gauge, lang.text("Performance", "Desempenho")),
@@ -288,7 +288,7 @@ impl Tool {
         match self {
             Self::Display => egui::pos2(center, top),
             Self::Picture => egui::pos2(left, top),
-            Self::Crt => egui::pos2(right, top),
+            Self::Filters => egui::pos2(right, top),
             Self::Audio => egui::pos2(right, top + 48.0),
             Self::Signal => egui::pos2(left, top + 48.0),
             Self::Performance => egui::pos2(right, top),
@@ -645,7 +645,7 @@ fn tool_content(
             crop_guide = display_controls(ui, controls.scaling, controls.picture, mode, lang);
         }
         Tool::Picture => color_controls(ui, &mut controls.picture.adjust, lang),
-        Tool::Crt => crt_controls(ui, controls.crt, mode, display_rate, lang),
+        Tool::Filters => filter_controls(ui, controls.filters, mode, display_rate, lang),
         Tool::Audio => {
             section(ui, lang.text("Monitor", "Monitor"));
             match controls.mix.as_deref_mut() {
@@ -724,7 +724,85 @@ fn tool_content(
     crop_guide
 }
 
-/// The CRT window: the tube preset and, once one is chosen, how it draws.
+/// The filters window: which filter is on, its settings, and whether
+/// screenshots keep it.
+fn filter_controls(
+    ui: &mut egui::Ui,
+    filters: &mut crate::filter::Filters,
+    mode: Option<&Mode>,
+    display_rate: Option<u32>,
+    lang: crate::i18n::Language,
+) {
+    use crate::filter::{Kind, Sharpen};
+    use crate::overlay::{dropdown, gap, section, section_action, slider, toggle_row};
+
+    // Restores the chosen filter's own settings.
+    let changed = match filters.kind {
+        Kind::None => false,
+        Kind::Crt => {
+            filters.crt
+                != crate::crt::Crt {
+                    preset: filters.crt.preset,
+                    ..Default::default()
+                }
+        }
+        Kind::Sharpen => filters.sharpen != Sharpen::default(),
+    };
+    if section_action(
+        ui,
+        lang.text("Filter", "Filtro"),
+        lang.text("Restore defaults", "Restaurar padrão"),
+        changed,
+    ) {
+        match filters.kind {
+            Kind::None => {}
+            Kind::Crt => {
+                filters.crt = crate::crt::Crt {
+                    preset: filters.crt.preset,
+                    ..Default::default()
+                };
+            }
+            Kind::Sharpen => filters.sharpen = Sharpen::default(),
+        }
+    }
+    let options: Vec<_> = Kind::ALL
+        .iter()
+        .map(|kind| (kind.label(lang), kind.detail(lang)))
+        .collect();
+    let current = Kind::ALL.iter().position(|kind| *kind == filters.kind);
+    if let Some(index) = dropdown(ui, "filter", &options, current.unwrap_or(0)) {
+        filters.kind = Kind::ALL[index];
+    }
+
+    match filters.kind {
+        Kind::None => return,
+        Kind::Crt => crt_controls(ui, &mut filters.crt, mode, display_rate, lang),
+        Kind::Sharpen => {
+            gap(ui);
+            section(ui, lang.text("Sharpen", "Nitidez"));
+            slider(
+                ui,
+                &mut filters.sharpen.amount,
+                Sharpen::RANGE,
+                Sharpen::default().amount,
+                lang.text("Strength", "Força"),
+                |value| format!("{value}%"),
+            );
+        }
+    }
+    gap(ui);
+    section(ui, lang.text("Screenshots", "Prints"));
+    let mut in_screenshots = !filters.plain_screenshots;
+    toggle_row(
+        ui,
+        &mut in_screenshots,
+        lang.text("Apply to screenshots", "Aplicar nos prints"),
+        None,
+    );
+    filters.plain_screenshots = !in_screenshots;
+}
+
+/// The CRT filter's settings: the display, how it draws, and fine tuning.
 fn crt_controls(
     ui: &mut egui::Ui,
     crt: &mut crate::crt::Crt,
@@ -734,20 +812,9 @@ fn crt_controls(
 ) {
     use crate::crt::Tuning;
     use crate::overlay::{dropdown, gap, section, section_action, slider, toggle_row};
-    // Keeps the display type and resets its options.
-    let defaults = crate::crt::Crt {
-        preset: crt.preset,
-        ..Default::default()
-    };
-    if section_action(
-        ui,
-        lang.text("Display type", "Tipo de tela"),
-        lang.text("Restore defaults", "Restaurar padrão"),
-        crt.enabled() && *crt != defaults,
-    ) {
-        *crt = defaults;
-    }
-    let presets = crate::crt::Preset::ALL;
+    gap(ui);
+    section(ui, lang.text("Display type", "Tipo de tela"));
+    let presets = crate::crt::Preset::DISPLAYS;
     let options: Vec<_> = presets
         .iter()
         .map(|preset| (preset.label(lang), preset.detail(lang)))
@@ -755,9 +822,6 @@ fn crt_controls(
     let current = presets.iter().position(|p| *p == crt.preset);
     if let Some(index) = dropdown(ui, "crt", &options, current.unwrap_or(0)) {
         crt.preset = presets[index];
-    }
-    if !crt.enabled() {
-        return;
     }
     gap(ui);
     section(ui, lang.text("Scanlines", "Linhas de varredura"));
@@ -862,14 +926,6 @@ fn crt_controls(
         lang.text("Rolling scan", "Varredura de feixe"),
         hint,
     );
-    let mut in_screenshots = !crt.plain_screenshots;
-    toggle_row(
-        ui,
-        &mut in_screenshots,
-        lang.text("Apply to screenshots", "Aplicar nos prints"),
-        None,
-    );
-    crt.plain_screenshots = !in_screenshots;
 }
 
 /// UI zoom for the preview: 1.0 for a 1600 × 950 point window, so a typical
@@ -1351,7 +1407,7 @@ impl Presenter {
         color: &video::Color,
         picture: &Picture,
         field: f32,
-        crt: Option<crate::crt::Crt>,
+        filters: &crate::filter::Filters,
         window: [f32; 4],
     ) -> Result<()> {
         if self.shot.is_some() {
@@ -1373,9 +1429,12 @@ impl Presenter {
             .create_command_encoder(&CommandEncoderDescriptor {
                 label: Some("screenshot"),
             });
-        let crt = crt
-            .filter(|crt| !crt.plain_screenshots)
-            .zip(self.crt.draw());
+        let (crt, sharpen) = if filters.plain_screenshots {
+            (None, 0.0)
+        } else {
+            (filters.active_crt(), filters.sharpen_strength())
+        };
+        let crt = crt.zip(self.crt.draw());
         let texture = match crt {
             Some((crt, (pipeline, inputs))) => {
                 let width = window[2].round().max(1.0) as u32;
@@ -1406,6 +1465,7 @@ impl Presenter {
                     format.is_srgb(),
                 );
                 settings.field[1] = field;
+                settings.field[2] = sharpen;
                 self.queue
                     .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&settings));
                 let texture = screenshot::target(&self.device, format, width, height);
@@ -1595,8 +1655,13 @@ impl Presenter {
                 .update_buffers(&self.device, &self.queue, &mut encoder, &paint, &screen);
 
         // HDR output keeps the picture untouched.
-        let crt_settings =
-            Some(*controls.crt).filter(|crt| crt.enabled() && self.output.hdr_input().is_none());
+        let hdr = self.output.hdr_input().is_some();
+        let crt_settings = controls.filters.active_crt().filter(|_| !hdr);
+        let sharpen = if hdr {
+            0.0
+        } else {
+            controls.filters.sharpen_strength()
+        };
         let scan = crt_settings
             .filter(|crt| crt.scan && !showing_setup && !*controls.menu_open)
             .zip(mode)
@@ -1674,6 +1739,7 @@ impl Presenter {
             );
             uniforms.color[3] = f32::from(matches!(self.output, DisplayOutput::HlgAsPq));
             uniforms.field[1] = field;
+            uniforms.field[2] = sharpen;
             shot_input = Some((mode, color.clone(), uniforms.rect));
             let [_, _, visible_width, visible_height] = picture.region(mode);
             if let Some((crt, mode)) = crt {
@@ -1795,7 +1861,7 @@ impl Presenter {
         if std::mem::take(controls.screenshot) && !showing_setup {
             let taken = match shot_input {
                 Some((mode, color, window)) => {
-                    self.take_screenshot(mode, &color, &picture, field, crt_settings, window)
+                    self.take_screenshot(mode, &color, &picture, field, controls.filters, window)
                 }
                 None => Err(anyhow!("there is no picture to save")),
             };
