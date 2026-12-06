@@ -162,6 +162,5 @@ jobs:
           fi
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --latest --notes-file release-notes.md --title "PlayPort $GITHUB_REF_NAME" \
-\
             "playport-$GITHUB_REF_NAME-windows-x64.exe" \
             SHA256SUMS
