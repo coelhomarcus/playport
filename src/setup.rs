@@ -179,17 +179,29 @@ enum SetupPage {
     Startup,
     Shortcuts,
     Signal,
+    Settings,
 }
 
 impl SetupPage {
+    /// The page's icon and its short name in the sidebar.
     fn entry(self, lang: Language) -> (crate::ui::Icon, &'static str) {
         use crate::ui::Icon;
         match self {
             Self::Video => (Icon::Video, lang.text("Video", "Vídeo")),
             Self::Audio => (Icon::Audio, lang.text("Audio", "Áudio")),
-            Self::Startup => (Icon::Sliders, lang.text("Startup", "Inicialização")),
+            Self::Startup => (Icon::Power, lang.text("Startup", "Iniciar")),
             Self::Shortcuts => (Icon::Keyboard, lang.text("Shortcuts", "Atalhos")),
             Self::Signal => (Icon::Signal, lang.text("Signal", "Sinal")),
+            Self::Settings => (Icon::Gear, lang.text("Settings", "Ajustes")),
+        }
+    }
+
+    /// The page's full name, in the header.
+    fn title(self, lang: Language) -> &'static str {
+        match self {
+            Self::Startup => lang.text("Startup", "Inicialização"),
+            Self::Settings => lang.text("Settings", "Configurações"),
+            _ => self.entry(lang).1,
         }
     }
 }
@@ -313,6 +325,7 @@ impl Setup {
         if self.allow_cancel {
             pages.push(SetupPage::Signal);
         }
+        pages.push(SetupPage::Settings);
         pages
     }
 
@@ -352,6 +365,9 @@ impl Setup {
         lang: Language,
     ) -> bool {
         use crate::home;
+        // Checked before the lists draw: Esc closes an open list without
+        // leaving the home screen.
+        let popup_open = egui::Popup::is_any_open(root.ctx());
         let screen = root.ctx().content_rect();
         let layout = home::layout(root, screen);
 
@@ -382,7 +398,7 @@ impl Setup {
             root,
             layout.header,
             &home::Header {
-                title: self.page.entry(lang).1,
+                title: self.page.title(lang),
                 status,
                 ready,
                 back: self
@@ -394,8 +410,6 @@ impl Setup {
                     lang.text("Open preview", "Abrir prévia")
                 },
                 can_start: selection.is_some(),
-                languages: [("PT", "Português"), ("EN", "English")],
-                language: usize::from(lang == Language::English),
             },
         );
         if header.back {
@@ -405,6 +419,7 @@ impl Setup {
             self.start = selection;
         }
 
+        let mut switch_language = false;
         home::body(root, layout.body, |ui| {
             if let Some(message) = &self.message {
                 home::notice(ui, &lang.status(message), true);
@@ -415,10 +430,10 @@ impl Setup {
                 SetupPage::Startup => self.draw_startup(ui, lang),
                 SetupPage::Shortcuts => home_shortcuts(ui, session.alternate_audio, lang),
                 SetupPage::Signal => home_signal(ui, session, mode, lang),
+                SetupPage::Settings => switch_language = home_settings(ui, lang),
             }
         });
 
-        let popup_open = egui::Popup::is_any_open(root.ctx());
         if self.allow_cancel
             && !popup_open
             && !root.ctx().text_edit_focused()
@@ -426,7 +441,7 @@ impl Setup {
         {
             self.cancel = true;
         }
-        header.switch_language
+        switch_language
     }
 
     fn draw_video(&mut self, ui: &mut egui::Ui, lang: Language) {
@@ -670,6 +685,31 @@ fn home_signal(ui: &mut egui::Ui, session: &SessionInfo<'_>, mode: Option<&Mode>
             home::value(ui, status, None, audio, false);
         });
     }
+}
+
+/// The app's own settings: for now, the interface language. Returns
+/// whether it should switch.
+fn home_settings(ui: &mut egui::Ui, lang: Language) -> bool {
+    use crate::home;
+    let mut switch = false;
+    home::card(ui, lang.text("Interface", "Interface"), None, |ui| {
+        let current = usize::from(lang == Language::English);
+        if let Some(index) = home::dropdown(
+            ui,
+            "language",
+            lang.text("Language", "Idioma"),
+            None,
+            &["Português (Brasil)", "English"],
+            Some(current),
+            "",
+            true,
+            "",
+            "",
+        ) {
+            switch = index != current;
+        }
+    });
+    switch
 }
 
 /// The Shortcuts page of the home screen: one card per context.

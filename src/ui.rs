@@ -130,6 +130,8 @@ pub enum Icon {
     Signal,
     Keyboard,
     Sliders,
+    Power,
+    Gear,
     Home,
     Play,
     Fullscreen,
@@ -218,6 +220,23 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
                 line(&[(3.0, y), (21.0, y)]);
                 painter.circle_filled(at(knob, y), 2.6 * s, color);
             }
+        }
+        Icon::Power => {
+            arc((12.0, 13.0), 7.5, -50.0, 230.0);
+            line(&[(12.0, 3.0), (12.0, 12.0)]);
+        }
+        Icon::Gear => {
+            let center = at(12.0, 12.0);
+            for tooth in 0..8 {
+                let angle = (tooth as f32 * 45.0).to_radians();
+                let direction = vec2(angle.cos(), angle.sin()) * s;
+                painter.line_segment(
+                    [center + direction * 6.5, center + direction * 9.5],
+                    Stroke::new(2.6 * s, color),
+                );
+            }
+            painter.circle_stroke(center, 6.5 * s, stroke);
+            painter.circle_stroke(center, 2.6 * s, stroke);
         }
         Icon::Home => closed(&[
             (3.0, 11.0),

@@ -155,19 +155,15 @@ pub struct Header<'a> {
     pub back: Option<&'a str>,
     pub primary: &'a str,
     pub can_start: bool,
-    pub languages: [(&'a str, &'a str); 2],
-    pub language: usize,
 }
 
 #[derive(Default)]
 pub struct HeaderResponse {
     pub start: bool,
     pub back: bool,
-    pub switch_language: bool,
 }
 
-/// The page title on the left; the status, the language and the buttons
-/// on the right.
+/// The page title on the left; the status and the buttons on the right.
 pub fn header(ui: &mut Ui, area: Rect, header: &Header<'_>) -> HeaderResponse {
     let mut response = HeaderResponse::default();
     let painter = ui.painter().clone();
@@ -194,34 +190,7 @@ pub fn header(ui: &mut Ui, area: Rect, header: &Header<'_>) -> HeaderResponse {
             .clicked();
     }
 
-    // The language: the active one bright, the other a click away.
     right -= 14.0;
-    for (index, (short, full)) in header.languages.iter().enumerate().rev() {
-        let active = index == header.language;
-        let galley =
-            painter.layout_no_wrap((*short).to_owned(), FontId::proportional(13.0), BRIGHT);
-        let rect = Rect::from_center_size(
-            pos2(right - galley.size().x / 2.0 - 6.0, center),
-            vec2(galley.size().x + 12.0, 28.0),
-        );
-        right = rect.left();
-        let segment = ui.interact(rect, Id::unique(("home language", index)), Sense::click());
-        segment.widget_info(|| {
-            egui::WidgetInfo::selected(egui::Role::RadioButton, true, active, *full)
-        });
-        let color = if active {
-            ACCENT
-        } else if segment.hovered() {
-            BRIGHT
-        } else {
-            LABEL
-        };
-        painter.galley(rect.center() - galley.size() / 2.0, galley, color);
-        if segment.clicked() && !active {
-            response.switch_language = true;
-        }
-        segment.on_hover_text(*full);
-    }
 
     let title = line(
         ui,
@@ -486,7 +455,7 @@ pub fn key(ui: &mut Ui, label: &str, key: &str) {
     );
 }
 
-/// A row with a list to choose from. A single choice is shown as fixed
+/// A row with a list to choose from. A single choice still opens as a list
 /// text; long lists get a filter. Returns the index picked.
 #[allow(clippy::too_many_arguments)]
 pub fn dropdown(
@@ -506,19 +475,8 @@ pub fn dropdown(
         .and_then(|index| choices.get(index))
         .copied()
         .unwrap_or(placeholder);
-    let fixed = choices.len() == 1 && selected == Some(0);
-    if !enabled || fixed || choices.is_empty() {
-        value_text(
-            ui,
-            cell,
-            caption,
-            if enabled && fixed { LABEL } else { DIM },
-            cell.width() - 16.0,
-        );
-        if enabled {
-            ui.interact(cell, Id::unique(("row value", salt)), Sense::hover())
-                .on_hover_text(caption);
-        }
+    if !enabled || choices.is_empty() {
+        value_text(ui, cell, caption, DIM, cell.width() - 16.0);
         return None;
     }
 
