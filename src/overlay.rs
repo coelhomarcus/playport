@@ -576,9 +576,9 @@ pub fn home_header(root: &mut Ui, header: &HomeHeader<'_>) -> HeaderResponse {
 
     let mark = Rect::from_min_size(
         pos2(screen.left() + margin, top + 1.0),
-        Vec2::splat(if compact { 24.0 } else { 30.0 }),
+        Vec2::splat(if compact { 28.0 } else { 36.0 }),
     );
-    crate::ui::paint_mark(&painter, mark);
+    crate::ui::paint_logo(root.ctx(), &painter, mark);
     let name = painter.layout_no_wrap(
         "PlayPort".to_owned(),
         FontId::proportional(if compact { 20.0 } else { 26.0 }),

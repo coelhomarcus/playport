@@ -328,8 +328,57 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
     }
 }
 
-/// The PlayPort mark: a rounded accent tile holding a play glyph.
-pub fn paint_mark(painter: &Painter, rect: Rect) {
-    painter.rect_filled(rect, rect.width() * 0.28, ACCENT);
-    paint_icon(painter, Icon::Play, rect.shrink(rect.width() * 0.26), BG);
+/// The PlayPort logo, the same as the app icon, decoded once and kept as a
+/// texture.
+pub fn paint_logo(ctx: &egui::Context, painter: &Painter, rect: Rect) {
+    let id = egui::Id::unique("playport logo");
+    let texture = ctx.data(|data| data.get_temp::<egui::TextureHandle>(id));
+    let texture = match texture {
+        Some(texture) => texture,
+        None => {
+            let Some(image) = logo_image() else { return };
+            let texture = ctx.load_texture(
+                "playport logo",
+                image,
+                egui::TextureOptions {
+                    magnification: egui::TextureFilter::Linear,
+                    minification: egui::TextureFilter::Linear,
+                    mipmap_mode: Some(egui::TextureFilter::Linear),
+                    ..Default::default()
+                },
+            );
+            ctx.data_mut(|data| data.insert_temp(id, texture.clone()));
+            texture
+        }
+    };
+    painter.image(
+        texture.id(),
+        rect,
+        Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+        Color32::WHITE,
+    );
+}
+
+fn logo_image() -> Option<egui::ColorImage> {
+    let bytes = include_bytes!("../assets/playport-logo-256.png");
+    let decoder = png::Decoder::new(std::io::Cursor::new(&bytes[..]));
+    let mut reader = decoder.read_info().ok()?;
+    let mut pixels = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut pixels).ok()?;
+    if info.color_type != png::ColorType::Rgba || info.bit_depth != png::BitDepth::Eight {
+        return None;
+    }
+    Some(egui::ColorImage::from_rgba_unmultiplied(
+        [info.width as usize, info.height as usize],
+        &pixels[..info.buffer_size()],
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_logo_decodes() {
+        let logo = super::logo_image().expect("the embedded logo decodes");
+        assert_eq!(logo.resolution(), [256, 256]);
+    }
 }
