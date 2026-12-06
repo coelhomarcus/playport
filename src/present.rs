@@ -7,7 +7,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use bytemuck::{Pod, Zeroable};
 use crossbeam_queue::ArrayQueue;
 use egui_wgpu::{Renderer, RendererOptions, ScreenDescriptor};
-use wgpu::*;
+use wgpu::{util::DeviceExt, *};
 use winit::{event::WindowEvent, event_loop::EventLoopProxy, window::Window};
 
 #[cfg(target_os = "macos")]
@@ -89,8 +89,9 @@ pub struct Presenter {
     video: Option<VideoTextures>,
     observed_color: Option<Arc<video::Color>>,
     context: egui::Context,
-    textures: ui::Textures,
     ui: egui_winit::State,
+    blur: RenderPipeline,
+    backdrop: Option<Backdrop>,
     cursor_hidden: bool,
     renderer: Renderer,
     pub in_flight: bool,
@@ -149,10 +150,22 @@ struct RenderedIosurface {
     references: RetainedPlanes,
 }
 
+/// How the picture fills the window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Scaling {
+    /// Largest size that keeps the aspect ratio.
+    #[default]
+    Fit,
+    /// Fills the whole window, ignoring the aspect ratio.
+    Stretch,
+    /// One source pixel per screen pixel, centered and cropped.
+    Native,
+}
+
 pub struct Controls<'a> {
     pub language: &'a mut crate::i18n::Language,
     pub session: crate::setup::SessionInfo<'a>,
-    pub one_to_one: &'a mut bool,
+    pub scaling: &'a mut Scaling,
     pub fullscreen: &'a mut bool,
     pub menu_open: &'a mut bool,
     pub show_picture: bool,
@@ -161,52 +174,264 @@ pub struct Controls<'a> {
     pub go_home: &'a mut bool,
 }
 
-fn preview_menu(ui: &mut egui::Ui, controls: &mut Controls<'_>) {
+fn preview_overlay(
+    root: &mut egui::Ui,
+    controls: &mut Controls<'_>,
+    mode: Option<&Mode>,
+) -> egui::Rect {
+    use ui::{Chip, Icon, Tone};
     let lang = *controls.language;
-    let available = (ui.available_height() - 45.0).max(1.0);
-    egui::ScrollArea::vertical()
-        .id_salt("live controls")
-        .min_scrolled_height(1.0)
-        .max_height(available)
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
-            ui::section(ui, lang.text("IMAGE SCALE", "ESCALA DA IMAGEM"));
-            ui.columns(2, |columns| {
-                for (column, (value, label)) in columns.iter_mut().zip([
-                    (false, lang.text("FIT TO WINDOW", "AJUSTAR")),
-                    (true, lang.text("1:1 PIXELS", "PIXELS 1:1")),
-                ]) {
-                    let button = egui::Button::selectable(*controls.one_to_one == value, label);
-                    if column
-                        .add_sized(egui::vec2(column.available_width(), 36.0), button)
-                        .clicked()
-                    {
-                        *controls.one_to_one = value;
-                    }
+    let session = &controls.session;
+    let mut chips = Vec::new();
+    if let Some(source) = session.source {
+        chips.push(Chip {
+            label: source.to_owned(),
+            tone: Tone::Plain,
+        });
+    }
+    if let Some(mode) = mode {
+        chips.push(Chip {
+            label: format!(
+                "{} × {} · {}",
+                mode.width,
+                mode.height,
+                crate::setup::short_rate(mode.rate, lang)
+            ),
+            tone: Tone::Plain,
+        });
+        chips.push(Chip {
+            label: format!(
+                "{} · {}",
+                mode.packing,
+                if mode.packing == Packing::P010 {
+                    lang.text("10-bit", "10 bits")
+                } else {
+                    lang.text("8-bit", "8 bits")
                 }
-            });
-            ui::toggle(
+            ),
+            tone: Tone::Plain,
+        });
+    }
+    let (status, tone) = if session.recovering {
+        (
+            lang.text("Reconnecting…", "Reconectando…").into(),
+            Tone::Warn,
+        )
+    } else if session.signal == crate::signal::State::Live {
+        (
+            lang.text("Signal stable", "Sinal estável").into(),
+            Tone::Good,
+        )
+    } else {
+        (lang.status(session.signal.label()), Tone::Warn)
+    };
+    chips.push(Chip {
+        label: status.into_owned(),
+        tone,
+    });
+    let tabs = [
+        (Icon::Display, lang.text("Display", "Exibição")),
+        (Icon::Audio, lang.text("Audio", "Áudio")),
+        (Icon::Signal, lang.text("Signal", "Sinal")),
+        (Icon::Keyboard, lang.text("Shortcuts", "Atalhos")),
+    ];
+    let layout = ui::overlay(root, "PlayPort", &chips, &tabs);
+    if layout.close {
+        *controls.menu_open = false;
+    }
+    ui::overlay_content(root, layout.content, |ui| match layout.tab {
+        0 => {
+            ui::section(ui, lang.text("Scale", "Escala"));
+            let modes = [Scaling::Fit, Scaling::Stretch, Scaling::Native];
+            if let Some(index) = ui::segmented(
+                ui,
+                "scale",
+                &[
+                    lang.text("Fit", "Ajustar"),
+                    lang.text("Stretch", "Esticar"),
+                    lang.text("1:1 pixels", "Pixels 1:1"),
+                ],
+                modes
+                    .iter()
+                    .position(|mode| mode == controls.scaling)
+                    .unwrap_or(0),
+            ) {
+                *controls.scaling = modes[index];
+            }
+            ui.label(
+                ui::text(
+                    match *controls.scaling {
+                        Scaling::Fit => lang.text(
+                            "Fills the window and keeps the aspect ratio.",
+                            "Ocupa a janela mantendo a proporção.",
+                        ),
+                        Scaling::Stretch => lang.text(
+                            "Fills the whole window and ignores the aspect ratio.",
+                            "Ocupa a janela inteira e ignora a proporção.",
+                        ),
+                        Scaling::Native => lang.text(
+                            "One source pixel per screen pixel. Large frames are cropped.",
+                            "Um pixel da fonte por pixel da tela. Quadros grandes são cortados.",
+                        ),
+                    },
+                    13.0,
+                    400.0,
+                )
+                .color(ui::MUTED),
+            );
+            ui::section(ui, lang.text("Window", "Janela"));
+            ui::toggle_row(
                 ui,
                 controls.fullscreen,
                 lang.text("Fullscreen", "Tela cheia"),
-                lang,
+                Some(lang.text("Or double-click the preview", "Ou clique duplo na prévia")),
             );
-            if let Some(mix) = controls.mix.as_deref_mut() {
-                ui.separator();
-                ui::section(ui, lang.text("AUDIO", "ÁUDIO"));
-                ui::draw_mix(ui, mix, lang);
+        }
+        1 => match controls.mix.as_deref_mut() {
+            Some(mix) => ui::draw_mix(ui, mix, lang),
+            None => ui::banner(
+                ui,
+                lang.text(
+                    "Audio monitoring is off. Turn it on in Home screen › Audio.",
+                    "O monitoramento de áudio está desligado. Ative em Tela inicial › Áudio.",
+                ),
+                false,
+            ),
+        },
+        2 => crate::setup::signal_details(ui, &controls.session, mode, lang),
+        _ => crate::setup::shortcuts(ui, controls.session.alternate_audio, lang),
+    });
+    let compact = layout.compact;
+    ui::overlay_dock(root, layout.footer, |ui| {
+        let back = ui::primary(lang.text("Back to preview", "Voltar à prévia"));
+        let back = if compact {
+            back
+        } else {
+            ui::keyed(back, "Esc", true)
+        };
+        if ui.add(back).clicked() {
+            *controls.menu_open = false;
+        }
+        let fullscreen = if *controls.fullscreen {
+            lang.text("Exit fullscreen", "Sair da tela cheia")
+        } else {
+            lang.text("Fullscreen", "Tela cheia")
+        };
+        let home = lang.text("Home screen", "Tela inicial");
+        if compact {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui::icon_button(ui, Icon::Home, home).clicked() {
+                    *controls.go_home = true;
+                    *controls.menu_open = false;
+                }
+                if ui::icon_button(ui, Icon::Display, fullscreen).clicked() {
+                    *controls.fullscreen = !*controls.fullscreen;
+                }
+            });
+        } else {
+            if ui.add(ui::secondary(fullscreen)).clicked() {
+                *controls.fullscreen = !*controls.fullscreen;
             }
-        });
-    ui.separator();
-    if ui
-        .add_sized(
-            egui::vec2(ui.available_width(), 30.0),
-            egui::Button::new(lang.text("< HOME SCREEN", "< TELA INICIAL")),
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(ui::secondary(home)).clicked() {
+                    *controls.go_home = true;
+                    *controls.menu_open = false;
+                }
+            });
+        }
+    });
+    layout.panel
+}
+
+/// Quarter-size targets for the blurred backdrop behind the pause overlay.
+struct Backdrop {
+    size: (u32, u32),
+    views: [TextureView; 2],
+    /// Horizontal blur, vertical blur, and the final stretch over the window.
+    passes: [BindGroup; 3],
+}
+
+const BACKDROP_SCALE: u32 = 4;
+const BACKDROP_ROUNDS: usize = 2;
+
+impl Backdrop {
+    fn size_for(width: u32, height: u32) -> (u32, u32) {
+        (
+            width.div_ceil(BACKDROP_SCALE).max(1),
+            height.div_ceil(BACKDROP_SCALE).max(1),
         )
-        .clicked()
-    {
-        *controls.go_home = true;
-        *controls.menu_open = false;
+    }
+
+    fn new(
+        device: &Device,
+        pipeline: &RenderPipeline,
+        format: TextureFormat,
+        width: u32,
+        height: u32,
+    ) -> Self {
+        let size = Self::size_for(width, height);
+        let views = [0, 1].map(|_| {
+            device
+                .create_texture(&TextureDescriptor {
+                    label: Some("backdrop"),
+                    size: Extent3d {
+                        width: size.0,
+                        height: size.1,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: TextureDimension::D2,
+                    format,
+                    usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        });
+        let sampler = device.create_sampler(&SamplerDescriptor {
+            label: Some("backdrop"),
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            ..Default::default()
+        });
+        let texel = [1.0 / size.0 as f32, 1.0 / size.1 as f32];
+        let layout = pipeline.get_bind_group_layout(0);
+        let pass = |source: &TextureView, step: [f32; 2], gain: f32| {
+            let params = device.create_buffer_init(&util::BufferInitDescriptor {
+                label: Some("backdrop blur"),
+                contents: bytemuck::cast_slice(&[step[0], step[1], gain, 0.0]),
+                usage: BufferUsages::UNIFORM,
+            });
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some("backdrop blur"),
+                layout: &layout,
+                entries: &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: BindingResource::TextureView(source),
+                    },
+                    BindGroupEntry {
+                        binding: 1,
+                        resource: BindingResource::Sampler(&sampler),
+                    },
+                    BindGroupEntry {
+                        binding: 2,
+                        resource: params.as_entire_binding(),
+                    },
+                ],
+            })
+        };
+        let spread = 1.6;
+        let passes = [
+            pass(&views[0], [texel[0] * spread, 0.0], 1.0),
+            pass(&views[1], [0.0, texel[1] * spread], 1.0),
+            pass(&views[0], [0.0, 0.0], 0.5),
+        ];
+        Self {
+            size,
+            views,
+            passes,
+        }
     }
 }
 
@@ -287,7 +512,8 @@ impl Presenter {
         let pipeline = video_pipeline(&device, config.format);
         let uniforms = video_uniform_buffer(&device);
         let context = egui::Context::default();
-        let textures = ui::configure(&context);
+        ui::configure(&context);
+        let blur = blur_pipeline(&device, config.format);
         let ui = egui_winit::State::new(
             context.clone(),
             egui::ViewportId::ROOT,
@@ -314,8 +540,9 @@ impl Presenter {
             video: None,
             observed_color: None,
             context,
-            textures,
             ui,
+            blur,
+            backdrop: None,
             cursor_hidden: false,
             renderer,
             in_flight: false,
@@ -455,22 +682,11 @@ impl Presenter {
         let mut output = self.context.run_ui(ui_input, |ui| {
             if let Some(setup) = controls.setup.as_deref_mut() {
                 let lang = *controls.language;
-                if ui::screen(
-                    ui,
-                    &self.textures,
-                    setup.title(lang),
-                    setup.is_home(),
-                    lang,
-                    |ui| setup.draw(ui, &controls.session, mode, lang),
-                ) {
+                if setup.draw(ui, &controls.session, mode, lang) {
                     *controls.language = lang.other();
                 }
-            } else if *controls.menu_open
-                && ui::preview_modal(ui.ctx(), &self.textures, *controls.language, |ui| {
-                    preview_menu(ui, &mut controls)
-                })
-            {
-                *controls.menu_open = false;
+            } else if *controls.menu_open {
+                preview_overlay(ui, &mut controls, mode);
             }
         });
         self.ui_repaint_at = output
@@ -514,23 +730,74 @@ impl Presenter {
         } else {
             None
         };
+        // The paused preview shows a blurred copy of the picture behind the overlay.
+        let blurred = !showing_setup && *controls.menu_open;
+        if !blurred {
+            self.backdrop = None;
+        } else if self
+            .backdrop
+            .as_ref()
+            .is_none_or(|b| b.size != Backdrop::size_for(size.width, size.height))
+        {
+            self.backdrop = Some(Backdrop::new(
+                &self.device,
+                &self.blur,
+                self.config.format,
+                size.width,
+                size.height,
+            ));
+        }
         let video_bind = if !showing_setup && (controls.show_picture || observation.is_some()) {
             self.video.as_ref().and_then(VideoTextures::bind_group)
         } else {
             None
         };
+        let backdrop = blurred.then_some(self.backdrop.as_ref()).flatten();
         if let (Some(mode), Some(_)) = (mode, video_bind) {
             let mut uniforms = uniforms(
                 mode,
                 self.observed_color.as_deref().unwrap_or(&mode.color),
                 size.width,
                 size.height,
-                *controls.one_to_one,
+                *controls.scaling,
                 self.config.format.is_srgb(),
             );
             uniforms.color[3] = f32::from(matches!(self.output, DisplayOutput::HlgAsPq));
+            if let Some(backdrop) = backdrop {
+                let x = backdrop.size.0 as f32 / size.width as f32;
+                let y = backdrop.size.1 as f32 / size.height as f32;
+                for (value, scale) in uniforms.rect.iter_mut().zip([x, y, x, y]) {
+                    *value *= scale;
+                }
+            }
             self.queue
                 .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
+        }
+        let backdrop = backdrop.filter(|_| video_bind.is_some());
+        if let (Some(backdrop), Some(bind)) = (backdrop, video_bind) {
+            let mut draw = |target: &TextureView, pipeline: &RenderPipeline, bind: &BindGroup| {
+                let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                    label: Some("backdrop"),
+                    color_attachments: &[Some(RenderPassColorAttachment {
+                        view: target,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: Operations {
+                            load: LoadOp::Clear(Color::BLACK),
+                            store: StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                });
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, bind, &[]);
+                pass.draw(0..3, 0..1);
+            };
+            draw(&backdrop.views[0], &self.pipeline, bind);
+            for _ in 0..BACKDROP_ROUNDS {
+                draw(&backdrop.views[1], &self.blur, &backdrop.passes[0]);
+                draw(&backdrop.views[0], &self.blur, &backdrop.passes[1]);
+            }
         }
         {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
@@ -546,7 +813,11 @@ impl Presenter {
                 })],
                 ..Default::default()
             });
-            if let Some(bind) = video_bind {
+            if let Some(backdrop) = backdrop {
+                pass.set_pipeline(&self.blur);
+                pass.set_bind_group(0, &backdrop.passes[2], &[]);
+                pass.draw(0..3, 0..1);
+            } else if let Some(bind) = video_bind {
                 pass.set_pipeline(&self.pipeline);
                 pass.set_bind_group(0, bind, &[]);
                 pass.draw(0..3, 0..1);
@@ -675,7 +946,7 @@ fn uniforms(
     color: &video::Color,
     width: u32,
     height: u32,
-    one_to_one: bool,
+    scaling: Scaling,
     srgb_target: bool,
 ) -> Uniforms {
     let area = [width as f32, height as f32];
@@ -683,10 +954,10 @@ fn uniforms(
     let (horizontal, vertical) = mode.pixel_aspect.unwrap_or((1, 1));
     let picture = [source[0] * horizontal as f32 / vertical as f32, source[1]];
     let fit = (area[0] / picture[0]).min(area[1] / picture[1]);
-    let size = if one_to_one {
-        source
-    } else {
-        [(picture[0] * fit).round(), (picture[1] * fit).round()]
+    let size = match scaling {
+        Scaling::Native => source,
+        Scaling::Stretch => area,
+        Scaling::Fit => [(picture[0] * fit).round(), (picture[1] * fit).round()],
     };
     let left = ((area[0] - size[0]) * 0.5).floor();
     let y = ((area[1] - size[1]) * 0.5).floor();
@@ -725,17 +996,32 @@ fn uniforms(
 
 fn video_pipeline(device: &Device, format: TextureFormat) -> RenderPipeline {
     let shader = device.create_shader_module(include_wgsl!("present.wgsl"));
+    fullscreen_pipeline(device, format, &shader, "PlayPort video")
+}
+
+fn blur_pipeline(device: &Device, format: TextureFormat) -> RenderPipeline {
+    let shader = device.create_shader_module(include_wgsl!("backdrop.wgsl"));
+    fullscreen_pipeline(device, format, &shader, "PlayPort backdrop")
+}
+
+/// A pipeline that draws one full-screen triangle with the shader's `vertex` and `fragment`.
+fn fullscreen_pipeline(
+    device: &Device,
+    format: TextureFormat,
+    shader: &ShaderModule,
+    label: &str,
+) -> RenderPipeline {
     device.create_render_pipeline(&RenderPipelineDescriptor {
-        label: Some("PlayPort video"),
+        label: Some(label),
         layout: None,
         vertex: VertexState {
-            module: &shader,
+            module: shader,
             entry_point: Some("vertex"),
             compilation_options: Default::default(),
             buffers: &[],
         },
         fragment: Some(FragmentState {
-            module: &shader,
+            module: shader,
             entry_point: Some("fragment"),
             compilation_options: Default::default(),
             targets: &[Some(format.into())],

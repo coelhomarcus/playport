@@ -33,7 +33,7 @@ fn imports_nv12_iosurface_into_wgpu() -> Result<()> {
     queue.write_buffer(
         &buffer,
         0,
-        bytemuck::bytes_of(&uniforms(&mode, &mode.color, 4, 2, true, false)),
+        bytemuck::bytes_of(&uniforms(&mode, &mode.color, 4, 2, Scaling::Native, false)),
     );
 
     // Create one IOSurface-backed Core Video sample with the same YUV codes as

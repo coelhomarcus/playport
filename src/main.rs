@@ -51,7 +51,7 @@ use winit::{
 
 use crate::{
     metrics::Metrics,
-    present::{Controls, DisplayOutput, FrameObservation, Presenter},
+    present::{Controls, DisplayOutput, FrameObservation, Presenter, Scaling},
     video::{Frame, HdrTransfer, Mode, Packing, VideoPath},
 };
 
@@ -114,14 +114,13 @@ Optional preview audio
   --audio-input ID|default --audio-output ID|default
   --audio-alternate ID|default --audio-volume 0..100 --audio-muted --audio-exercise
   --audio-bypass --audio-delay-ms N
-  M toggles mute · A toggles monitoring · O switches outputs · R reopens audio
-  C opens the home screen in an interactive preview
+  M toggles mute · O switches outputs
 
 --sdr-surface-10bit selects RGB10A2 sRGB output when available
 --hlg-to-pq converts an HLG source for a PQ surface
 iosurface requires native NV12 capture on macOS
 Esc or right-click toggles preview controls
-Double-click or F11 toggles fullscreen · 1 toggles 1:1 scaling";
+Double-click toggles fullscreen";
 
 fn parse_args() -> Result<Command> {
     let mut args = std::env::args().skip(1).peekable();
@@ -384,7 +383,7 @@ struct App {
     finished: Option<Instant>,
     duration: Option<Duration>,
     failure: Option<String>,
-    one_to_one: bool,
+    scaling: Scaling,
     fullscreen: bool,
     preview_menu_enabled: bool,
     menu_open: bool,
@@ -500,7 +499,7 @@ impl App {
                         .as_ref()
                         .is_some_and(audio::Monitor::has_alternate),
                 },
-                one_to_one: &mut self.one_to_one,
+                scaling: &mut self.scaling,
                 fullscreen: &mut self.fullscreen,
                 menu_open: &mut self.menu_open,
                 show_picture: !matches!(
@@ -1294,40 +1293,25 @@ impl ApplicationHandler<Event> for App {
                     && !presenter.editing_text() =>
             {
                 match event.logical_key.as_ref() {
-                    Key::Named(NamedKey::F11) if self.fullscreen => self.fullscreen = false,
                     Key::Named(NamedKey::Escape)
                         if self.fullscreen && !self.preview_menu_enabled =>
                     {
                         self.fullscreen = false
                     }
-                    Key::Named(NamedKey::F11) => self.fullscreen = true,
-                    Key::Character("m" | "M") if self.audio.is_some() => {
-                        let mut mix = self.audio.as_ref().unwrap().mix();
-                        mix.muted = !mix.muted;
-                        self.update_mix(mix);
-                        return;
-                    }
-                    Key::Character("a" | "A") if self.audio.is_some() => {
-                        self.audio.as_ref().unwrap().toggle();
-                        return;
-                    }
-                    Key::Character("o" | "O") if self.audio.is_some() => {
-                        self.audio.as_ref().unwrap().switch_output();
-                        return;
-                    }
-                    Key::Character("r" | "R") if self.audio.is_some() => {
-                        self.audio.as_ref().unwrap().reopen();
-                        return;
-                    }
-                    Key::Character("c" | "C")
-                        if self.preview_menu_enabled && self.setup.is_none() =>
-                    {
-                        if let Err(error) = self.open_setup(None, true) {
-                            self.fail(event_loop, format!("{error:#}"));
+                    Key::Character("m" | "M") => {
+                        if let Some(audio) = &self.audio {
+                            let mut mix = audio.mix();
+                            mix.muted = !mix.muted;
+                            self.update_mix(mix);
                         }
                         return;
                     }
-                    Key::Character("1") => self.one_to_one = !self.one_to_one,
+                    Key::Character("o" | "O") => {
+                        if let Some(audio) = &self.audio {
+                            audio.switch_output();
+                        }
+                        return;
+                    }
                     _ => return,
                 }
                 presenter
@@ -1628,7 +1612,7 @@ fn run() -> Result<()> {
         started: None,
         finished: None,
         failure: None,
-        one_to_one: false,
+        scaling: Scaling::Fit,
         fullscreen: false,
         preview_menu_enabled,
         menu_open: false,

@@ -12,15 +12,15 @@ Install Rust through `rustup`. The repository pins the toolchain and includes `C
 cargo run --release --locked
 ```
 
-The menu uses a green VHS on-screen display and an embedded Departure Mono pixel font. Use the up and down arrows and Enter, or click a menu item. Open **Set up video** to choose the input, resolution and frame rate. **Advanced format** lists the pixel formats and color variants available for that combination. Longer option lists include a filter. Use **Set up audio** to enable monitoring and select an input and output. **Open preview** saves the profile after the app submits its first frame. In **Startup options**, enable **Reopen this preview at startup** to restore the profile on the next launch. If the saved mode is unavailable, the app returns to device selection.
+The home screen has a sidebar with **Video**, **Audio**, **Startup** and **Shortcuts** pages, and a footer that summarizes the selection. The interface uses the embedded Inter font. Use Tab and Enter or the mouse. On **Video**, choose the capture device, resolution and frame rate. **Advanced format** lists the pixel formats and color variants available for that combination. Longer option lists include a filter. Use **Audio** to enable monitoring and select an input and output. **Open preview** saves the profile after the app submits its first frame. On **Startup**, enable **Reopen this preview at startup** to restore the profile on the next launch. If the saved mode is unavailable, the app returns to device selection.
 
-Use the language button in the upper-right corner of the home screen to switch between English and Brazilian Portuguese. PlayPort remembers the language across launches.
+Use the language switch at the bottom of the sidebar to switch between English and Brazilian Portuguese. PlayPort remembers the language across launches.
 
 Use `--setup` to open device selection even when a profile is set to reopen automatically. To keep different profiles, configure with `--setup --profile profile.json` and launch with `--profile profile.json`. The default profile is `~/Library/Application Support/PlayPort/profile.json` on macOS and `%LOCALAPPDATA%\PlayPort\profile.json` on Windows. The diagnostics commands also accept device and mode indices.
 
-In a profile preview, press **Esc** and choose **Home screen**, or press **C**, to change the selection in the same window. **Back to preview** discards the edits. **Apply changes** reopens each stream whose route changed.
+In a profile preview, press **Esc** and choose **Home screen** to change the selection in the same window. **Back to preview** discards the edits. **Apply changes** reopens each stream whose route changed.
 
-If the video input disconnects, the preview goes black and PlayPort tries to reopen the same device and mode every second. Audio keeps its current session. Press **C** to choose a different input while waiting. If the device returns without the saved mode, PlayPort opens device selection and displays the error.
+If the video input disconnects, the preview goes black and PlayPort tries to reopen the same device and mode every second. Audio keeps its current session. Open the menu and choose **Home screen** to pick a different input while waiting. If the device returns without the saved mode, PlayPort opens device selection and displays the error.
 
 ```sh
 cargo build --release --locked
@@ -45,7 +45,7 @@ cargo run --release --locked -- --capture 0 0 --video-path iosurface --seconds 2
 
 macOS may ask for camera permission when opening the input. To check shader output and IOSurface import on a Mac with Metal, run `cargo test --locked -- --include-ignored`. The synthetic mode accepts `nv12`, `yuy2`, `uyvy`, `mjpeg`, and `p010`. Use `--hide-controls` to disable the preview menu during measurements. The window stays open until closed when `--seconds` is omitted.
 
-The preview uses the full window. Press **Esc** or right-click to open or close the centered menu over the video. Clicking outside the menu also closes it. Adjust scaling, fullscreen and monitor volume directly in the menu. **Home screen** returns to setup while the preview stays active. Choose **Shortcuts** on the home screen for the key and mouse bindings, or **Signal details** to inspect the active stream. Double-click the preview or press **F11** to toggle fullscreen. Use **Fit** and **1:1** in the menu or press **1** to toggle scaling. The 1:1 mode centers and crops the image when the window is smaller than the video. The pointer hides after two seconds without movement over the preview and reappears when moved.
+The preview uses the full window. Press **Esc** or right-click to open or close the pause menu. The menu blurs the video and shows a status bar with the input, mode and signal, a side panel with **Display**, **Audio**, **Signal** and **Shortcuts** tabs, and an action bar. Clicking the video outside the menu also closes it. **Home screen** returns to setup while the preview stays active, where the **Signal** page also inspects the active stream. Double-click the preview to toggle fullscreen. Choose **Fit**, **Stretch** or **1:1 pixels** in the **Display** tab of the menu. **Fit** keeps the aspect ratio, **Stretch** fills the whole window, and **1:1 pixels** centers and crops the image when the window is smaller than the video. The pointer hides after two seconds without movement over the preview and reappears when moved.
 
 ## macOS package
 
@@ -77,7 +77,7 @@ Open `target/dist/playport-v<version>-windows-x64.exe` directly. Double-clicking
 
 ### Windows diagnostics logs
 
-PlayPort starts with file logging disabled. Turn on **Record diagnostics log** in **Startup options** on the home screen. The setting takes effect immediately and is remembered across launches. Turning it off closes the current log and keeps the file on disk.
+PlayPort starts with file logging disabled. Turn on **Record diagnostics log** on the **Startup** page of the home screen. The setting takes effect immediately and is remembered across launches. Turning it off closes the current log and keeps the file on disk.
 
 PlayPort writes a `playport-<timestamp>-<pid>.log` beside the executable while logging is enabled. If that folder is unwritable, it uses `%LOCALAPPDATA%\PlayPort`. Use **Copy diagnostics log path** to find the log created most recently in the current run.
 
@@ -106,7 +106,7 @@ Audio starts disabled. Specify an input or output to enable monitoring. Use the 
 
 Audio uses adaptive resampling to follow the output clock. `--audio-bypass` disables resampling and rate correction and requires matching native rates. To calibrate A/V alignment, measure a synchronized flash and click at the display and audio output. If the sound arrives 30 ms before the image, add `--audio-delay-ms 30` and measure again. The delay can range from 0 to 200 ms within the available queue capacity for the device pair.
 
-With audio configured, **A** toggles monitoring, **R** reopens the same devices, and **O** switches output when `--audio-alternate ID` is set. `--audio-muted` keeps callbacks and the queue running with silent output. `--audio-exercise` automates activation, reopening or switching outputs, a simulated failure, and recovery. Use `--seconds 24 --report audio.txt` to record the transitions.
+With audio configured, **O** switches output when `--audio-alternate ID` is set. `--audio-muted` keeps callbacks and the queue running with silent output. `--audio-exercise` automates activation, reopening or switching outputs, a simulated failure, and recovery. Use `--seconds 24 --report audio.txt` to record the transitions.
 
 Press **Esc** to access **Volume** and **Mute** in the preview menu. **M** toggles mute. Volume ranges from 0 to 100% and affects audio monitored by PlayPort. Use `--audio-volume` and `--audio-muted` to set the initial values from the command line. In a profile preview, the app saves volume and mute settings when the window closes.
 
@@ -122,7 +122,7 @@ PlayPort checks resolution, format, and sample layout. A raw layout change stops
 cargo run --release --locked -- --synthetic p010 --sdr-surface-10bit --seconds 10 --report p010.txt
 ```
 
-`--synthetic hdr-pq` displays limited-range P010 on an RGB10A2 surface with explicit BT.2100 PQ. The signal encodes grayscale steps from 0 to 1,000 cd/m² and BT.2020 color patches. `--synthetic hdr-hlg` generates a scene-relative light pattern on a BT.2100 HLG surface. The HDR window uses **F11**, **Esc**, and **1** for the preview controls. The report records the applied color space and the HDR data returned by the system.
+`--synthetic hdr-pq` displays limited-range P010 on an RGB10A2 surface with explicit BT.2100 PQ. The signal encodes grayscale steps from 0 to 1,000 cd/m² and BT.2020 color patches. `--synthetic hdr-hlg` generates a scene-relative light pattern on a BT.2100 HLG surface. In the HDR window, double-click toggles fullscreen and **Esc** leaves it. The report records the applied color space and the HDR data returned by the system.
 
 On a backend with a PQ surface, `--hlg-to-pq` converts an HLG source to PQ using the BT.2100 reference display at 1,000 cd/m² peak luminance, 0 cd/m² black, and gamma 1.2. Request the conversion explicitly. [ITU-R BT.2100 recommendation](https://www.itu.int/rec/R-REC-BT.2100)
 

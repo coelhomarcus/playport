@@ -204,10 +204,6 @@ impl Monitor {
         self.level.set(mix);
     }
 
-    pub fn toggle(&self) {
-        self.change(|request| request.enabled = !request.enabled);
-    }
-
     pub fn has_alternate(&self) -> bool {
         self.has_alternate
     }
@@ -216,10 +212,6 @@ impl Monitor {
         if self.has_alternate {
             self.change(|request| request.alternate = !request.alternate);
         }
-    }
-
-    pub fn reopen(&self) {
-        self.change(|_| {});
     }
 
     fn change(&self, change: impl FnOnce(&mut Request)) {

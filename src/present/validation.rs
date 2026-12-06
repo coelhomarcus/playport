@@ -83,7 +83,14 @@ fn gpu_yuv_layout_and_range() -> Result<()> {
                     }
                     Packing::P010 => unreachable!(),
                 }
-                let settings = uniforms(&mode, &mode.color, 4, 2, true, target_format.is_srgb());
+                let settings = uniforms(
+                    &mode,
+                    &mode.color,
+                    4,
+                    2,
+                    Scaling::Native,
+                    target_format.is_srgb(),
+                );
                 queue.write_buffer(&uniform, 0, bytemuck::bytes_of(&settings));
                 validate_pixels(
                     &device,
@@ -155,7 +162,7 @@ fn gpu_p010_preserves_low_bits_and_converts_sdr_range() -> Result<()> {
         let luma = [black, white, 509, 510, 509, 510, 509, 510];
         textures.planes[0].upload(&queue, &p010_words(&luma));
         textures.planes[1].upload(&queue, &p010_words(&[512, 512, 448, 596]));
-        let settings = uniforms(&mode, &mode.color, 4, 2, true, false);
+        let settings = uniforms(&mode, &mode.color, 4, 2, Scaling::Native, false);
         queue.write_buffer(&uniform, 0, bytemuck::bytes_of(&settings));
         let rows = read_pixels(&device, &queue, &pipeline, &textures.bind, target, ())?;
         let pixels = rgb10_pixels(rows);
@@ -264,7 +271,7 @@ fn check_hdr_p010(luma: [u16; 8], cases: &[(bool, [[u32; 3]; 8])]) -> Result<()>
     textures.planes[0].upload(&queue, &p010_words(&luma));
     textures.planes[1].upload(&queue, &p010_words(&[512, 512, 448, 740]));
     for &(hlg_to_pq, expected) in cases {
-        let mut settings = uniforms(&mode, &mode.color, 4, 2, true, false);
+        let mut settings = uniforms(&mode, &mode.color, 4, 2, Scaling::Native, false);
         settings.color[3] = f32::from(hlg_to_pq);
         queue.write_buffer(&uniform, 0, bytemuck::bytes_of(&settings));
         let rows = read_pixels(&device, &queue, &pipeline, &textures.bind, target, ())?;
@@ -380,12 +387,12 @@ mod metal;
 #[test]
 fn preview_controls_fit_inside_the_window_with_and_without_audio() {
     let ctx = egui::Context::default();
-    let textures = ui::configure(&ctx);
+    ui::configure(&ctx);
     let mut mix = crate::audio::Mix::default();
     let mut home = false;
     let mut open = true;
     let mut fullscreen = false;
-    let mut scale = false;
+    let mut scale = Scaling::Fit;
     for (mut language, with_audio) in [
         (crate::i18n::Language::English, true),
         (crate::i18n::Language::English, false),
@@ -404,7 +411,7 @@ fn preview_controls_fit_inside_the_window_with_and_without_audio() {
                 profile_status: None,
                 alternate_audio: true,
             },
-            one_to_one: &mut scale,
+            scaling: &mut scale,
             fullscreen: &mut fullscreen,
             menu_open: &mut open,
             show_picture: true,
@@ -414,28 +421,23 @@ fn preview_controls_fit_inside_the_window_with_and_without_audio() {
         };
         for size in [egui::vec2(1100.0, 690.0), egui::vec2(340.0, 240.0)] {
             let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
-
-            // Anchored areas resolve their position from the preceding layout pass.
+            let mut panel = egui::Rect::NOTHING;
             for _ in 0..3 {
                 let input = egui::RawInput {
                     screen_rect: Some(window),
                     ..Default::default()
                 };
                 let mut output = ctx.run_ui(input, |root| {
-                    ui::preview_modal(root.ctx(), &textures, *controls.language, |ui| {
-                        preview_menu(ui, &mut controls)
-                    });
+                    panel = preview_overlay(root, &mut controls, None);
                 });
                 output.textures_delta.clear();
             }
-            let panel = ctx
-                .memory(|mem| mem.area_rect(egui::Id::unique("preview controls modal")))
-                .unwrap();
             assert!(
-                window.shrink(10.0).contains_rect(panel),
+                window.shrink(4.0).contains_rect(panel),
                 "with_audio={with_audio}: {window:?} {panel:?}"
             );
-            assert!(panel.center().distance(window.center()) <= 1.0);
+            assert!(panel.height() >= 150.0, "{panel:?}");
+            assert!(*controls.menu_open);
         }
     }
 }
