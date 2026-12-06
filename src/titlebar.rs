@@ -180,7 +180,8 @@ fn paint_glyph(
 /// Hands the client area back to the app. With the caption turned off,
 /// Windows still hit-tests the top of the window as its own caption and
 /// caption buttons, so presses there never reach the bar. Resizing from the
-/// borders is kept, inside the window since it has no frame around it.
+/// borders is kept, inside the window since it has no frame around it. In
+/// fullscreen the picture also covers the whole screen: see `full_client`.
 pub fn take_hit_testing(window: &Window) {
     use windows::Win32::{Foundation::HWND, UI::Shell::SetWindowSubclass};
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -194,10 +195,10 @@ pub fn take_hit_testing(window: &Window) {
     let hwnd = HWND(handle.hwnd.get() as *mut std::ffi::c_void);
     // SAFETY: the window belongs to this thread and outlives the subclass,
     // which Windows removes when the window is destroyed.
-    let _ = unsafe { SetWindowSubclass(hwnd, Some(hit_test), 1, 0) };
+    let _ = unsafe { SetWindowSubclass(hwnd, Some(procedure), 1, 0) };
 }
 
-unsafe extern "system" fn hit_test(
+unsafe extern "system" fn procedure(
     hwnd: windows::Win32::Foundation::HWND,
     message: u32,
     wparam: windows::Win32::Foundation::WPARAM,
@@ -212,12 +213,15 @@ unsafe extern "system" fn hit_test(
             Shell::DefSubclassProc,
             WindowsAndMessaging::{
                 GWL_STYLE, GetWindowLongW, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
-                HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsZoomed, WM_NCHITTEST,
-                WS_SIZEBOX,
+                HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsZoomed, WM_NCCALCSIZE,
+                WM_NCHITTEST, WS_SIZEBOX,
             },
         },
     };
 
+    if message == WM_NCCALCSIZE && wparam.0 != 0 && full_client(lparam) {
+        return LRESULT(0);
+    }
     if message != WM_NCHITTEST {
         // SAFETY: forwards the message unchanged to the next procedure.
         return unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
@@ -268,4 +272,28 @@ unsafe extern "system" fn hit_test(
         HTCLIENT
     };
     LRESULT(code as isize)
+}
+
+/// Whether the window is about to cover a whole monitor, as in fullscreen,
+/// and its client area should be all of it. Left to winit, a window without
+/// a frame has its client area 1 pixel down, which uncovered the screen's
+/// top row and cut off the picture's last; and one that was maximized keeps
+/// room for a frame, which Windows paints along the bottom of the screen.
+fn full_client(lparam: windows::Win32::Foundation::LPARAM) -> bool {
+    use windows::Win32::{
+        Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromRect},
+        UI::WindowsAndMessaging::NCCALCSIZE_PARAMS,
+    };
+    // SAFETY: with a nonzero `wparam`, `lparam` points at the parameters
+    // Windows passes for this message, valid while it is handled.
+    let proposed = unsafe { (*(lparam.0 as *const NCCALCSIZE_PARAMS)).rgrc[0] };
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: the monitor information is a local of the size it declares.
+    unsafe {
+        let monitor = MonitorFromRect(&proposed, MONITOR_DEFAULTTONULL);
+        GetMonitorInfoW(monitor, &mut info).as_bool() && info.rcMonitor == proposed
+    }
 }
