@@ -9,11 +9,6 @@ use winit::window::Window;
 
 /// Height of the bar in logical pixels.
 pub const HEIGHT: f32 = 30.0;
-pub const FILL: Color32 = Color32::from_rgb(0x19, 0x19, 0x19);
-const TITLE: Color32 = Color32::from_rgb(0xEA, 0xEA, 0xEA);
-const GLYPH: Color32 = Color32::from_rgb(0xBA, 0xBA, 0xBA);
-const HOVER: Color32 = Color32::from_rgb(0x2D, 0x2D, 0x2D);
-const PRESSED: Color32 = Color32::from_rgb(0x38, 0x38, 0x38);
 const CLOSE_HOVER: Color32 = Color32::from_rgb(0xC4, 0x2B, 0x1C);
 const BUTTON_WIDTH: f32 = 46.0;
 /// How far in from the window's border a press resizes it, in logical pixels.
@@ -32,6 +27,7 @@ enum Button {
 pub fn bar(ctx: &egui::Context, window: &Window, title: &str, scale: f32) -> bool {
     let viewport = ctx.viewport_rect();
     let rect = Rect::from_min_size(viewport.min, vec2(viewport.width(), HEIGHT * scale));
+    let palette = crate::theme::palette();
     let mut close = false;
     egui::Area::new(Id::unique("title bar"))
         .order(Order::Foreground)
@@ -43,7 +39,22 @@ pub fn bar(ctx: &egui::Context, window: &Window, title: &str, scale: f32) -> boo
             ui.set_clip_rect(viewport);
             let (_, drag) = ui.allocate_exact_size(rect.size(), Sense::click_and_drag());
             let painter = ui.painter().clone();
-            painter.rect_filled(rect, 0.0, FILL);
+            painter.rect_filled(rect, 0.0, palette.bar);
+            // A gradient theme draws a thin line along the bar's bottom.
+            if !palette.bar_line.is_empty() {
+                let line = Rect::from_min_max(
+                    pos2(rect.left(), rect.bottom() - 2.0 * scale),
+                    rect.right_bottom(),
+                );
+                crate::theme::paint_gradient(
+                    &painter,
+                    line,
+                    0.0,
+                    palette.bar_line,
+                    false,
+                    palette.bar,
+                );
+            }
 
             let logo = Rect::from_center_size(
                 pos2(rect.left() + 18.0 * scale, rect.center().y),
@@ -55,7 +66,7 @@ pub fn bar(ctx: &egui::Context, window: &Window, title: &str, scale: f32) -> boo
                 Align2::LEFT_CENTER,
                 title,
                 FontId::proportional(13.0 * scale),
-                TITLE,
+                palette.bar_title,
             );
 
             if drag.double_clicked() {
@@ -98,15 +109,15 @@ pub fn bar(ctx: &egui::Context, window: &Window, title: &str, scale: f32) -> boo
                     response.hovered(),
                 ) {
                     (Button::Close, _, true) => CLOSE_HOVER,
-                    (_, true, _) => PRESSED,
-                    (_, _, true) => HOVER,
+                    (_, true, _) => palette.bar_pressed,
+                    (_, _, true) => palette.bar_hover,
                     _ => Color32::TRANSPARENT,
                 };
                 painter.rect_filled(area, 0.0, fill);
                 let color = if button == Button::Close && response.hovered() {
                     Color32::WHITE
                 } else {
-                    GLYPH
+                    palette.bar_glyph
                 };
                 paint_glyph(&painter, button, maximized, area.center(), scale, color);
                 if response.clicked() {

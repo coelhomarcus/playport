@@ -39,6 +39,7 @@ mod present;
 mod preview_pointer;
 mod setup;
 mod signal;
+mod theme;
 mod titlebar;
 mod ui;
 mod video;
@@ -385,6 +386,7 @@ struct Toast {
 struct App {
     language: i18n::Language,
     language_path: Option<PathBuf>,
+    theme_path: Option<PathBuf>,
     /// The pause menu's tool windows, and the copy last written to disk.
     layout: layout::Layout,
     saved_layout: layout::Layout,
@@ -550,6 +552,7 @@ impl App {
 
     fn redraw(&mut self) -> Result<()> {
         let previous_language = self.language;
+        let previous_theme = theme::current();
         let was_logging = diagnostics::enabled();
         let Some(presenter) = &mut self.presenter else {
             return Ok(());
@@ -629,6 +632,14 @@ impl App {
         }
         if self.layout_save_at.is_none() && self.layout != self.saved_layout {
             self.layout_save_at = Some(Instant::now() + Duration::from_secs(1));
+        }
+        if theme::current() != previous_theme {
+            if let Some(path) = &self.theme_path
+                && let Err(error) = setup::save_json(path, &theme::current())
+            {
+                eprintln!("Could not save the theme: {error:#}");
+            }
+            self.ui_dirty = true;
         }
         if self.language != previous_language {
             if let Some(path) = &self.language_path
@@ -1215,7 +1226,7 @@ impl ApplicationHandler<Event> for App {
             .with_title(self.window_title())
             .with_inner_size(LogicalSize::new(1100, 690))
             .with_min_inner_size(LogicalSize::new(340, 240))
-            .with_window_icon(Icon::from_resource(1, None).ok());
+            .with_window_icon(Icon::from_resource(theme::current().icon_resource(), None).ok());
         let result = event_loop
             .create_window(attributes)
             .inspect(|window| {
@@ -1879,10 +1890,20 @@ fn run() -> Result<()> {
         .as_deref()
         .map(i18n::Language::load)
         .unwrap_or_default();
+    let theme_path = setup::Profile::path()
+        .ok()
+        .map(|path| path.with_file_name("theme.json"));
+    theme::set(
+        theme_path
+            .as_deref()
+            .map(theme::Theme::load)
+            .unwrap_or_default(),
+    );
     let layout = layout::Layout::load();
     let mut app = App {
         language,
         language_path,
+        theme_path,
         saved_layout: layout.clone(),
         layout,
         layout_save_at: None,

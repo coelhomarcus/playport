@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/playport-logo.png" alt="PlayPort" width="96">
+  <img src="assets/playport-logo.png" alt="PlayPort" width="128">
 </p>
 <h1 align="center">PlayPort</h1>
 <p align="center"><b>Play your consoles through a capture card, on Windows</b></p>
@@ -21,6 +21,7 @@ PlayPort is an open-source player for capture cards. It shows a console, or any 
 - **Filters:** a CRT simulation with arcade, tube TV and studio monitor looks, composite and S-Video signals and a rolling scan, and **Sharpen** for HD consoles.
 - **Audio:** monitoring through any output, with volume, mute and a delay to line the sound up with the picture.
 - **Pause menu:** press **Esc** for tool windows you can drag, resize and pin over the game, screenshots with **F12**, and a frame time graph.
+- **Themes:** **Vice**, a sunset of blue, magenta and orange, is the default, and **Classic** keeps PlayPort's original green look. Each theme brings its own logo and window icon.
 - **Diagnostics:** reports with frame timing, capture latency, lost frames, signal state and audio clocks, and synthetic test patterns, HDR included.
 
 ## ⚡ Installation

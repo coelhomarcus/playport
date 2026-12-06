@@ -687,12 +687,35 @@ fn home_signal(ui: &mut egui::Ui, session: &SessionInfo<'_>, mode: Option<&Mode>
     }
 }
 
-/// The app's own settings: for now, the interface language. Returns
-/// whether it should switch.
+/// The app's own settings: the theme and the interface language. Returns
+/// whether the language should switch; the theme applies at once.
 fn home_settings(ui: &mut egui::Ui, lang: Language) -> bool {
-    use crate::home;
+    use crate::{home, theme};
     let mut switch = false;
     home::card(ui, lang.text("Interface", "Interface"), None, |ui| {
+        let themes = theme::Theme::ALL;
+        let names = [
+            lang.text("Vice (default)", "Vice (padrão)"),
+            lang.text("Classic", "Clássico"),
+        ];
+        let current = themes.iter().position(|t| *t == theme::current());
+        if let Some(index) = home::dropdown(
+            ui,
+            "theme",
+            lang.text("Theme", "Tema"),
+            Some(lang.text(
+                "Colors and logo of the whole app. Classic is PlayPort's original green.",
+                "Cores e logo de todo o app. Clássico é o verde original do PlayPort.",
+            )),
+            &names,
+            current,
+            "",
+            true,
+            "",
+            "",
+        ) {
+            theme::set(themes[index]);
+        }
         let current = usize::from(lang == Language::English);
         if let Some(index) = home::dropdown(
             ui,

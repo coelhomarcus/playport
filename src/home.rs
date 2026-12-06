@@ -9,25 +9,12 @@ use egui::{
     TextWrapMode, Ui, pos2, vec2,
 };
 
-use crate::ui::{ACCENT, Icon, WARN, paint_icon, text};
+use crate::ui::{Icon, WARN, paint_icon, text};
 
-/// The window behind everything: sidebar, title bar and page.
-pub const BG: Color32 = Color32::from_rgb(0x19, 0x19, 0x19);
-const HEADER: Color32 = Color32::from_rgb(0x29, 0x29, 0x29);
-const CARD_HEAD: Color32 = Color32::from_rgb(0x22, 0x22, 0x22);
-const ROW_LINE: Color32 = Color32::from_rgb(0x22, 0x22, 0x22);
-const ROW_HOVER: Color32 = Color32::from_rgb(0x22, 0x22, 0x22);
-const CELL_HOVER: Color32 = Color32::from_rgb(0x41, 0x41, 0x41);
-const POPUP: Color32 = Color32::from_rgb(0x39, 0x39, 0x39);
-const OPTION_HOVER: Color32 = Color32::from_rgb(0x46, 0x46, 0x46);
-const BUTTON: Color32 = Color32::from_rgb(0x3A, 0x3A, 0x3A);
-const BUTTON_HOVER: Color32 = Color32::from_rgb(0x48, 0x48, 0x48);
-/// Names and values.
-pub const LABEL: Color32 = Color32::from_rgb(0xBA, 0xBA, 0xBA);
-/// Titles and what is selected.
-pub const BRIGHT: Color32 = Color32::from_rgb(0xE8, 0xE8, 0xE8);
-/// Values that cannot be changed right now.
-pub const DIM: Color32 = Color32::from_rgb(0x5E, 0x5E, 0x5E);
+/// The current theme's colors.
+fn pal() -> &'static crate::theme::Palette {
+    crate::theme::palette()
+}
 
 pub const SIDEBAR_WIDTH: f32 = 88.0;
 const SIDEBAR_ITEM: f32 = 68.0;
@@ -55,7 +42,7 @@ pub struct Layout {
 
 /// Paints the background and splits `screen` into sidebar, header and page.
 pub fn layout(ui: &Ui, screen: Rect) -> Layout {
-    ui.painter().rect_filled(screen, 0.0, BG);
+    ui.painter().rect_filled(screen, 0.0, pal().bg);
     let sidebar = Rect::from_min_max(
         screen.min,
         pos2(screen.left() + SIDEBAR_WIDTH, screen.bottom()),
@@ -71,7 +58,7 @@ pub fn layout(ui: &Ui, screen: Rect) -> Layout {
             nw: 8,
             ..Default::default()
         },
-        HEADER,
+        pal().header,
     );
     Layout {
         sidebar,
@@ -101,16 +88,19 @@ pub fn sidebar(ui: &mut Ui, area: Rect, pages: &[Page<'_>], footer: &str) -> Opt
             egui::WidgetInfo::selected(egui::Role::Tab, true, page.active, page.label)
         });
         let color = if page.active || response.hovered() {
-            BRIGHT
+            pal().bright
         } else {
-            LABEL
+            pal().label
         };
         let painter = ui.painter();
         if page.active {
-            painter.rect_filled(
+            crate::theme::paint_gradient(
+                painter,
                 Rect::from_min_size(pos2(rect.left() + 7.0, rect.top() + 12.0), vec2(3.0, 44.0)),
                 1.5,
-                ACCENT,
+                pal().mark,
+                true,
+                pal().accent,
             );
         }
         paint_icon(
@@ -129,7 +119,7 @@ pub fn sidebar(ui: &mut Ui, area: Rect, pages: &[Page<'_>], footer: &str) -> Opt
             ui.painter().rect_stroke(
                 rect.shrink(4.0),
                 4.0,
-                Stroke::new(2.0, ACCENT),
+                Stroke::new(2.0, pal().accent),
                 egui::StrokeKind::Inside,
             );
         }
@@ -142,7 +132,7 @@ pub fn sidebar(ui: &mut Ui, area: Rect, pages: &[Page<'_>], footer: &str) -> Opt
         Align2::CENTER_BOTTOM,
         footer,
         FontId::proportional(11.0),
-        DIM,
+        pal().dim,
     );
     picked
 }
@@ -197,27 +187,27 @@ pub fn header(ui: &mut Ui, area: Rect, header: &Header<'_>) -> HeaderResponse {
         header.title,
         20.0,
         650.0,
-        BRIGHT,
+        pal().bright,
         (right - area.left() - 2.0 * PAD).max(40.0),
     );
     let title_right = area.left() + PAD + title.size().x;
     painter.galley(
         pos2(area.left() + PAD, center - title.size().y / 2.0),
         title,
-        BRIGHT,
+        pal().bright,
     );
 
     // The status, where it fits between the title and the controls.
     let room = right - 20.0 - (title_right + 24.0);
     if room > 80.0 {
-        let color = if header.ready { ACCENT } else { WARN };
-        let status = line(ui, header.status, 13.0, 500.0, LABEL, room - 14.0);
+        let color = if header.ready { pal().accent } else { WARN };
+        let status = line(ui, header.status, 13.0, 500.0, pal().label, room - 14.0);
         let left = right - 20.0 - status.size().x - 14.0;
         painter.circle_filled(pos2(left + 4.0, center), 4.0, color);
         painter.galley(
             pos2(left + 14.0, center - status.size().y / 2.0),
             status,
-            LABEL,
+            pal().label,
         );
     }
     response
@@ -235,9 +225,9 @@ fn button(
     enabled: bool,
     primary: bool,
 ) -> Response {
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), FontId::proportional(14.0), BRIGHT);
+    let galley =
+        ui.painter()
+            .layout_no_wrap(label.to_owned(), FontId::proportional(14.0), pal().bright);
     let icon_width = if icon.is_some() { 22.0 } else { 0.0 };
     let width = galley.size().x + icon_width + 32.0;
     let rect = Rect::from_min_max(
@@ -253,24 +243,39 @@ fn button(
     let response = ui.interact(rect, Id::unique(("home button", salt)), sense);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     let (fill, color) = match (primary, enabled, response.hovered()) {
-        (_, false, _) => (BUTTON, DIM),
+        (_, false, _) => (pal().button, pal().dim),
         (true, true, hovered) => (
             if hovered {
-                Color32::from_rgb(0xB4, 0xEC, 0x82)
+                pal().accent_hover
             } else {
-                ACCENT
+                pal().accent
             },
-            Color32::from_rgb(0x10, 0x14, 0x0C),
+            pal().on_accent,
         ),
-        (false, true, hovered) => (if hovered { BUTTON_HOVER } else { BUTTON }, BRIGHT),
+        (false, true, hovered) => (
+            if hovered {
+                pal().button_hover
+            } else {
+                pal().button
+            },
+            pal().bright,
+        ),
     };
     let painter = ui.painter();
-    painter.rect_filled(rect, 4.0, fill);
+    if primary && enabled {
+        // A gradient theme fills the main action with it, lighter on hover.
+        crate::theme::paint_gradient(painter, rect, 4.0, pal().accent_fill, false, fill);
+        if response.hovered() && !pal().accent_fill.is_empty() {
+            painter.rect_filled(rect, 4.0, Color32::from_white_alpha(36));
+        }
+    } else {
+        painter.rect_filled(rect, 4.0, fill);
+    }
     if response.has_focus() {
         painter.rect_stroke(
             rect.expand(2.0),
             6.0,
-            Stroke::new(2.0, ACCENT),
+            Stroke::new(2.0, pal().accent),
             egui::StrokeKind::Outside,
         );
     }
@@ -332,14 +337,16 @@ pub fn card(
             ne: 4,
             ..Default::default()
         },
-        CARD_HEAD,
+        pal().card_head,
     );
     let mut clicked = false;
     let mut title_room = width - 2.0 * PAD;
     if let Some((label, enabled)) = action {
-        let galley =
-            ui.painter()
-                .layout_no_wrap(label.to_uppercase(), FontId::proportional(13.5), BRIGHT);
+        let galley = ui.painter().layout_no_wrap(
+            label.to_uppercase(),
+            FontId::proportional(13.5),
+            pal().bright,
+        );
         let rect = Rect::from_center_size(
             pos2(head.right() - 30.0 - galley.size().x / 2.0, head.center().y),
             galley.size() + vec2(16.0, 16.0),
@@ -353,8 +360,8 @@ pub fn card(
         let response = ui.interact(rect, Id::unique(("card action", title)), sense);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
         let color = match (enabled, response.hovered()) {
-            (false, _) => DIM,
-            (true, true) => ACCENT,
+            (false, _) => pal().dim,
+            (true, true) => pal().accent,
             (true, false) => Color32::WHITE,
         };
         let galley = line(ui, &label.to_uppercase(), 13.5, 700.0, color, 400.0);
@@ -362,11 +369,11 @@ pub fn card(
             .galley(rect.center() - galley.size() / 2.0, galley, color);
         clicked = response.clicked();
     }
-    let galley = line(ui, title, 16.0, 600.0, BRIGHT, title_room);
+    let galley = line(ui, title, 16.0, 600.0, pal().bright, title_room);
     ui.painter().galley(
         pos2(head.left() + PAD, head.center().y - galley.size().y / 2.0),
         galley,
-        BRIGHT,
+        pal().bright,
     );
     add(ui);
     ui.add_space(20.0);
@@ -385,20 +392,20 @@ fn row(ui: &mut Ui, label: &str, info: Option<&str>) -> Rect {
     };
     let cell = Rect::from_min_max(pos2(left, rect.top()), pos2(right, rect.bottom()));
     if ui.rect_contains_pointer(rect) {
-        ui.painter().rect_filled(rect, 0.0, ROW_HOVER);
+        ui.painter().rect_filled(rect, 0.0, pal().row_hover);
     }
     ui.painter().hline(
         rect.x_range(),
         rect.bottom() - 0.5,
-        Stroke::new(1.0, ROW_LINE),
+        Stroke::new(1.0, pal().row_line),
     );
     let room = cell.left() - rect.left() - PAD - if info.is_some() { 30.0 } else { 12.0 };
-    let galley = line(ui, label, 14.0, 450.0, LABEL, room);
+    let galley = line(ui, label, 14.0, 450.0, pal().label, room);
     let end = rect.left() + PAD + galley.size().x;
     ui.painter().galley(
         pos2(rect.left() + PAD, rect.center().y - galley.size().y / 2.0),
         galley,
-        LABEL,
+        pal().label,
     );
     if let Some(info) = info {
         let mark = Rect::from_center_size(pos2(end + 14.0, rect.center().y), vec2(14.0, 14.0));
@@ -410,14 +417,18 @@ fn row(ui: &mut Ui, label: &str, info: Option<&str>) -> Rect {
         ui.painter().circle_filled(
             mark.center(),
             6.5,
-            if response.hovered() { BRIGHT } else { LABEL },
+            if response.hovered() {
+                pal().bright
+            } else {
+                pal().label
+            },
         );
         ui.painter().text(
             mark.center() + vec2(0.0, 0.5),
             Align2::CENTER_CENTER,
             "i",
             FontId::proportional(10.5),
-            BG,
+            pal().bg,
         );
         response.on_hover_text(info);
     }
@@ -436,7 +447,7 @@ fn value_text(ui: &Ui, cell: Rect, value: &str, color: Color32, room: f32) {
 /// A row whose value is only shown, dimmed when it does not apply now.
 pub fn value(ui: &mut Ui, label: &str, info: Option<&str>, value: &str, dim: bool) {
     let cell = row(ui, label, info);
-    let color = if dim { DIM } else { LABEL };
+    let color = if dim { pal().dim } else { pal().label };
     value_text(ui, cell, value, color, cell.width() - 16.0);
     if !dim {
         ui.interact(cell, Id::unique(("row value", label)), Sense::hover())
@@ -447,11 +458,11 @@ pub fn value(ui: &mut Ui, label: &str, info: Option<&str>, value: &str, dim: boo
 /// A row with a value in bright, bold text, such as a key.
 pub fn key(ui: &mut Ui, label: &str, key: &str) {
     let cell = row(ui, label, None);
-    let galley = line(ui, key, 14.0, 650.0, BRIGHT, cell.width() - 16.0);
+    let galley = line(ui, key, 14.0, 650.0, pal().bright, cell.width() - 16.0);
     ui.painter().galley(
         pos2(cell.left() + 8.0, cell.center().y - galley.size().y / 2.0),
         galley,
-        BRIGHT,
+        pal().bright,
     );
 }
 
@@ -476,7 +487,7 @@ pub fn dropdown(
         .copied()
         .unwrap_or(placeholder);
     if !enabled || choices.is_empty() {
-        value_text(ui, cell, caption, DIM, cell.width() - 16.0);
+        value_text(ui, cell, caption, pal().dim, cell.width() - 16.0);
         return None;
     }
 
@@ -486,17 +497,17 @@ pub fn dropdown(
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, caption));
     let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
     if open || ui.rect_contains_pointer(cell) {
-        ui.painter().rect_filled(cell, 0.0, CELL_HOVER);
+        ui.painter().rect_filled(cell, 0.0, pal().cell_hover);
     }
     if response.has_focus() {
         ui.painter().rect_stroke(
             cell.shrink(2.0),
             2.0,
-            Stroke::new(2.0, ACCENT),
+            Stroke::new(2.0, pal().accent),
             egui::StrokeKind::Inside,
         );
     }
-    value_text(ui, cell, caption, LABEL, cell.width() - 48.0);
+    value_text(ui, cell, caption, pal().label, cell.width() - 48.0);
     paint_caret(ui, pos2(cell.right() - 21.0, cell.center().y), open);
 
     // As wide as the longest choice, within the cell.
@@ -505,7 +516,11 @@ pub fn dropdown(
         .iter()
         .map(|choice| {
             ui.painter()
-                .layout_no_wrap((*choice).to_owned(), FontId::proportional(14.0), LABEL)
+                .layout_no_wrap(
+                    (*choice).to_owned(),
+                    FontId::proportional(14.0),
+                    pal().label,
+                )
                 .size()
                 .x
         })
@@ -527,7 +542,7 @@ pub fn dropdown(
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .frame(
             egui::Frame::new()
-                .fill(POPUP)
+                .fill(pal().popup)
                 .corner_radius(2)
                 .shadow(egui::Shadow {
                     offset: [0, 8],
@@ -574,11 +589,11 @@ pub fn dropdown(
                     }
                     if !any {
                         let (rect, _) = ui.allocate_exact_size(vec2(width, OPTION), Sense::hover());
-                        let galley = line(ui, no_match, 13.5, 450.0, DIM, width - 2.0 * PAD);
+                        let galley = line(ui, no_match, 13.5, 450.0, pal().dim, width - 2.0 * PAD);
                         ui.painter().galley(
                             pos2(rect.left() + PAD, rect.center().y - galley.size().y / 2.0),
                             galley,
-                            DIM,
+                            pal().dim,
                         );
                     }
                 });
@@ -599,9 +614,9 @@ fn option(ui: &mut Ui, label: &str, active: bool) -> Response {
     response
         .widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, active, label));
     if response.hovered() {
-        ui.painter().rect_filled(rect, 0.0, OPTION_HOVER);
+        ui.painter().rect_filled(rect, 0.0, pal().option_hover);
     }
-    let color = if active { ACCENT } else { LABEL };
+    let color = if active { pal().accent } else { pal().label };
     let galley = line(ui, label, 14.0, 450.0, color, width - 2.0 * PAD);
     ui.painter().galley(
         pos2(rect.left() + PAD, rect.center().y - galley.size().y / 2.0),
@@ -620,7 +635,7 @@ fn paint_caret(ui: &Ui, center: Pos2, open: bool) {
             center + vec2(5.0, top),
             center + vec2(0.0, bottom),
         ],
-        LABEL,
+        pal().label,
         Stroke::NONE,
     ));
 }
@@ -672,7 +687,7 @@ pub fn slider(
         &readout,
         14.0,
         450.0,
-        if enabled { LABEL } else { DIM },
+        if enabled { pal().label } else { pal().dim },
         60.0,
     );
     ui.painter().galley(
@@ -681,7 +696,7 @@ pub fn slider(
             cell.center().y - galley.size().y / 2.0,
         ),
         galley,
-        if enabled { LABEL } else { DIM },
+        if enabled { pal().label } else { pal().dim },
     );
     let track = Rect::from_min_max(
         pos2(cell.left() + 8.0, cell.center().y - 2.0),
@@ -718,16 +733,16 @@ pub fn slider(
     let knob = pos2(track.left() + t * track.width(), track.center().y);
     let (fill, rest, knob_color) = if enabled {
         (
-            ACCENT,
-            CELL_HOVER,
+            pal().accent,
+            pal().cell_hover,
             if response.hovered() || response.dragged() {
                 Color32::WHITE
             } else {
-                BRIGHT
+                pal().bright
             },
         )
     } else {
-        (DIM, CARD_HEAD, DIM)
+        (pal().dim, pal().card_head, pal().dim)
     };
     ui.painter().rect_filled(track, 2.0, rest);
     ui.painter().rect_filled(
@@ -738,16 +753,16 @@ pub fn slider(
     ui.painter().circle_filled(knob, 7.0, knob_color);
     if response.has_focus() {
         ui.painter()
-            .circle_stroke(knob, 10.0, Stroke::new(2.0, ACCENT));
+            .circle_stroke(knob, 10.0, Stroke::new(2.0, pal().accent));
     }
     *value != before
 }
 
 /// A message over the page, such as a device that could not be opened.
 pub fn notice(ui: &mut Ui, message: &str, warning: bool) {
-    let color = if warning { WARN } else { ACCENT };
+    let color = if warning { WARN } else { pal().accent };
     egui::Frame::new()
-        .fill(CARD_HEAD)
+        .fill(pal().card_head)
         .corner_radius(4)
         .inner_margin(Margin {
             left: 16,
@@ -761,7 +776,7 @@ pub fn notice(ui: &mut Ui, message: &str, warning: bool) {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 let (rect, _) = ui.allocate_exact_size(vec2(8.0, 18.0), Sense::hover());
                 ui.painter().circle_filled(rect.center(), 4.0, color);
-                ui.add(egui::Label::new(text(message, 13.5, 500.0).color(BRIGHT)).wrap());
+                ui.add(egui::Label::new(text(message, 13.5, 500.0).color(pal().bright)).wrap());
             });
         });
     ui.add_space(12.0);

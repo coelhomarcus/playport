@@ -10,8 +10,6 @@ pub const LINE: Color32 = Color32::from_rgb(40, 44, 52);
 pub const TEXT: Color32 = Color32::from_rgb(236, 238, 242);
 pub const SOFT: Color32 = Color32::from_rgb(201, 205, 212);
 pub const MUTED: Color32 = Color32::from_rgb(172, 178, 189);
-pub const ACCENT: Color32 = Color32::from_rgb(155, 225, 93);
-pub const ACCENT_TINT: Color32 = Color32::from_rgb(38, 54, 30);
 pub const WARN: Color32 = Color32::from_rgb(245, 190, 95);
 
 /// Corner radius of controls, the pause menu's: gently rounded, never
@@ -36,6 +34,13 @@ pub fn configure(ctx: &egui::Context) {
         .push("Inter".into());
     ctx.set_fonts(fonts);
     ctx.set_theme(egui::Theme::Dark);
+    apply_theme(ctx);
+}
+
+/// Sets egui's own widgets to the current theme, after it changes.
+pub fn apply_theme(ctx: &egui::Context) {
+    let accent = crate::theme::accent();
+    let accent_tint = crate::theme::palette().accent_tint;
     ctx.style_mut_of(egui::Theme::Dark, |style| {
         for (kind, size) in [
             (egui::TextStyle::Body, 15.0),
@@ -86,9 +91,9 @@ pub fn configure(ctx: &egui::Context) {
         };
         v.weak_text_color = Some(MUTED);
         v.warn_fg_color = WARN;
-        v.hyperlink_color = ACCENT;
-        v.selection.bg_fill = ACCENT_TINT;
-        v.selection.stroke = Stroke::new(1.0, ACCENT);
+        v.hyperlink_color = accent;
+        v.selection.bg_fill = accent_tint;
+        v.selection.stroke = Stroke::new(1.0, accent);
         v.slider_trailing_fill = true;
         v.collapsing_header_frame = false;
         // Default widgets, such as text fields and check boxes, take the
@@ -103,7 +108,7 @@ pub fn configure(ctx: &egui::Context) {
                 Color32::TRANSPARENT,
                 TEXT,
             ),
-            (&mut v.widgets.active, TILE_HOVER, ACCENT, TEXT),
+            (&mut v.widgets.active, TILE_HOVER, accent, TEXT),
             (&mut v.widgets.open, TILE_HOVER, Color32::TRANSPARENT, TEXT),
         ] {
             widget.bg_fill = fill;
@@ -324,15 +329,18 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
     }
 }
 
-/// The PlayPort logo, the same as the app icon, decoded once and kept as a
-/// texture.
+/// The current theme's PlayPort logo, the same as its window icon, decoded
+/// once and kept as a texture.
 pub fn paint_logo(ctx: &egui::Context, painter: &Painter, rect: Rect) {
-    let id = egui::Id::unique("playport logo");
+    let theme = crate::theme::current();
+    let id = egui::Id::unique(("playport logo", theme));
     let texture = ctx.data(|data| data.get_temp::<egui::TextureHandle>(id));
     let texture = match texture {
         Some(texture) => texture,
         None => {
-            let Some(image) = logo_image() else { return };
+            let Some(image) = logo_image(theme) else {
+                return;
+            };
             let texture = ctx.load_texture(
                 "playport logo",
                 image,
@@ -355,9 +363,12 @@ pub fn paint_logo(ctx: &egui::Context, painter: &Painter, rect: Rect) {
     );
 }
 
-fn logo_image() -> Option<egui::ColorImage> {
-    let bytes = include_bytes!("../assets/playport-logo-256.png");
-    let decoder = png::Decoder::new(std::io::Cursor::new(&bytes[..]));
+fn logo_image(theme: crate::theme::Theme) -> Option<egui::ColorImage> {
+    let bytes: &[u8] = match theme {
+        crate::theme::Theme::Vice => include_bytes!("../assets/playport-logo-256.png"),
+        crate::theme::Theme::Classic => include_bytes!("../assets/playport-logo-classic-256.png"),
+    };
+    let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
     let mut reader = decoder.read_info().ok()?;
     let mut pixels = vec![0; reader.output_buffer_size()?];
     let info = reader.next_frame(&mut pixels).ok()?;
@@ -373,8 +384,10 @@ fn logo_image() -> Option<egui::ColorImage> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn the_logo_decodes() {
-        let logo = super::logo_image().expect("the embedded logo decodes");
-        assert_eq!(logo.resolution(), [256, 256]);
+    fn the_logos_decode() {
+        for theme in crate::theme::Theme::ALL {
+            let logo = super::logo_image(theme).expect("the embedded logo decodes");
+            assert_eq!(logo.resolution(), [256, 256]);
+        }
     }
 }

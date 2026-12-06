@@ -6,7 +6,7 @@ use egui::{
     TextWrapMode, Ui, Vec2, pos2, vec2,
 };
 
-use crate::ui::{ACCENT, ACCENT_TINT, BG, Icon, MUTED, SOFT, TEXT, WARN, paint_icon, text};
+use crate::ui::{BG, Icon, MUTED, SOFT, TEXT, WARN, paint_icon, text};
 
 pub const ROW_LINE: Color32 = Color32::from_rgb(44, 49, 59);
 pub const TILE: Color32 = Color32::from_rgb(55, 61, 73);
@@ -36,7 +36,7 @@ pub(crate) fn focus_ring(ui: &Ui, response: &Response, rect: Rect) {
         ui.painter().rect_stroke(
             rect.expand(2.0),
             f32::from(RADIUS) + 2.0,
-            Stroke::new(2.0, ACCENT),
+            Stroke::new(2.0, crate::theme::accent()),
             StrokeKind::Outside,
         );
     }
@@ -71,7 +71,7 @@ pub(crate) fn tile(ui: &Ui, rect: Rect, id: Id, icon: Icon, label: &str, active:
             pos2(rect.center().x, rect.bottom() - 4.0),
             vec2((rect.width() * 0.34).round(), 3.0),
         );
-        ui.painter().rect_filled(bar, 1.5, ACCENT);
+        ui.painter().rect_filled(bar, 1.5, crate::theme::accent());
     }
     response
 }
@@ -262,7 +262,11 @@ pub fn language_switch(
         let label = painter.layout_no_wrap(
             (*short).to_owned(),
             FontId::proportional(12.5),
-            if active { ACCENT } else { MUTED },
+            if active {
+                crate::theme::accent()
+            } else {
+                MUTED
+            },
         );
         let rect = Rect::from_min_size(pos2(x, at.top()), vec2(label.size().x + 20.0, at.height()));
         let segment = root.interact(
@@ -300,7 +304,11 @@ pub fn language_switch(
         painter.galley(
             rect.center() - label.size() / 2.0,
             label,
-            if active { ACCENT } else { MUTED },
+            if active {
+                crate::theme::accent()
+            } else {
+                MUTED
+            },
         );
         if segment.clicked() && !active {
             switch = true;
@@ -350,7 +358,11 @@ pub fn back_control(
             pos2(close.left() - 10.0, close.bottom()),
         );
         let back = root.interact(area, Id::unique("overlay back"), Sense::click());
-        let color = if back.hovered() { ACCENT } else { TEXT };
+        let color = if back.hovered() {
+            crate::theme::accent()
+        } else {
+            TEXT
+        };
         let title_height = title.size().y;
         painter.galley(
             pos2(area.right() - title.size().x, area.top() + 2.0),
@@ -397,7 +409,11 @@ pub fn center_block(
     let details = line_galley(root, text(details, 13.5, 450.0).color(SOFT), width);
     let status = line_galley(
         root,
-        text(status, 13.0, 550.0).color(if healthy { ACCENT } else { WARN }),
+        text(status, 13.0, 550.0).color(if healthy {
+            crate::theme::accent()
+        } else {
+            WARN
+        }),
         width - 16.0,
     );
     let mut y = top - 2.0;
@@ -412,7 +428,11 @@ pub fn center_block(
     painter.circle_filled(
         pos2(left + 4.0, y + status.size().y / 2.0),
         4.0,
-        if healthy { ACCENT } else { WARN },
+        if healthy {
+            crate::theme::accent()
+        } else {
+            WARN
+        },
     );
     let status_height = status.size().y;
     painter.galley(pos2(left + 14.0, y), status, TEXT);
@@ -735,7 +755,7 @@ pub fn window(
                         }
                     } else {
                         let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                        paint_icon(ui.painter(), Icon::Pin, rect, ACCENT);
+                        paint_icon(ui.painter(), Icon::Pin, rect, crate::theme::accent());
                     }
                 });
             },
@@ -771,7 +791,7 @@ pub fn window(
                 egui::Order::Foreground,
                 Id::unique("overlay snap guides"),
             ));
-            let stroke = Stroke::new(1.0, ACCENT.gamma_multiply(0.7));
+            let stroke = Stroke::new(1.0, crate::theme::accent().gamma_multiply(0.7));
             if let Some(x) = guides[0] {
                 painter.vline(x, area.y_range(), stroke);
             }
@@ -820,7 +840,7 @@ fn chrome_button(
     let fill = if response.hovered() {
         Some(TILE)
     } else if active {
-        Some(ACCENT_TINT)
+        Some(crate::theme::palette().accent_tint)
     } else {
         None
     };
@@ -833,7 +853,7 @@ fn chrome_button(
         icon,
         Rect::from_center_size(rect.center(), Vec2::splat(15.0)),
         if active {
-            ACCENT
+            crate::theme::accent()
         } else if response.hovered() {
             TEXT
         } else {
@@ -900,21 +920,30 @@ pub fn section_tools(
         if response.hovered() {
             ui.painter().rect_filled(rect, RADIUS, TILE);
         } else if toggle.active {
-            ui.painter().rect_filled(rect, RADIUS, ACCENT_TINT);
+            ui.painter()
+                .rect_filled(rect, RADIUS, crate::theme::palette().accent_tint);
         }
         focus_ring(ui, &response, rect);
         paint_icon(
             ui.painter(),
             if toggle.active { toggle.on } else { toggle.off },
             Rect::from_center_size(rect.center(), Vec2::splat(16.0)),
-            if toggle.active { ACCENT } else { SOFT },
+            if toggle.active {
+                crate::theme::accent()
+            } else {
+                SOFT
+            },
         );
         toggled = response.on_hover_text(toggle.label).clicked();
         right = rect.left() - 4.0;
     }
     let mut clicked = false;
     if let Some(action) = action {
-        let galley = line_galley(ui, text(action, 12.5, 600.0).color(ACCENT), 160.0);
+        let galley = line_galley(
+            ui,
+            text(action, 12.5, 600.0).color(crate::theme::accent()),
+            160.0,
+        );
         let rect = Rect::from_min_max(
             pos2(right - galley.size().x - 12.0, line.top()),
             pos2(right, line.bottom()),
@@ -931,7 +960,11 @@ pub fn section_tools(
                 rect.center().y - galley.size().y / 2.0,
             ),
             galley,
-            if response.hovered() { TEXT } else { ACCENT },
+            if response.hovered() {
+                TEXT
+            } else {
+                crate::theme::accent()
+            },
         );
         clicked = response.clicked();
     }
@@ -971,7 +1004,7 @@ pub fn slider(
                 text(shown(*value), 13.5, 650.0).color(if *value == default {
                     SOFT
                 } else {
-                    ACCENT
+                    crate::theme::accent()
                 }),
                 value_width,
             );
@@ -1030,11 +1063,11 @@ fn slider_track(
         )
     };
     painter.rect_filled(bar(rail.left(), rail.right()), 2.0, TILE);
-    painter.rect_filled(bar(rail.left(), knob.x), 2.0, ACCENT);
+    painter.rect_filled(bar(rail.left(), knob.x), 2.0, crate::theme::accent());
     let active = response.hovered() || response.dragged();
     painter.circle_filled(knob, if active { 8.0 } else { 7.0 }, TEXT);
     if response.has_focus() {
-        painter.circle_stroke(knob, 10.0, Stroke::new(2.0, ACCENT));
+        painter.circle_stroke(knob, 10.0, Stroke::new(2.0, crate::theme::accent()));
     }
     *value != before
 }
@@ -1187,8 +1220,11 @@ pub fn toggle_row(ui: &mut Ui, value: &mut bool, label: &str, hint: Option<&str>
     let track =
         Rect::from_center_size(pos2(rect.right() - 28.0, rect.center().y), vec2(36.0, 20.0));
     let t = ui.ctx().animate_bool_responsive(response.id, *value);
-    ui.painter()
-        .rect_filled(track, 10.0, TILE_HOVER.lerp_to_gamma(ACCENT, t));
+    ui.painter().rect_filled(
+        track,
+        10.0,
+        TILE_HOVER.lerp_to_gamma(crate::theme::accent(), t),
+    );
     let knob = pos2(
         egui::lerp(track.left() + 10.0..=track.right() - 10.0, t),
         track.center().y,
@@ -1251,7 +1287,7 @@ pub fn dropdown(ui: &mut Ui, id: &str, options: &[(&str, &str)], selected: usize
                 ui.painter().galley(
                     pos2(row.left() + 12.0, row.top() + 10.0),
                     title,
-                    if active { ACCENT } else { TEXT },
+                    if active { crate::theme::accent() } else { TEXT },
                 );
                 ui.painter().galley(
                     pos2(row.left() + 12.0, row.top() + 12.0 + title_height),
@@ -1315,7 +1351,7 @@ fn check(painter: &egui::Painter, center: egui::Pos2) {
             center + vec2(-1.5, 3.5),
             center + vec2(5.0, -3.5),
         ],
-        Stroke::new(2.0, ACCENT),
+        Stroke::new(2.0, crate::theme::accent()),
     ));
 }
 
@@ -1363,7 +1399,7 @@ pub fn toast(ctx: &egui::Context, title: &str, detail: Option<&str>, ok: bool) {
                             ui.painter(),
                             Icon::Camera,
                             rect,
-                            if ok { ACCENT } else { WARN },
+                            if ok { crate::theme::accent() } else { WARN },
                         );
                         ui.vertical(|ui| {
                             ui.label(text(title, 14.0, 650.0).color(TEXT));
@@ -1409,7 +1445,7 @@ pub fn frame_graph(
         let color = if late {
             WARN
         } else {
-            ACCENT.gamma_multiply(0.75)
+            crate::theme::accent().gamma_multiply(0.75)
         };
         painter.rect_filled(
             Rect::from_min_max(

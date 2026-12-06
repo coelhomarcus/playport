@@ -75,6 +75,8 @@ impl TexturePlane {
 
 pub struct Presenter {
     pub window: Arc<Window>,
+    /// The theme egui's own widgets were last styled for.
+    styled_theme: crate::theme::Theme,
     instance: Instance,
     surface: Surface<'static>,
     config: SurfaceConfiguration,
@@ -947,7 +949,7 @@ fn crop_guide_shapes(
     shapes.push(egui::Shape::rect_stroke(
         kept,
         0.0,
-        egui::Stroke::new(1.5, ui::ACCENT),
+        egui::Stroke::new(1.5, crate::theme::accent()),
         egui::StrokeKind::Outside,
     ));
     shapes
@@ -1276,6 +1278,7 @@ impl Presenter {
             field: 0,
             second_field_at: None,
             cursor_hidden: false,
+            styled_theme: crate::theme::current(),
             renderer,
             in_flight: false,
             shot: None,
@@ -1545,6 +1548,15 @@ impl Presenter {
             self.context.set_zoom_factor(zoom);
         }
         let perf = self.performance.summary(Instant::now(), metrics);
+        let theme = crate::theme::current();
+        if theme != self.styled_theme {
+            ui::apply_theme(&self.context);
+            use winit::platform::windows::IconExtWindows;
+            self.window.set_window_icon(
+                winit::window::Icon::from_resource(theme.icon_resource(), None).ok(),
+            );
+            self.styled_theme = theme;
+        }
         let mut ui_input = self.ui.take_egui_input(&self.window);
         // Without the Windows caption, PlayPort draws its own title bar above
         // the home screen and the preview, except in fullscreen.

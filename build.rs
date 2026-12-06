@@ -1,4 +1,4 @@
-//! Embeds the icon, version information and application manifest in the
+//! Embeds the icons, version information and application manifest in the
 //! Windows executable.
 
 use std::{env, fs, path::PathBuf};
@@ -7,7 +7,9 @@ fn main() {
     let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("Cargo manifest directory"));
     let out = PathBuf::from(env::var("OUT_DIR").expect("Cargo output directory"));
     let icon = root.join("packaging/windows/playport.ico");
+    let classic = root.join("packaging/windows/playport-classic.ico");
     println!("cargo:rerun-if-changed={}", icon.display());
+    println!("cargo:rerun-if-changed={}", classic.display());
 
     let version = env::var("CARGO_PKG_VERSION").expect("package version");
     let part = |name: &str| env::var(name).expect("package version part");
@@ -25,6 +27,7 @@ fn main() {
     let rc = out.join("playport.rc");
     let script = RESOURCES
         .replace("{icon}", &rc_path(&icon))
+        .replace("{classic}", &rc_path(&classic))
         .replace("{manifest}", &rc_path(&manifest))
         .replace("{numeric}", &numeric)
         .replace("{version}", &version);
@@ -41,6 +44,7 @@ fn rc_path(path: &std::path::Path) -> String {
 
 const RESOURCES: &str = r#"#pragma code_page(65001)
 1 ICON {icon}
+2 ICON {classic}
 1 24 {manifest}
 
 1 VERSIONINFO
