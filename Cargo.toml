@@ -28,3 +28,13 @@ windows = { version = "=0.62.2", features = [
     "Win32_System_Power", "Win32_System_SystemInformation", "Win32_UI_WindowsAndMessaging",
 ] }
 windows-core = "=0.62.2"
+
+# Debug builds run the app's own code with light optimization and every
+# dependency fully optimized: unoptimized MJPEG decoding and resampling are too
+# slow for a 60 fps preview, and incremental rebuilds stay as fast.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+debug = "line-tables-only"
