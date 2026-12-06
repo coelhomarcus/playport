@@ -70,9 +70,9 @@ impl Endpoint {
 
 pub fn list() -> Result<()> {
     for (direction, input) in [("Input", true), ("Output", false)] {
-        println!("{direction}");
+        outln!("{direction}");
         for (id, name) in catalog(input)? {
-            println!("  {id}  {name}");
+            outln!("  {id}  {name}");
         }
     }
     Ok(())

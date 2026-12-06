@@ -455,25 +455,25 @@ fn raw_planes<'a>(
 pub fn list() -> Result<()> {
     let _runtime = MediaFoundation::initialize()?;
     for (index, device) in devices()?.iter().enumerate() {
-        println!("{index}  {}", name(device)?);
+        outln!("{index}  {}", name(device)?);
         let source = match CaptureSource::activate(device) {
             Ok(source) => source,
             Err(error) => {
-                println!("  enumeration is unavailable ({error:#})");
+                outln!("  enumeration is unavailable ({error:#})");
                 continue;
             }
         };
         let reader = match source.reader(None) {
             Ok(reader) => reader,
             Err(error) => {
-                println!("  enumeration is unavailable ({error:#})");
+                outln!("  enumeration is unavailable ({error:#})");
                 continue;
             }
         };
         for index in 0.. {
             match unsafe { reader.GetNativeMediaType(VIDEO, index) } {
                 Ok(media) => match video_mode(&media) {
-                    Ok(mode) => println!("  {index}  {mode}"),
+                    Ok(mode) => outln!("  {index}  {mode}"),
                     Err(error) => {
                         let (width, height) = unsafe { media.GetUINT64(&MF_MT_FRAME_SIZE) }
                             .map(tuple)
@@ -481,7 +481,7 @@ pub fn list() -> Result<()> {
                         let rate = unsafe { media.GetUINT64(&MF_MT_FRAME_RATE) }
                             .map(tuple)
                             .unwrap_or_default();
-                        println!(
+                        outln!(
                             "  {index}  {width}×{height} {}/{} fps · unavailable ({error})",
                             rate.0, rate.1
                         );
@@ -489,7 +489,7 @@ pub fn list() -> Result<()> {
                 },
                 Err(error) if error.code() == MF_E_NO_MORE_TYPES => break,
                 Err(error) => {
-                    println!("  enumeration stopped ({error})");
+                    outln!("  enumeration stopped ({error})");
                     break;
                 }
             }

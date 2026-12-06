@@ -21,6 +21,8 @@ cargo run --release --locked -- --synthetic nv12 --seconds 20 --report synthetic
 cargo run --release --locked -- --synthetic reconnect --seconds 9 --report reconnect.txt
 ```
 
+PlayPort is a windowed program, so PowerShell waits for it and keeps its output only when the output is piped. Run the executable directly with `| Out-Host`, or with `Start-Process -Wait` as shown under the package below. The listings use `×` and `·`. Windows PowerShell 5.1 decodes piped output with the console's OEM code page and garbles them. Run `[Console]::OutputEncoding = [Text.Encoding]::UTF8` first, or use PowerShell 7.
+
 To open a physical source, use the device and mode indices from `--list`. Entries marked unavailable are outside the current capture support.
 
 ```powershell

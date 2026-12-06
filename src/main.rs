@@ -3,6 +3,24 @@
 #[cfg(not(target_os = "windows"))]
 compile_error!("PlayPort targets Windows only.");
 
+/// `println!` for command output that may go to a pipe the reader closes
+/// early, such as `playport --list | Select-Object -First 3`, where
+/// `println!` would panic.
+macro_rules! outln {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), $($arg)*);
+    }};
+}
+
+/// `print!` that ignores a closed pipe, like `outln!`.
+macro_rules! out {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = write!(std::io::stdout(), $($arg)*);
+    }};
+}
+
 mod audio;
 mod awake;
 mod capture;
@@ -1750,7 +1768,7 @@ fn run() -> Result<()> {
         setup_force,
     ) = match parse_args()? {
         Command::Help => {
-            println!("{HELP}");
+            outln!("{HELP}");
             return Ok(());
         }
         Command::List => return capture::list(),
@@ -1933,7 +1951,7 @@ fn run() -> Result<()> {
         "summary",
         format_args!("Final report\n{}", output.trim_end()),
     );
-    print!("{output}");
+    out!("{output}");
     if let Some(report) = report {
         std::fs::write(&report, output)
             .with_context(|| format!("write report {}", report.display()))?;
