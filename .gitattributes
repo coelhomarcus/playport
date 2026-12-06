@@ -1,0 +1,10 @@
+# Keep LF in the repository and in the working tree on every platform, so
+# rustfmt, the CI and Git agree on line endings.
+* text=auto eol=lf
+
+# Binary assets.
+*.png binary
+*.jpg binary
+*.ico binary
+*.res binary
+*.ttf binary
