@@ -24,7 +24,8 @@ pollster = "=0.4.0"
 wgpu = { version = "=30.0.2", default-features = false, features = ["std", "wgsl", "dx12"] }
 winit = { version = "=0.30.13", default-features = false, features = ["rwh_06"] }
 windows = { version = "=0.62.2", features = [
-    "Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Console",
+    "Win32_Devices_DeviceAndDriverInstallation", "Win32_Foundation",
+    "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Console",
     "Win32_System_Power", "Win32_System_SystemInformation", "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }

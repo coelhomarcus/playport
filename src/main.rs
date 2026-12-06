@@ -10,6 +10,7 @@ mod clock;
 mod crt;
 mod diagnostics;
 mod filter;
+mod hotplug;
 mod i18n;
 mod layout;
 mod metrics;
@@ -67,6 +68,8 @@ enum Event {
     AudioStatus(u64, String),
     SetupCatalog(u64, setup::Catalog),
     SetupAudio(u64, setup::AudioCatalog),
+    /// A video capture device was connected or removed.
+    DevicesChanged,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -402,6 +405,10 @@ struct App {
     audio_delay_at: Option<Instant>,
     /// Keeps the display on while a preview is showing.
     awake: awake::KeepAwake,
+    /// Reports connected and removed capture devices.
+    _hotplug: Option<hotplug::Watch>,
+    /// When to list devices again after one was connected or removed.
+    devices_changed_at: Option<Instant>,
     previous_audio_reports: std::collections::VecDeque<String>,
     audio_status: String,
     audio_video_marks: std::collections::VecDeque<String>,
@@ -1227,6 +1234,11 @@ impl ApplicationHandler<Event> for App {
                     }
                 }
             }
+            Event::DevicesChanged => {
+                // One device brings several interfaces, and its driver may
+                // still be starting, so wait for the burst to settle.
+                self.devices_changed_at = Some(Instant::now() + Duration::from_millis(750));
+            }
             Event::SetupAudio(request, audio) => {
                 if request == self.catalog_request {
                     if let Some(catalog) =
@@ -1462,6 +1474,19 @@ impl ApplicationHandler<Event> for App {
             self.fail(event_loop, format!("{error:#}"));
             return;
         }
+        if self.devices_changed_at.is_some_and(|at| now >= at) {
+            self.devices_changed_at = None;
+            // The home screen lists inputs again whenever it opens, so only
+            // a home screen already showing needs a new scan.
+            if self.setup.is_some() {
+                diagnostics::event("setup", format_args!("Capture devices changed"));
+                if let Err(error) = self.load_catalog() {
+                    self.fail(event_loop, format!("{error:#}"));
+                    return;
+                }
+                self.ui_dirty = true;
+            }
+        }
         if let Some(started) = self.started {
             let state = self.metrics.signal.state(now, started);
             if state != self.video_signal {
@@ -1503,6 +1528,7 @@ impl ApplicationHandler<Event> for App {
             .into_iter()
             .chain(cursor_deadline.filter(|&at| at > now))
             .chain(self.started.map(|_| now + Duration::from_millis(200)))
+            .chain(self.devices_changed_at)
             .chain(
                 (self.pending_video.is_some() || self.retiring_audio.is_some())
                     .then(|| now + Duration::from_millis(25)),
@@ -1841,6 +1867,12 @@ fn run() -> Result<()> {
         audio_delay_ms: 0,
         audio_delay_at: None,
         awake: awake::KeepAwake::default(),
+        _hotplug: hotplug::Watch::new(event_loop.create_proxy())
+            .inspect_err(|error| {
+                diagnostics::event("setup", format_args!("Device notifications off: {error:#}"))
+            })
+            .ok(),
+        devices_changed_at: None,
         previous_audio_reports: Default::default(),
         audio_status: String::new(),
         audio_video_marks: Default::default(),

@@ -10,7 +10,7 @@ Use the **PT**/**EN** switch at the top left to switch between Brazilian Portugu
 
 Use `--setup` to open device selection even when a profile is set to reopen automatically. To keep different profiles, configure with `--setup --profile profile.json` and launch with `--profile profile.json`. The default profile is `%LOCALAPPDATA%\PlayPort\profile.json`. The diagnostics commands also accept device and mode indices.
 
-In a profile preview, press **Esc** and choose **Home screen** to change the selection in the same window. PlayPort checks for connected inputs again when the home screen opens, and **Refresh devices** lists an input connected while it is open. **Back to preview** discards the edits. **Apply changes** reopens each stream whose route changed.
+In a profile preview, press **Esc** and choose **Home screen** to change the selection in the same window. PlayPort checks for connected inputs again when the home screen opens, and lists a capture device connected or removed while it is open on its own. **Refresh devices** scans again by hand. **Back to preview** discards the edits. **Apply changes** reopens each stream whose route changed.
 
 If the video input disconnects, the preview goes black and PlayPort tries to reopen the same device and mode every second. Audio keeps its current session. Open the menu and choose **Home screen** to pick a different input while waiting. If the device returns without the saved mode, PlayPort opens device selection and displays the error.
 
