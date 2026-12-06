@@ -2,6 +2,7 @@ use anyhow::{Context, ensure};
 
 use super::*;
 use crate::video::{Color as SourceColor, Rate};
+use wgpu::util::DeviceExt;
 
 #[test]
 fn stretch_fills_the_surface_for_wide_and_tall_windows() -> Result<()> {
@@ -19,6 +20,11 @@ fn stretch_fills_the_surface_for_wide_and_tall_windows() -> Result<()> {
     assert_eq!(rect(341, 689, Scaling::Stretch), [0., 0., 341., 689.]);
     assert_eq!(rect(1920, 1080, Scaling::Fit), [240., 0., 1440., 1080.]);
     assert_eq!(rect(640, 360, Scaling::Native), [-40., -60., 720., 480.]);
+    // Twice the 640 × 480 picture, the largest whole multiple in 1080p.
+    assert_eq!(rect(1920, 1080, Scaling::Integer), [320., 60., 1280., 960.]);
+    assert_eq!(rect(1280, 960, Scaling::Integer), [0., 0., 1280., 960.]);
+    // A window smaller than the picture fits it instead.
+    assert_eq!(rect(640, 360, Scaling::Integer), [80., 0., 480., 360.]);
     Ok(())
 }
 
@@ -561,6 +567,7 @@ fn preview_controls_fit_inside_the_window_with_and_without_audio() {
             show_picture: true,
             setup: None,
             mix: with_audio.then_some(&mut mix),
+            audio_delay: None,
             go_home: &mut home,
             screenshot: &mut screenshot,
             toast: None,
@@ -586,10 +593,9 @@ fn preview_controls_fit_inside_the_window_with_and_without_audio() {
                 });
                 output.textures_delta.clear();
             }
-            // The taskbar and the Display window, open by default, over the
-            // sharp picture.
+            // The taskbar and the Display window, open by default.
             assert_eq!(drawn.rects.len(), 2, "{:?}", drawn.rects);
-            assert!(drawn.sharp && !drawn.crop_guide);
+            assert!(!drawn.crop_guide);
             for rect in &drawn.rects {
                 assert!(
                     window.shrink(2.0).contains_rect(*rect),
@@ -631,6 +637,7 @@ fn tool_windows_resize_from_their_edges_and_keep_the_size_when_pinned() {
         show_picture: true,
         setup: None,
         mix: None,
+        audio_delay: None,
         go_home: &mut home,
         screenshot: &mut screenshot,
         toast: None,
@@ -694,7 +701,7 @@ fn tool_windows_resize_from_their_edges_and_keep_the_size_when_pinned() {
     for _ in 0..3 {
         frame(vec![], false, &mut controls);
     }
-    let layer = window_layer(Tool::Display.id(controls.layout));
+    let layer = window_layer(Tool::Display.id());
     let pinned = ctx.memory(|memory| memory.area_rect(layer.id)).unwrap();
     assert!(
         (pinned.width() - after.width()).abs() < 4.0,
@@ -703,98 +710,29 @@ fn tool_windows_resize_from_their_edges_and_keep_the_size_when_pinned() {
 
     *controls.menu_open = true;
 
-    // Rearranging puts the window back at its default width.
-    controls.layout.rearrange();
     for _ in 0..3 {
         frame(vec![], true, &mut controls);
     }
     let reset = frame(vec![], true, &mut controls)[1];
-    assert!(
-        (reset.width() - before.width()).abs() < 2.0,
-        "{before:?} → {reset:?}"
-    );
-    // Which windows are open and pinned stays as it was.
-    assert!(
-        Tool::Display.state(controls.layout).open && Tool::Display.state(controls.layout).pinned
-    );
-}
 
-#[test]
-fn number_keys_open_windows_and_only_picture_windows_keep_the_picture_sharp() {
-    let ctx = egui::Context::default();
-    ui::configure(&ctx);
-    let mut language = crate::i18n::Language::Portuguese;
-    let (mut scale, mut crt, mut picture) =
-        (Scaling::Fit, crate::crt::Crt::default(), Picture::default());
-    let mut layout = crate::layout::Layout::default();
-    let (mut fullscreen, mut open, mut home, mut screenshot) = (false, true, false, false);
-    let mut controls = Controls {
-        language: &mut language,
-        session: crate::setup::SessionInfo {
-            source: None,
-            signal: crate::signal::State::Live,
-            recovering: false,
-            invalid_reason: None,
-            ten_bit_output: false,
-            audio_status: "",
-            profile_status: None,
-            alternate_audio: false,
-        },
-        scaling: &mut scale,
-        crt: &mut crt,
-        picture: &mut picture,
-        layout: &mut layout,
-        fullscreen: &mut fullscreen,
-        menu_open: &mut open,
-        show_picture: true,
-        setup: None,
-        mix: None,
-        go_home: &mut home,
-        screenshot: &mut screenshot,
-        toast: None,
-        overlay_enabled: true,
-        session_time: Duration::ZERO,
-    };
-    let perf = super::performance::Summary::default();
-    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0));
-    let frame = |key: Option<egui::Key>, controls: &mut Controls<'_>| {
-        let events = key
-            .into_iter()
-            .map(|key| egui::Event::Key {
-                key,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: Default::default(),
-            })
-            .collect();
-        let mut drawn = OverlayOutput::default();
-        let mut output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(window),
-                events,
-                ..Default::default()
-            },
-            |root| drawn = preview_overlay(root, controls, None, Some(60_000), &perf),
-        );
-        output.textures_delta.clear();
-        drawn
-    };
-    frame(None, &mut controls);
-    // 1 is the Display window, open and in front: it closes. 6 opens
-    // Performance, which leaves the picture blurred.
-    frame(Some(egui::Key::Num1), &mut controls);
-    frame(Some(egui::Key::Num6), &mut controls);
-    let drawn = frame(None, &mut controls);
-    assert!(!Tool::Display.state(controls.layout).open);
-    assert!(Tool::Performance.state(controls.layout).open);
-    assert_eq!(drawn.rects.len(), 2);
-    assert!(!drawn.sharp);
-    // 2 opens Picture, and the picture shows sharp.
-    frame(Some(egui::Key::Num2), &mut controls);
-    let drawn = frame(None, &mut controls);
-    assert_eq!(drawn.rects.len(), 3);
-    assert!(drawn.sharp);
+    // Dragged far past it, the width stops at half again the default.
+    let edge = egui::pos2(reset.right() - 1.0, reset.center().y);
+    frame(vec![egui::Event::PointerMoved(edge)], true, &mut controls);
+    frame(vec![button(edge, true)], true, &mut controls);
+    for step in 1..=10 {
+        let pos = edge + egui::vec2(60.0 * step as f32, 0.0);
+        frame(vec![egui::Event::PointerMoved(pos)], true, &mut controls);
+    }
+    frame(
+        vec![button(edge + egui::vec2(600.0, 0.0), false)],
+        true,
+        &mut controls,
+    );
+    let widest = frame(vec![], true, &mut controls)[1];
+    assert!(
+        (widest.width() - crate::overlay::WINDOW_WIDTH * 1.5).abs() < 2.0,
+        "{widest:?}"
+    );
 }
 
 /// Draws a flat linear-light picture, one texel per simulated pixel, through
@@ -1081,6 +1019,7 @@ fn a_dropped_window_snaps_beside_another() {
         show_picture: true,
         setup: None,
         mix: None,
+        audio_delay: None,
         go_home: &mut home,
         screenshot: &mut screenshot,
         toast: None,
@@ -1143,4 +1082,14 @@ fn a_dropped_window_snaps_beside_another() {
     );
     let saved = Tool::Picture.state(controls.layout).position.unwrap();
     assert!((saved[1] * window.height() - display.top()).abs() < 1.0);
+
+    // Double-clicking the picture beside the windows toggles fullscreen.
+    let empty = egui::pos2(1300.0, 700.0);
+    assert!(!drawn.iter().any(|rect| rect.contains(empty)));
+    frame(vec![egui::Event::PointerMoved(empty)], &mut controls);
+    for _ in 0..2 {
+        frame(vec![button(empty, true)], &mut controls);
+        frame(vec![button(empty, false)], &mut controls);
+    }
+    assert!(*controls.fullscreen);
 }

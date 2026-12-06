@@ -176,7 +176,6 @@ pub enum Icon {
     Tube,
     Link,
     Unlink,
-    Arrange,
 }
 
 pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
@@ -343,11 +342,6 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
             if icon == Icon::Unlink {
                 line(&[(12.0, 3.0), (12.0, 6.0)]);
                 line(&[(12.0, 18.0), (12.0, 21.0)]);
-            }
-        }
-        Icon::Arrange => {
-            for (x, y) in [(3.0, 3.0), (13.5, 3.0), (3.0, 13.5), (13.5, 13.5)] {
-                frame((x, y), (x + 7.5, y + 7.5));
             }
         }
         Icon::Gauge => {

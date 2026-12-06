@@ -11,9 +11,6 @@ pub struct Layout {
     /// Each tool window by its key, such as "display".
     #[serde(default)]
     pub windows: BTreeMap<String, WindowLayout>,
-    /// Bumped to give every window a fresh place. Not saved.
-    #[serde(skip)]
-    pub generation: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -79,17 +76,6 @@ impl Layout {
             })
     }
 
-    /// Returns every window to its first place and size, keeping which are
-    /// open and pinned.
-    pub fn rearrange(&mut self) {
-        for window in self.windows.values_mut() {
-            window.position = None;
-            window.width = None;
-            window.height = None;
-        }
-        self.generation = self.generation.wrapping_add(1);
-    }
-
     pub fn any_pinned(&self) -> bool {
         self.windows
             .values()
@@ -102,7 +88,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn round_trips_and_ignores_the_generation() {
+    fn round_trips() {
         let mut layout = Layout::default();
         *layout.window("performance", false) = WindowLayout {
             open: true,
@@ -111,22 +97,9 @@ mod tests {
             width: Some(260.0),
             height: None,
         };
-        layout.generation = 3;
         let json = serde_json::to_string(&layout).unwrap();
         let read: Layout = serde_json::from_str(&json).unwrap();
         assert_eq!(read.windows, layout.windows);
-        assert_eq!(read.generation, 0);
         assert!(read.any_pinned());
-    }
-
-    #[test]
-    fn rearranging_keeps_open_windows() {
-        let mut layout = Layout::default();
-        layout.window("display", true).width = Some(500.0);
-        layout.rearrange();
-        let display = layout.window("display", false);
-        assert!(display.open);
-        assert_eq!(display.width, None);
-        assert_eq!(layout.generation, 1);
     }
 }

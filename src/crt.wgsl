@@ -6,7 +6,8 @@
 struct Crt {
     // Picture rectangle in physical pixels: left, top, width, height.
     rect: vec4f,
-    // Simulated columns and lines, then unused.
+    // Simulated columns and lines, how deep the scanline gaps are (0 to 1),
+    // then unused.
     grid: vec4f,
     // Scanline hardness, pixel hardness, horizontal and vertical curvature.
     beam: vec4f,
@@ -115,7 +116,10 @@ fn tube(uv: vec2f, position: vec2f, before: bool) -> vec3f {
         let color = (fetch(uv, vec2f(-1.0, line), before) * wl
             + fetch(uv, vec2f(0.0, line), before) * wc
             + fetch(uv, vec2f(1.0, line), before) * wr) / total;
-        beam += color * scanline(along.y + line, color);
+        // Without gaps, neighbouring lines blend into each other.
+        let distance = along.y + line;
+        let flat = max(0.0, 1.0 - abs(distance));
+        beam += color * mix(flat, scanline(distance, color), crt.grid.z);
     }
     let glow = textureSampleLevel(halation, smooth_sampler, uv, 0.0).rgb;
 

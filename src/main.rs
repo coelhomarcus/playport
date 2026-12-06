@@ -4,6 +4,7 @@
 compile_error!("PlayPort currently targets Windows and macOS.");
 
 mod audio;
+mod awake;
 mod capture;
 mod clock;
 mod crt;
@@ -406,6 +407,15 @@ struct App {
     audio_stop: Arc<AtomicBool>,
     audio_revision: u64,
     retiring_audio: Option<audio::Monitor>,
+    /// What the running monitor was started with, to restart it with a new
+    /// delay.
+    audio_options: Option<audio::Options>,
+    audio_delay_ms: u32,
+    /// A changed delay applies a moment after the slider stops, since the
+    /// monitor restarts to apply it.
+    audio_delay_at: Option<Instant>,
+    /// Keeps the display on while a preview is showing.
+    awake: awake::KeepAwake,
     previous_audio_reports: std::collections::VecDeque<String>,
     audio_status: String,
     audio_video_marks: std::collections::VecDeque<String>,
@@ -535,6 +545,8 @@ impl App {
         let previous_picture = self.picture;
         let previous_mix = self.audio.as_ref().map(audio::Monitor::mix);
         let mut mix = previous_mix;
+        let previous_delay = self.audio.as_ref().map(|_| self.audio_delay_ms);
+        let mut audio_delay = previous_delay;
         let mut go_home = false;
         self.ui_dirty = false;
         let frame = presenter.draw(
@@ -569,6 +581,7 @@ impl App {
                 ),
                 setup: self.setup.as_mut(),
                 mix: mix.as_mut(),
+                audio_delay: audio_delay.as_mut(),
                 go_home: &mut go_home,
                 screenshot: &mut self.screenshot_requested,
                 toast: self
@@ -615,6 +628,16 @@ impl App {
             && Some(mix) != previous_mix
         {
             self.update_mix(mix);
+        }
+        if let Some(delay) = audio_delay
+            && Some(delay) != previous_delay
+        {
+            self.audio_delay_ms = delay;
+            self.audio_delay_at = Some(Instant::now() + Duration::from_millis(500));
+            if let Some(profile) = &mut self.active_profile {
+                profile.audio_delay_ms = delay;
+                self.profile_dirty = true;
+            }
         }
         if self.crt != previous_crt || self.picture != previous_picture {
             if let Some(profile) = &mut self.active_profile {
@@ -889,6 +912,29 @@ impl App {
         self.ui_dirty = true;
     }
 
+    /// Restarts the running monitor with the delay chosen in the menu,
+    /// keeping its volume.
+    fn restart_audio_with_delay(&mut self) {
+        self.audio_delay_at = None;
+        let Some(mut options) = self.audio_options.clone() else {
+            return;
+        };
+        if options.delay_ms == self.audio_delay_ms {
+            return;
+        }
+        options.delay_ms = self.audio_delay_ms;
+        if let Some(monitor) = &self.audio {
+            options.mix = monitor.mix();
+        }
+        diagnostics::event(
+            "audio",
+            format_args!("Restarting monitor with delay_ms={}", options.delay_ms),
+        );
+        self.stop_audio();
+        self.requested_audio = Some(options);
+        self.ui_dirty = true;
+    }
+
     fn stop_audio(&mut self) {
         if self.audio.is_some() {
             diagnostics::event(
@@ -939,6 +985,10 @@ impl App {
         if self.retiring_audio.is_none()
             && let Some(options) = self.requested_audio.take()
         {
+            if self.audio_delay_at.is_none() {
+                self.audio_delay_ms = options.delay_ms;
+            }
+            self.audio_options = Some(options.clone());
             match audio::Monitor::start(
                 options,
                 self.audio_stop.clone(),
@@ -1514,6 +1564,16 @@ impl ApplicationHandler<Event> for App {
                 next_wake = Some(next_wake.map_or(at, |wake| wake.min(at)));
             }
         }
+        // Playing with only a controller sends no input the system sees.
+        self.awake
+            .set(self.setup.is_none() && self.presenter.is_some());
+        if let Some(at) = self.audio_delay_at {
+            if at <= now {
+                self.restart_audio_with_delay();
+            } else {
+                next_wake = Some(next_wake.map_or(at, |wake| wake.min(at)));
+            }
+        }
         if let Some(toast) = &self.toast {
             if toast.until <= now {
                 self.toast = None;
@@ -1565,6 +1625,7 @@ impl ApplicationHandler<Event> for App {
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         self.save_layout();
+        self.awake.set(false);
         self.stop.store(true, Relaxed);
         self.audio_stop.store(true, Relaxed);
         self.finished = Some(Instant::now());
@@ -1826,6 +1887,10 @@ fn run() -> Result<()> {
         audio_stop: Arc::default(),
         audio_revision: 0,
         retiring_audio: None,
+        audio_options: None,
+        audio_delay_ms: 0,
+        audio_delay_at: None,
+        awake: awake::KeepAwake::default(),
         previous_audio_reports: Default::default(),
         audio_status: String::new(),
         audio_video_marks: Default::default(),

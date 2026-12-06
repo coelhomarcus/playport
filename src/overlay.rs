@@ -18,6 +18,9 @@ const WINDOW_ANIMATION: f32 = 0.12;
 const RADIUS: u8 = 5;
 pub const WINDOW_WIDTH: f32 = 380.0;
 const MIN_WINDOW_WIDTH: f32 = 260.0;
+const MIN_WINDOW_HEIGHT: f32 = 140.0;
+/// The widest a window gets, relative to its default width.
+const MAX_WIDTH_FACTOR: f32 = 1.5;
 
 fn line_galley(ui: &Ui, rich: egui::RichText, width: f32) -> std::sync::Arc<egui::Galley> {
     egui::WidgetText::from(rich).into_galley(
@@ -73,33 +76,25 @@ fn tile(ui: &Ui, rect: Rect, id: Id, icon: Icon, label: &str, active: bool) -> R
     response
 }
 
-/// Dims the blurred preview behind the overlay.
-/// Dims the preview behind the menu. While the picture is being adjusted it
-/// stays sharp and only lightly dimmed, with darker bands behind the header
-/// and taskbar so they stay readable.
-pub fn backdrop(root: &mut Ui, sharp: bool) {
+/// Shades the preview behind the menu. The picture stays sharp so each
+/// change shows as it is made, with darker bands that keep the header and
+/// the taskbar readable over bright video.
+pub fn backdrop(root: &mut Ui) -> Response {
     let screen = root.ctx().content_rect();
     let painter = root.painter();
-    if sharp {
-        // A light shade over the picture, and darker bands that keep the
-        // header and the taskbar readable over bright video.
-        painter.rect_filled(screen, 0.0, Color32::from_black_alpha(30));
-        let band = (screen.height() * 0.24).min(210.0);
-        let solid = band * 0.6;
-        let top = screen.top();
-        let bottom = screen.bottom();
-        let strip = |from: f32, to: f32| {
-            Rect::from_x_y_ranges(screen.x_range(), from.min(to)..=from.max(to))
-        };
-        fade(painter, strip(top, top + solid), 200, 170);
-        fade(painter, strip(top + solid, top + band), 170, 0);
-        fade(painter, strip(bottom - band, bottom - solid), 0, 170);
-        fade(painter, strip(bottom - solid, bottom), 170, 200);
-    } else {
-        painter.rect_filled(screen, 0.0, Color32::from_black_alpha(110));
-    }
+    painter.rect_filled(screen, 0.0, Color32::from_black_alpha(30));
+    let band = (screen.height() * 0.24).min(210.0);
+    let solid = band * 0.6;
+    let top = screen.top();
+    let bottom = screen.bottom();
+    let strip =
+        |from: f32, to: f32| Rect::from_x_y_ranges(screen.x_range(), from.min(to)..=from.max(to));
+    fade(painter, strip(top, top + solid), 200, 170);
+    fade(painter, strip(top + solid, top + band), 170, 0);
+    fade(painter, strip(bottom - band, bottom - solid), 0, 170);
+    fade(painter, strip(bottom - solid, bottom), 170, 200);
     // Swallow clicks on empty space so they never reach the preview.
-    root.interact(screen, Id::unique("overlay backdrop"), Sense::click());
+    root.interact(screen, Id::unique("overlay backdrop"), Sense::click())
 }
 
 pub struct Header<'a> {
@@ -417,10 +412,9 @@ pub fn taskbar(root: &mut Ui, tools: &[Tool<'_>], actions: usize) -> (Option<usi
     (clicked, bar)
 }
 
-/// The id of a tool window. `generation` changes when the windows are
-/// rearranged, so egui forgets where they were.
-pub fn window_id(index: usize, generation: u32) -> Id {
-    Id::unique(("overlay window", index, generation))
+/// The id of a tool window.
+pub fn window_id(index: usize) -> Id {
+    Id::unique(("overlay window", index))
 }
 
 /// Space kept between snapped windows, and how close an edge must come to
@@ -477,6 +471,7 @@ pub fn snap(rect: Rect, area: Rect, others: &[Rect]) -> (egui::Pos2, [Option<f32
 pub fn window(
     ctx: &egui::Context,
     id: Id,
+    icon: Icon,
     title: &str,
     default_pos: egui::Pos2,
     area: Rect,
@@ -535,11 +530,17 @@ pub fn window(
     let saved_pos = state
         .position
         .map(|[x, y]| screen.min + vec2(x * screen.width(), y * screen.height()));
+    // Windows resize between a readable minimum and half again their
+    // default width, and never past the space they have.
+    let max_size = vec2(
+        (width * MAX_WIDTH_FACTOR).min(area.width() - 8.0),
+        area.height(),
+    )
+    .max(vec2(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT));
     let width = state
         .width
         .unwrap_or(width)
-        .min(area.width() - 8.0)
-        .max(MIN_WINDOW_WIDTH);
+        .clamp(MIN_WINDOW_WIDTH, max_size.x);
     let mut open = state.open;
     let mut visible = state.open;
     let mut pinned = state.pinned;
@@ -577,8 +578,8 @@ pub fn window(
         .default_width(width)
         .default_height(state.height.unwrap_or(area.height()))
         .min_width(MIN_WINDOW_WIDTH)
-        .min_height(120.0)
-        .max_size(area.size())
+        .min_height(MIN_WINDOW_HEIGHT)
+        .max_size(max_size)
         .constrain_to(area)
         .interactable(interactive && state.open);
     if let Some(position) = slide {
@@ -592,6 +593,10 @@ pub fn window(
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.add_space(2.0);
+                let size = if interactive { 18.0 } else { 15.0 };
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+                paint_icon(ui.painter(), icon, rect, SOFT);
+                ui.add_space(8.0);
                 ui.label(text(title, if interactive { 16.0 } else { 14.0 }, 650.0).color(TEXT));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if interactive {

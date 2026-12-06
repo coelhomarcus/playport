@@ -22,6 +22,9 @@ pub struct Profile {
     pub audio_output: Option<String>,
     #[serde(default)]
     pub mix: audio::Mix,
+    /// Extra audio delay to line sound up with a slower picture.
+    #[serde(default)]
+    pub audio_delay_ms: u32,
     #[serde(default)]
     pub crt: crate::crt::Crt,
     #[serde(default)]
@@ -35,7 +38,9 @@ impl Profile {
     }
 
     pub fn same_audio(&self, other: &Self) -> bool {
-        self.audio_input == other.audio_input && self.audio_output == other.audio_output
+        self.audio_input == other.audio_input
+            && self.audio_output == other.audio_output
+            && self.audio_delay_ms == other.audio_delay_ms
     }
 
     pub fn path() -> Result<PathBuf> {
@@ -75,7 +80,7 @@ impl Profile {
             mix: self.mix,
             exercise: false,
             bypass: false,
-            delay_ms: 0,
+            delay_ms: self.audio_delay_ms.min(audio::MAX_DELAY_MS),
         }))
     }
 }
@@ -242,6 +247,7 @@ pub struct Setup {
     output_id: String,
     use_audio: bool,
     mix: audio::Mix,
+    audio_delay_ms: u32,
     crt: crate::crt::Crt,
     picture: crate::picture::Picture,
     auto_open: bool,
@@ -267,6 +273,7 @@ impl Setup {
                 .unwrap_or_else(|| "default".into()),
             use_audio: profile.is_some_and(|p| p.audio_input.is_some() || p.audio_output.is_some()),
             mix: profile.map(|p| p.mix).unwrap_or_default(),
+            audio_delay_ms: profile.map_or(0, |p| p.audio_delay_ms),
             crt: profile.map(|p| p.crt).unwrap_or_default(),
             picture: profile.map(|p| p.picture).unwrap_or_default(),
             auto_open: profile.is_none_or(|p| p.auto_open),
@@ -314,6 +321,7 @@ impl Setup {
                 audio_input: self.use_audio.then(|| self.input_id.clone()),
                 audio_output: self.use_audio.then(|| self.output_id.clone()),
                 mix: self.mix,
+                audio_delay_ms: self.audio_delay_ms,
                 crt: self.crt,
                 picture: self.picture,
                 auto_open: self.auto_open,
@@ -1197,6 +1205,7 @@ mod tests {
         assert_eq!(
             setup.start.unwrap().0,
             Profile {
+                audio_delay_ms: 0,
                 video_device: "Camera B".into(),
                 video_mode: second_mode,
                 ..profile
@@ -1211,6 +1220,7 @@ mod tests {
         let path = directory.path().join("settings/profile.json");
         assert_eq!(Profile::load(&path)?, None);
         let mut profile = Profile {
+            audio_delay_ms: 0,
             video_device: "device α".into(),
             video_mode: "mode 1280 × 720".into(),
             audio_input: None,
@@ -1225,6 +1235,7 @@ mod tests {
                 signal: crate::crt::Signal::Composite,
                 scan: true,
                 plain_screenshots: false,
+                ..crate::crt::Crt::default()
             },
             picture: crate::picture::Picture {
                 aspect: crate::picture::Aspect::R8x7,
@@ -1263,6 +1274,7 @@ mod tests {
     #[test]
     fn profile_changes_identify_independent_media_routes() {
         let original = Profile {
+            audio_delay_ms: 0,
             video_device: "camera".into(),
             video_mode: "720p30".into(),
             audio_input: Some("input".into()),
@@ -1325,6 +1337,7 @@ mod tests {
             pixel_aspect: None,
         };
         let profile = Profile {
+            audio_delay_ms: 0,
             video_device: "original".into(),
             video_mode: profile_mode_key(&mode),
             audio_input: None,

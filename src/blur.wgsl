@@ -1,5 +1,5 @@
-// Separable Gaussian blur for the paused preview. The video is drawn into a
-// quarter-size target, blurred there, then stretched over the window.
+// Separable Gaussian blur, one direction per pass. The CRT simulation uses
+// it for the glow around bright areas.
 struct Blur {
     // Offset between taps in texture coordinates.
     step: vec2f,

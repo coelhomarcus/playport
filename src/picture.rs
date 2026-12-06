@@ -50,19 +50,10 @@ impl Aspect {
 
     pub fn detail(self, lang: Language) -> &'static str {
         match self {
-            Self::Source => lang.text(
-                "The shape the input reports.",
-                "O formato que a entrada informa.",
-            ),
-            Self::R4x3 => lang.text(
-                "Tube TVs and most consoles before 2005.",
-                "TVs de tubo e a maioria dos consoles até 2005.",
-            ),
-            Self::R16x9 => lang.text("Widescreen.", "Tela larga."),
-            Self::R8x7 => lang.text(
-                "Square pixels for SNES and other 256 × 224 consoles.",
-                "Pixels quadrados para SNES e outros consoles 256 × 224.",
-            ),
+            Self::Source => lang.text("As the input reports", "Como a entrada informa"),
+            Self::R4x3 => lang.text("Tube TVs", "TVs de tubo"),
+            Self::R16x9 => lang.text("Widescreen", "Tela larga"),
+            Self::R8x7 => lang.text("Square pixels for SNES", "Pixels quadrados no SNES"),
         }
     }
 
@@ -184,15 +175,9 @@ impl Deinterlace {
 
     pub fn detail(self, lang: Language) -> &'static str {
         match self {
-            Self::Off => lang.text("For progressive video.", "Para vídeo progressivo."),
-            Self::Blend => lang.text(
-                "Mixes both fields. Smooth and steady, with softer motion.",
-                "Mistura os dois campos. Estável, com movimento mais suave.",
-            ),
-            Self::Bob => lang.text(
-                "Shows each field in turn, at twice the frame rate. Sharpest motion.",
-                "Mostra cada campo por vez, no dobro da taxa. Movimento mais nítido.",
-            ),
+            Self::Off => lang.text("Progressive video", "Vídeo progressivo"),
+            Self::Blend => lang.text("Steady, softer motion", "Estável, movimento suave"),
+            Self::Bob => lang.text("Sharpest motion", "Movimento mais nítido"),
         }
     }
 

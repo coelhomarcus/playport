@@ -96,6 +96,7 @@ pub fn catalog(input: bool) -> Result<Vec<(String, String)>> {
         .collect()
 }
 
+#[derive(Clone)]
 pub struct Options {
     pub input: Endpoint,
     pub output: Endpoint,

@@ -7,7 +7,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use bytemuck::{Pod, Zeroable};
 use crossbeam_queue::ArrayQueue;
 use egui_wgpu::{Renderer, RendererOptions, ScreenDescriptor};
-use wgpu::{util::DeviceExt, *};
+use wgpu::*;
 use winit::{event::WindowEvent, event_loop::EventLoopProxy, window::Window};
 
 #[cfg(target_os = "macos")]
@@ -94,8 +94,6 @@ pub struct Presenter {
     observed_color: Option<Arc<video::Color>>,
     context: egui::Context,
     ui: egui_winit::State,
-    blur: RenderPipeline,
-    backdrop: Option<Backdrop>,
     crt: crt_pass::CrtPasses,
     /// This refresh's place in the rolling scan cycle.
     scan_refresh: u32,
@@ -178,6 +176,9 @@ pub enum Scaling {
     Stretch,
     /// One source pixel per screen pixel, centered and cropped.
     Native,
+    /// The largest whole multiple of the picture that fits, so every source
+    /// line is the same height. Falls back to Fit in a smaller window.
+    Integer,
 }
 
 pub struct Controls<'a> {
@@ -193,6 +194,8 @@ pub struct Controls<'a> {
     pub show_picture: bool,
     pub setup: Option<&'a mut crate::setup::Setup>,
     pub mix: Option<&'a mut crate::audio::Mix>,
+    /// Extra audio delay in milliseconds, while audio is monitored.
+    pub audio_delay: Option<&'a mut u32>,
     pub go_home: &'a mut bool,
     /// Set to save the next frame as a PNG.
     pub screenshot: &'a mut bool,
@@ -244,32 +247,13 @@ impl Tool {
         }
     }
 
-    /// Windows that change the picture, which stays sharp while they are open.
-    fn adjusts_picture(self) -> bool {
-        matches!(self, Self::Display | Self::Picture | Self::Crt)
-    }
-
-    /// The key that opens the window while the menu is open: 1 to 7.
-    fn shortcut(self) -> (egui::Key, &'static str) {
-        use egui::Key;
-        match self {
-            Self::Display => (Key::Num1, "1"),
-            Self::Picture => (Key::Num2, "2"),
-            Self::Crt => (Key::Num3, "3"),
-            Self::Audio => (Key::Num4, "4"),
-            Self::Signal => (Key::Num5, "5"),
-            Self::Performance => (Key::Num6, "6"),
-            Self::Shortcuts => (Key::Num7, "7"),
-        }
-    }
-
     /// The window's saved state. Only Display is open by default.
     fn state(self, layout: &mut crate::layout::Layout) -> &mut crate::layout::WindowLayout {
         layout.window(self.key(), self == Self::Display)
     }
 
-    fn id(self, layout: &crate::layout::Layout) -> egui::Id {
-        crate::overlay::window_id(self.index(), layout.generation)
+    fn id(self) -> egui::Id {
+        crate::overlay::window_id(self.index())
     }
 
     fn name(self, lang: crate::i18n::Language) -> (ui::Icon, &'static str) {
@@ -369,7 +353,7 @@ fn performance_content(
     section(ui, lang.text("Last second", "Último segundo"));
     row(
         ui,
-        lang.text("Frame time", "Tempo entre quadros"),
+        lang.text("Frame time", "Intervalo"),
         &match perf.worst_ms {
             Some(worst) => format!(
                 "{} · {} {worst:.1}",
@@ -379,11 +363,7 @@ fn performance_content(
             None => ms(None),
         },
     );
-    row(
-        ui,
-        lang.text("Capture latency", "Latência de captura"),
-        &ms(perf.latency_ms),
-    );
+    row(ui, lang.text("Latency", "Latência"), &ms(perf.latency_ms));
     row(
         ui,
         lang.text("Lost frames", "Quadros perdidos"),
@@ -406,8 +386,8 @@ fn performance_content(
     note(
         ui,
         lang.text(
-            "Latency runs from a frame's arrival to its hand-off to the GPU. Lost frames were dropped by the capture or replaced by a newer one before being shown. Pin this window to keep it over the game.",
-            "A latência vai da chegada do quadro até o envio à GPU. Quadros perdidos foram descartados na captura ou trocados por um mais novo antes de aparecer. Fixe esta janela para mantê-la sobre o jogo.",
+            "Pin to keep it over the game.",
+            "Fixe para manter sobre o jogo.",
         ),
         ui::MUTED,
     );
@@ -439,31 +419,31 @@ fn display_controls(
         *scaling = Scaling::Fit;
         *picture = defaults;
     }
-    let modes = [Scaling::Fit, Scaling::Stretch, Scaling::Native];
+    let modes = [
+        Scaling::Fit,
+        Scaling::Stretch,
+        Scaling::Native,
+        Scaling::Integer,
+    ];
     if let Some(index) = dropdown(
         ui,
         "scale",
         &[
             (
                 lang.text("Fit", "Ajustar"),
-                lang.text(
-                    "Fills the window and keeps the aspect ratio.",
-                    "Ocupa a janela mantendo a proporção.",
-                ),
+                lang.text("Keeps the aspect ratio", "Mantém a proporção"),
             ),
             (
                 lang.text("Stretch", "Esticar"),
-                lang.text(
-                    "Fills the whole window and ignores the aspect ratio.",
-                    "Ocupa a janela inteira e ignora a proporção.",
-                ),
+                lang.text("Fills the window", "Ocupa a janela toda"),
             ),
             (
                 lang.text("1:1 pixels", "Pixels 1:1"),
-                lang.text(
-                    "One source pixel per screen pixel. Large frames are cropped.",
-                    "Um pixel da fonte por pixel da tela. Quadros grandes são cortados.",
-                ),
+                lang.text("No scaling", "Sem escala"),
+            ),
+            (
+                lang.text("Integer scale", "Escala inteira"),
+                lang.text("Even pixels, no shimmer", "Pixels iguais, sem tremer"),
             ),
         ],
         modes.iter().position(|mode| mode == scaling).unwrap_or(0),
@@ -590,10 +570,7 @@ fn display_controls(
             ui,
             &mut picture.bottom_field_first,
             lang.text("Bottom field first", "Campo inferior primeiro"),
-            Some(lang.text(
-                "Switch it if the picture shakes",
-                "Troque se a imagem tremer",
-            )),
+            None,
         );
     }
     crop_guide
@@ -605,7 +582,7 @@ fn color_controls(
     adjust: &mut crate::picture::Adjust,
     lang: crate::i18n::Language,
 ) {
-    use crate::overlay::{note, section_action, slider};
+    use crate::overlay::{section_action, slider};
     use crate::picture::Adjust;
 
     if section_action(
@@ -649,15 +626,6 @@ fn color_controls(
         lang.text("Gamma", "Gama"),
         |value| format!("{:.2}", value as f32 / 100.0),
     );
-
-    note(
-        ui,
-        lang.text(
-            "Double-click a slider to reset it. HDR video ignores these settings.",
-            "Clique duplo num controle para zerá-lo. Vídeo HDR ignora esses ajustes.",
-        ),
-        ui::MUTED,
-    );
 }
 
 fn tool_content(
@@ -669,7 +637,7 @@ fn tool_content(
     perf: &performance::Summary,
     pinned: bool,
 ) -> bool {
-    use crate::overlay::{gap, key_row, note, row, section, toggle_row, volume};
+    use crate::overlay::{gap, key_row, note, row, section, section_action, toggle_row, volume};
     let lang = *controls.language;
     let mut crop_guide = false;
     match tool {
@@ -683,21 +651,35 @@ fn tool_content(
             match controls.mix.as_deref_mut() {
                 Some(mix) => {
                     volume(ui, mix, lang.text("Volume", "Volume"));
-                    toggle_row(
-                        ui,
-                        &mut mix.muted,
-                        lang.text("Mute", "Mudo"),
-                        Some(lang.text(
-                            "Keeps the audio session open · M",
-                            "Mantém a sessão de áudio aberta · M",
-                        )),
-                    );
+                    toggle_row(ui, &mut mix.muted, lang.text("Mute", "Mudo"), None);
+                    if let Some(delay) = controls.audio_delay.as_deref_mut() {
+                        gap(ui);
+                        if section_action(
+                            ui,
+                            lang.text("Sync", "Sincronia"),
+                            lang.text("Restore defaults", "Restaurar padrão"),
+                            *delay != 0,
+                        ) {
+                            *delay = 0;
+                        }
+                        let mut value = (*delay).min(crate::audio::MAX_DELAY_MS) as i32;
+                        if crate::overlay::slider(
+                            ui,
+                            &mut value,
+                            0..=crate::audio::MAX_DELAY_MS as i32,
+                            0,
+                            lang.text("Delay", "Atraso"),
+                            |value| format!("{value} ms"),
+                        ) {
+                            *delay = value as u32;
+                        }
+                    }
                 }
                 None => note(
                     ui,
                     lang.text(
-                        "Audio monitoring is off. Turn it on in Home screen › Audio.",
-                        "O monitoramento de áudio está desligado. Ative em Tela inicial › Áudio.",
+                        "Off. Turn it on in the home screen.",
+                        "Desligado. Ative na tela inicial.",
                     ),
                     ui::SOFT,
                 ),
@@ -750,7 +732,8 @@ fn crt_controls(
     display_rate: Option<u32>,
     lang: crate::i18n::Language,
 ) {
-    use crate::overlay::{dropdown, gap, note, section, section_action, toggle_row};
+    use crate::crt::Tuning;
+    use crate::overlay::{dropdown, gap, section, section_action, slider, toggle_row};
     // Keeps the display type and resets its options.
     let defaults = crate::crt::Crt {
         preset: crt.preset,
@@ -774,14 +757,6 @@ fn crt_controls(
         crt.preset = presets[index];
     }
     if !crt.enabled() {
-        note(
-            ui,
-            lang.text(
-                "Choose a display to simulate a tube with scanlines, a phosphor mask and glow.",
-                "Escolha uma tela para simular um tubo com linhas de varredura, máscara de fósforo e brilho.",
-            ),
-            ui::MUTED,
-        );
         return;
     }
     gap(ui);
@@ -796,6 +771,17 @@ fn crt_controls(
         crt.lines = counts[index];
     }
     gap(ui);
+    section(ui, lang.text("Pixels per line", "Pixels por linha"));
+    let widths = crate::crt::Columns::ALL;
+    let options: Vec<_> = widths
+        .iter()
+        .map(|columns| (columns.label(lang), columns.detail(lang)))
+        .collect();
+    let current = widths.iter().position(|c| *c == crt.columns);
+    if let Some(index) = dropdown(ui, "crt columns", &options, current.unwrap_or(0)) {
+        crt.columns = widths[index];
+    }
+    gap(ui);
     section(ui, lang.text("Signal", "Sinal"));
     let signals = crate::crt::Signal::ALL;
     let options: Vec<_> = signals
@@ -806,39 +792,82 @@ fn crt_controls(
     if let Some(index) = dropdown(ui, "crt signal", &options, current.unwrap_or(0)) {
         crt.signal = signals[index];
     }
+
+    gap(ui);
+    let tuning = &mut crt.tuning;
+    if section_action(
+        ui,
+        lang.text("Fine tuning", "Ajustes finos"),
+        lang.text("Reset", "Zerar"),
+        *tuning != Tuning::default(),
+    ) {
+        *tuning = Tuning::default();
+    }
+    let percent = |value: i32| format!("{value}%");
+    slider(
+        ui,
+        &mut tuning.scanlines,
+        Tuning::SCANLINES,
+        100,
+        lang.text("Scanlines", "Linhas"),
+        percent,
+    );
+    slider(
+        ui,
+        &mut tuning.mask,
+        Tuning::MASK,
+        100,
+        lang.text("Mask", "Máscara"),
+        percent,
+    );
+    slider(
+        ui,
+        &mut tuning.sharpness,
+        Tuning::SHARPNESS,
+        0,
+        lang.text("Sharpness", "Nitidez"),
+        |value| format!("{value:+}"),
+    );
+    slider(
+        ui,
+        &mut tuning.glow,
+        Tuning::GLOW,
+        100,
+        lang.text("Glow", "Brilho"),
+        percent,
+    );
+    // Only curved glass has a bend to adjust.
+    if crt.preset == crate::crt::Preset::Tube {
+        slider(
+            ui,
+            &mut crt.tuning.curvature,
+            Tuning::CURVATURE,
+            100,
+            lang.text("Curvature", "Curvatura"),
+            percent,
+        );
+    }
     let cycle = mode
         .zip(display_rate)
         .and_then(|(mode, display)| crate::crt::scan_cycle(display, mode.rate));
-    let hint = match (cycle, display_rate) {
-        (Some(cycle), Some(display)) => format!(
-            "{} Hz · {cycle} {}",
-            (display + 500) / 1000,
-            lang.text("refreshes per frame", "atualizações por quadro"),
-        ),
-        _ => lang
-            .text(
-                "Needs a display at 2× the frame rate",
-                "Precisa de uma tela com 2× a taxa do vídeo",
-            )
-            .to_owned(),
-    };
+    // Only said when the display cannot run it.
+    let hint = cycle
+        .is_none()
+        .then(|| lang.text("Needs 2× the frame rate", "Precisa de 2× a taxa"));
     gap(ui);
     section(ui, lang.text("Options", "Opções"));
     toggle_row(
         ui,
         &mut crt.scan,
         lang.text("Rolling scan", "Varredura de feixe"),
-        Some(&hint),
+        hint,
     );
     let mut in_screenshots = !crt.plain_screenshots;
     toggle_row(
         ui,
         &mut in_screenshots,
         lang.text("Apply to screenshots", "Aplicar nos prints"),
-        Some(lang.text(
-            "Off saves the clean source picture",
-            "Desligado, o print sai limpo como a fonte",
-        )),
+        None,
     );
     crt.plain_screenshots = !in_screenshots;
 }
@@ -861,8 +890,6 @@ fn window_layer(id: egui::Id) -> egui::LayerId {
 struct OverlayOutput {
     /// The taskbar and every open tool window.
     rects: Vec<egui::Rect>,
-    /// Show the picture sharp instead of blurred, for adjusting it.
-    sharp: bool,
     /// Show the whole frame, with the crop drawn over it.
     crop_guide: bool,
 }
@@ -941,10 +968,10 @@ fn preview_overlay(
     use crate::overlay;
     let lang = *controls.language;
     let ctx = root.ctx().clone();
-    let sharp = Tool::ALL
-        .iter()
-        .any(|tool| tool.adjusts_picture() && tool.state(controls.layout).open);
-    overlay::backdrop(root, sharp);
+    // Double-clicking the picture toggles fullscreen, as without the menu.
+    if overlay::backdrop(root).double_clicked() {
+        *controls.fullscreen = !*controls.fullscreen;
+    }
     // The crop guide is only known once the windows are drawn, but goes
     // under the header and the taskbar.
     let guide_slot = root.painter().add(egui::Shape::Noop);
@@ -995,31 +1022,17 @@ fn preview_overlay(
     }
 
     let count = Tool::ALL.len();
-    // 1 to 7 open a window, bring it forward, or close it when it is in front.
-    let pressed = Tool::ALL
-        .into_iter()
-        .find(|tool| ctx.input(|input| input.key_pressed(tool.shortcut().0)));
-    let labels: Vec<String> = Tool::ALL
-        .iter()
-        .map(|tool| format!("{}  ·  {}", tool.name(lang).1, tool.shortcut().1))
-        .collect();
     let mut tools: Vec<_> = Tool::ALL
         .iter()
-        .zip(&labels)
-        .map(|(tool, label)| overlay::Tool {
+        .map(|tool| overlay::Tool {
             icon: tool.name(lang).0,
-            label,
+            label: tool.name(lang).1,
             active: tool.state(controls.layout).open,
         })
         .collect();
     tools.push(overlay::Tool {
         icon: ui::Icon::Camera,
-        label: lang.text("Screenshot  ·  F12", "Print da tela  ·  F12"),
-        active: false,
-    });
-    tools.push(overlay::Tool {
-        icon: ui::Icon::Arrange,
-        label: lang.text("Rearrange windows", "Reorganizar janelas"),
+        label: lang.text("Screenshot", "Print da tela"),
         active: false,
     });
     tools.push(overlay::Tool {
@@ -1027,18 +1040,17 @@ fn preview_overlay(
         label: if *controls.fullscreen {
             lang.text("Exit fullscreen", "Sair da tela cheia")
         } else {
-            lang.text("Fullscreen  ·  double-click", "Tela cheia  ·  clique duplo")
+            lang.text("Fullscreen", "Tela cheia")
         },
         active: *controls.fullscreen,
     });
     let (clicked, taskbar) = overlay::taskbar(root, &tools, count);
     match clicked {
         Some(index) if index == count => *controls.screenshot = true,
-        Some(index) if index == count + 1 => controls.layout.rearrange(),
-        Some(index) if index == count + 2 => *controls.fullscreen = !*controls.fullscreen,
+        Some(index) if index == count + 1 => *controls.fullscreen = !*controls.fullscreen,
         Some(index) => {
             let tool = Tool::ALL[index];
-            let layer = window_layer(tool.id(controls.layout));
+            let layer = window_layer(tool.id());
             let state = tool.state(controls.layout);
             state.open = !state.open;
             if state.open {
@@ -1049,21 +1061,6 @@ fn preview_overlay(
         }
         None => {}
     }
-    if let Some(tool) = pressed {
-        let layer = window_layer(tool.id(controls.layout));
-        let in_front = ctx.top_layer_id() == Some(layer);
-        let state = tool.state(controls.layout);
-        if !state.open {
-            state.open = true;
-            ctx.move_to_top(layer);
-        } else if in_front {
-            state.open = false;
-            state.pinned = false;
-        } else {
-            ctx.move_to_top(layer);
-        }
-    }
-
     let screen = ctx.content_rect();
     let mut area = egui::Rect::from_min_max(
         egui::pos2(screen.left() + 8.0, header.bottom),
@@ -1078,7 +1075,6 @@ fn preview_overlay(
     }
     let mut output = OverlayOutput {
         rects: vec![taskbar],
-        sharp,
         crop_guide: false,
     };
     let open: Vec<_> = Tool::ALL
@@ -1087,22 +1083,23 @@ fn preview_overlay(
         .collect();
     // Closed windows are drawn too, while they fade out.
     for tool in Tool::ALL {
-        let id = tool.id(controls.layout);
+        let id = tool.id();
         let was_open = tool.state(controls.layout).open;
         let others: Vec<_> = open
             .iter()
             .filter(|other| **other != tool)
             .filter_map(|other| {
-                let layer = window_layer(other.id(controls.layout));
+                let layer = window_layer(other.id());
                 ctx.memory(|memory| memory.area_rect(layer.id))
             })
             .collect();
         let mut state = *tool.state(controls.layout);
-        let (_, title) = tool.name(lang);
+        let (icon, title) = tool.name(lang);
         let mut crop_guide = false;
         if let Some(rect) = overlay::window(
             &ctx,
             id,
+            icon,
             title,
             tool.position(area),
             area,
@@ -1146,10 +1143,11 @@ fn pinned_windows(
         if !(state.open && state.pinned) {
             continue;
         }
-        let (_, title) = tool.name(lang);
+        let (icon, title) = tool.name(lang);
         crate::overlay::window(
             &ctx,
-            tool.id(controls.layout),
+            tool.id(),
+            icon,
             title,
             tool.position(area),
             area,
@@ -1162,98 +1160,6 @@ fn pinned_windows(
             },
         );
         *tool.state(controls.layout) = state;
-    }
-}
-
-/// Quarter-size targets for the blurred backdrop behind the pause overlay.
-struct Backdrop {
-    size: (u32, u32),
-    views: [TextureView; 2],
-    /// Horizontal blur, vertical blur, and the final stretch over the window.
-    passes: [BindGroup; 3],
-}
-
-const BACKDROP_SCALE: u32 = 4;
-const BACKDROP_ROUNDS: usize = 2;
-
-impl Backdrop {
-    fn size_for(width: u32, height: u32) -> (u32, u32) {
-        (
-            width.div_ceil(BACKDROP_SCALE).max(1),
-            height.div_ceil(BACKDROP_SCALE).max(1),
-        )
-    }
-
-    fn new(
-        device: &Device,
-        pipeline: &RenderPipeline,
-        format: TextureFormat,
-        width: u32,
-        height: u32,
-    ) -> Self {
-        let size = Self::size_for(width, height);
-        let views = [0, 1].map(|_| {
-            device
-                .create_texture(&TextureDescriptor {
-                    label: Some("backdrop"),
-                    size: Extent3d {
-                        width: size.0,
-                        height: size.1,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: TextureDimension::D2,
-                    format,
-                    usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                })
-                .create_view(&Default::default())
-        });
-        let sampler = device.create_sampler(&SamplerDescriptor {
-            label: Some("backdrop"),
-            mag_filter: FilterMode::Linear,
-            min_filter: FilterMode::Linear,
-            ..Default::default()
-        });
-        let texel = [1.0 / size.0 as f32, 1.0 / size.1 as f32];
-        let layout = pipeline.get_bind_group_layout(0);
-        let pass = |source: &TextureView, step: [f32; 2], gain: f32| {
-            let params = device.create_buffer_init(&util::BufferInitDescriptor {
-                label: Some("backdrop blur"),
-                contents: bytemuck::cast_slice(&[step[0], step[1], gain, 0.0]),
-                usage: BufferUsages::UNIFORM,
-            });
-            device.create_bind_group(&BindGroupDescriptor {
-                label: Some("backdrop blur"),
-                layout: &layout,
-                entries: &[
-                    BindGroupEntry {
-                        binding: 0,
-                        resource: BindingResource::TextureView(source),
-                    },
-                    BindGroupEntry {
-                        binding: 1,
-                        resource: BindingResource::Sampler(&sampler),
-                    },
-                    BindGroupEntry {
-                        binding: 2,
-                        resource: params.as_entire_binding(),
-                    },
-                ],
-            })
-        };
-        let spread = 1.6;
-        let passes = [
-            pass(&views[0], [texel[0] * spread, 0.0], 1.0),
-            pass(&views[1], [0.0, texel[1] * spread], 1.0),
-            pass(&views[0], [0.0, 0.0], 0.5),
-        ];
-        Self {
-            size,
-            views,
-            passes,
-        }
     }
 }
 
@@ -1335,7 +1241,6 @@ impl Presenter {
         let uniforms = video_uniform_buffer(&device);
         let context = egui::Context::default();
         ui::configure(&context);
-        let blur = blur_pipeline(&device, config.format);
         let crt = crt_pass::CrtPasses::new(&device, config.format);
         let ui = egui_winit::State::new(
             context.clone(),
@@ -1364,8 +1269,6 @@ impl Presenter {
             observed_color: None,
             context,
             ui,
-            blur,
-            backdrop: None,
             crt,
             scan_refresh: 0,
             scanning: false,
@@ -1711,30 +1614,11 @@ impl Presenter {
         } else {
             None
         };
-        // The paused preview shows a blurred copy of the picture behind the
-        // overlay, or the picture itself while a window adjusts it.
-        let blurred = !showing_setup && *controls.menu_open && !overlay.sharp;
-        if !blurred {
-            self.backdrop = None;
-        } else if self
-            .backdrop
-            .as_ref()
-            .is_none_or(|b| b.size != Backdrop::size_for(size.width, size.height))
-        {
-            self.backdrop = Some(Backdrop::new(
-                &self.device,
-                &self.blur,
-                self.config.format,
-                size.width,
-                size.height,
-            ));
-        }
         let video_bind = if !showing_setup && (controls.show_picture || observation.is_some()) {
             self.video.as_ref().and_then(VideoTextures::bind_group)
         } else {
             None
         };
-        let backdrop = blurred.then_some(self.backdrop.as_ref()).flatten();
         let mut fresh_crt = false;
         let crt = match (crt_settings, mode, video_bind) {
             (Some(crt), Some(mode), Some(_)) => Some((crt, mode)),
@@ -1792,13 +1676,6 @@ impl Presenter {
             uniforms.field[1] = field;
             shot_input = Some((mode, color.clone(), uniforms.rect));
             let [_, _, visible_width, visible_height] = picture.region(mode);
-            if let Some(backdrop) = backdrop {
-                let x = backdrop.size.0 as f32 / size.width as f32;
-                let y = backdrop.size.1 as f32 / size.height as f32;
-                for (value, scale) in uniforms.rect.iter_mut().zip([x, y, x, y]) {
-                    *value *= scale;
-                }
-            }
             if let Some((crt, mode)) = crt {
                 let mut settings = crate::crt::Uniforms::new(
                     crt,
@@ -1808,10 +1685,6 @@ impl Presenter {
                     self.window.scale_factor() as f32,
                     !self.config.format.is_srgb(),
                 );
-                if backdrop.is_some() {
-                    // The mask only adds moiré to the blurred backdrop.
-                    settings.mask[0] = 0.0;
-                }
                 if let Some(cycle) = scan {
                     settings.scan = [cycle as f32, refresh as f32, 0.0, 0.0];
                 }
@@ -1844,29 +1717,6 @@ impl Presenter {
             self.crt.encode(&mut encoder, bind);
         }
         let crt_draw = crt.and(self.crt.draw());
-        let backdrop = backdrop.filter(|_| video_bind.is_some());
-        if let (Some(backdrop), Some(bind)) = (backdrop, video_bind) {
-            match crt_draw {
-                Some((pipeline, inputs)) => {
-                    offscreen(&mut encoder, &backdrop.views[0], pipeline, inputs);
-                }
-                None => offscreen(&mut encoder, &backdrop.views[0], &self.pipeline, bind),
-            }
-            for _ in 0..BACKDROP_ROUNDS {
-                offscreen(
-                    &mut encoder,
-                    &backdrop.views[1],
-                    &self.blur,
-                    &backdrop.passes[0],
-                );
-                offscreen(
-                    &mut encoder,
-                    &backdrop.views[0],
-                    &self.blur,
-                    &backdrop.passes[1],
-                );
-            }
-        }
         {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("video and control surface"),
@@ -1881,11 +1731,7 @@ impl Presenter {
                 })],
                 ..Default::default()
             });
-            if let Some(backdrop) = backdrop {
-                pass.set_pipeline(&self.blur);
-                pass.set_bind_group(0, &backdrop.passes[2], &[]);
-                pass.draw(0..3, 0..1);
-            } else if let Some((pipeline, inputs)) = crt_draw {
+            if let Some((pipeline, inputs)) = crt_draw {
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, inputs, &[]);
                 pass.draw(0..3, 0..1);
@@ -2047,6 +1893,12 @@ fn uniforms(
         Scaling::Native => source,
         Scaling::Stretch => area,
         Scaling::Fit => [(picture[0] * fit).round(), (picture[1] * fit).round()],
+        Scaling::Integer => {
+            // A small tolerance keeps an exact fit from rounding down.
+            let whole = (fit + 1e-4).floor().max(1.0);
+            let scale = if fit >= 1.0 { whole } else { fit };
+            [(picture[0] * scale).round(), (picture[1] * scale).round()]
+        }
     };
     let left = ((area[0] - size[0]) * 0.5).floor();
     let y = ((area[1] - size[1]) * 0.5).floor();
@@ -2123,11 +1975,6 @@ fn video_pipeline(device: &Device, format: TextureFormat) -> RenderPipeline {
         immediate_size: 0,
     });
     fullscreen_pipeline(device, format, &shader, "PlayPort video", Some(&layout))
-}
-
-fn blur_pipeline(device: &Device, format: TextureFormat) -> RenderPipeline {
-    let shader = device.create_shader_module(include_wgsl!("backdrop.wgsl"));
-    fullscreen_pipeline(device, format, &shader, "PlayPort backdrop", None)
 }
 
 /// Draws one full-screen triangle into a cleared offscreen target.

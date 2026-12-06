@@ -45,7 +45,7 @@ struct Targets {
 impl CrtPasses {
     pub fn new(device: &Device, format: TextureFormat) -> Self {
         let signal = device.create_shader_module(include_wgsl!("../crt_signal.wgsl"));
-        let blur = device.create_shader_module(include_wgsl!("../backdrop.wgsl"));
+        let blur = device.create_shader_module(include_wgsl!("../blur.wgsl"));
         let uniform = |label, size| {
             device.create_buffer(&BufferDescriptor {
                 label: Some(label),

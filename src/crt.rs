@@ -35,19 +35,10 @@ impl Preset {
 
     pub fn detail(self, lang: Language) -> &'static str {
         match self {
-            Self::Off => lang.text("The picture as captured.", "A imagem como foi capturada."),
-            Self::Arcade => lang.text(
-                "Flat and sharp, with an aperture grille.",
-                "Plano e nítido, com grade de abertura.",
-            ),
-            Self::Tube => lang.text(
-                "Curved glass, slot mask and a soft glow.",
-                "Vidro curvo, máscara de fendas e brilho suave.",
-            ),
-            Self::Pvm => lang.text(
-                "Very sharp, with strong scanlines.",
-                "Muito nítido, com linhas marcadas.",
-            ),
+            Self::Off => lang.text("Picture as captured", "Imagem como capturada"),
+            Self::Arcade => lang.text("Flat and sharp", "Plano e nítido"),
+            Self::Tube => lang.text("Curved and soft", "Curvo e suave"),
+            Self::Pvm => lang.text("Strong scanlines", "Linhas marcadas"),
         }
     }
 
@@ -90,22 +81,10 @@ impl Lines {
 
     pub fn detail(self, lang: Language) -> &'static str {
         match self {
-            Self::Auto => lang.text(
-                "Half of 480 or 576 lines, 240 for HD inputs.",
-                "Metade de 480 ou 576 linhas, 240 para entradas HD.",
-            ),
-            Self::L240 => lang.text(
-                "Most 8, 16 and 32-bit consoles.",
-                "A maioria dos consoles de 8, 16 e 32 bits.",
-            ),
-            Self::L480 => lang.text(
-                "PlayStation 2, GameCube, Dreamcast and Wii.",
-                "PlayStation 2, GameCube, Dreamcast e Wii.",
-            ),
-            Self::Native => lang.text(
-                "One scanline per captured line.",
-                "Uma linha por linha capturada.",
-            ),
+            Self::Auto => lang.text("From the input", "Pela entrada"),
+            Self::L240 => lang.text("8 to 32-bit consoles", "Consoles de 8 a 32 bits"),
+            Self::L480 => lang.text("PS2, GameCube, Wii", "PS2, GameCube, Wii"),
+            Self::Native => lang.text("One per captured line", "Uma por linha capturada"),
         }
     }
 
@@ -146,15 +125,9 @@ impl Signal {
 
     pub fn detail(self, lang: Language) -> &'static str {
         match self {
-            Self::Rgb => lang.text("Clean, separate colors.", "Cores limpas e separadas."),
-            Self::SVideo => lang.text(
-                "Sharp detail with slightly soft color.",
-                "Detalhes nítidos com cor levemente suave.",
-            ),
-            Self::Composite => lang.text(
-                "Softer picture with color bleeding past edges.",
-                "Imagem mais suave, com a cor vazando nas bordas.",
-            ),
+            Self::Rgb => lang.text("Clean colors", "Cores limpas"),
+            Self::SVideo => lang.text("Slightly soft color", "Cor levemente suave"),
+            Self::Composite => lang.text("Color bleeds at edges", "Cor vaza nas bordas"),
         }
     }
 
@@ -176,6 +149,112 @@ impl Signal {
     }
 }
 
+/// Picture elements per simulated line. Consoles drew fewer than capture
+/// devices deliver, and matching them makes each game pixel one phosphor
+/// dot wide.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Columns {
+    /// Keep the source's shape for the chosen line count.
+    #[default]
+    Auto,
+    #[serde(rename = "256")]
+    C256,
+    #[serde(rename = "320")]
+    C320,
+    #[serde(rename = "512")]
+    C512,
+    #[serde(rename = "640")]
+    C640,
+}
+
+impl Columns {
+    pub const ALL: [Self; 5] = [Self::Auto, Self::C256, Self::C320, Self::C512, Self::C640];
+
+    pub fn label(self, lang: Language) -> &'static str {
+        match self {
+            Self::Auto => lang.text("Automatic", "Automático"),
+            Self::C256 => "256",
+            Self::C320 => "320",
+            Self::C512 => "512",
+            Self::C640 => "640",
+        }
+    }
+
+    pub fn detail(self, lang: Language) -> &'static str {
+        match self {
+            Self::Auto => lang.text("From the input", "Pela entrada"),
+            Self::C256 => "NES, SNES, Mega Drive",
+            Self::C320 => "PS1, Saturn, Mega Drive",
+            Self::C512 => lang.text("High-resolution modes", "Modos de alta resolução"),
+            Self::C640 => "PS2, GameCube, Wii",
+        }
+    }
+
+    fn count(self) -> Option<u32> {
+        match self {
+            Self::Auto => None,
+            Self::C256 => Some(256),
+            Self::C320 => Some(320),
+            Self::C512 => Some(512),
+            Self::C640 => Some(640),
+        }
+    }
+}
+
+/// Fine adjustments over the chosen display type, in percent of its own
+/// look, except `sharpness`, which is a step either way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tuning {
+    /// How dark the gaps between scanlines are, 0 to 150.
+    pub scanlines: i32,
+    /// How strongly the phosphor mask shows, 0 to 150.
+    pub mask: i32,
+    /// Softer or sharper pixels, -100 to 100.
+    pub sharpness: i32,
+    /// Glow around bright areas, 0 to 200.
+    pub glow: i32,
+    /// Bend of the glass, 0 to 200. A flat display has none to scale.
+    pub curvature: i32,
+}
+
+impl Default for Tuning {
+    fn default() -> Self {
+        Self {
+            scanlines: 100,
+            mask: 100,
+            sharpness: 0,
+            glow: 100,
+            curvature: 100,
+        }
+    }
+}
+
+impl Tuning {
+    pub const SCANLINES: std::ops::RangeInclusive<i32> = 0..=150;
+    pub const MASK: std::ops::RangeInclusive<i32> = 0..=150;
+    pub const SHARPNESS: std::ops::RangeInclusive<i32> = -100..=100;
+    pub const GLOW: std::ops::RangeInclusive<i32> = 0..=200;
+    pub const CURVATURE: std::ops::RangeInclusive<i32> = 0..=200;
+
+    fn clamped(self) -> Self {
+        Self {
+            scanlines: self
+                .scanlines
+                .clamp(*Self::SCANLINES.start(), *Self::SCANLINES.end()),
+            mask: self.mask.clamp(*Self::MASK.start(), *Self::MASK.end()),
+            sharpness: self
+                .sharpness
+                .clamp(*Self::SHARPNESS.start(), *Self::SHARPNESS.end()),
+            glow: self.glow.clamp(*Self::GLOW.start(), *Self::GLOW.end()),
+            curvature: self
+                .curvature
+                .clamp(*Self::CURVATURE.start(), *Self::CURVATURE.end()),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Crt {
     #[serde(default)]
@@ -183,7 +262,11 @@ pub struct Crt {
     #[serde(default)]
     pub lines: Lines,
     #[serde(default)]
+    pub columns: Columns,
+    #[serde(default)]
     pub signal: Signal,
+    #[serde(default)]
+    pub tuning: Tuning,
     /// Draws each frame as a rolling scan over several display refreshes.
     #[serde(default)]
     pub scan: bool,
@@ -213,7 +296,10 @@ impl Crt {
     /// keep the source's shape.
     pub fn grid(self, width: u32, height: u32) -> (u32, u32) {
         let lines = self.lines.count(height);
-        let columns = (u64::from(width) * u64::from(lines)).div_ceil(u64::from(height.max(1)));
+        let columns = self.columns.count().map_or_else(
+            || (u64::from(width) * u64::from(lines)).div_ceil(u64::from(height.max(1))),
+            u64::from,
+        );
         (columns.clamp(1, u64::from(width.max(1))) as u32, lines)
     }
 
@@ -230,7 +316,8 @@ impl Crt {
 pub struct Uniforms {
     /// Picture rectangle in physical pixels: left, top, width, height.
     pub rect: [f32; 4],
-    /// Simulated columns and lines, then unused.
+    /// Simulated columns and lines, how deep the scanline gaps are (0 to
+    /// 1), then unused.
     pub grid: [f32; 4],
     /// Scanline hardness, pixel hardness, horizontal and vertical curvature.
     pub beam: [f32; 4],
@@ -264,7 +351,7 @@ impl Uniforms {
             let points = if coarse { 1.0 } else { 0.5 };
             (scale_factor * points).round().max(1.0)
         };
-        let (beam, mask, finish, look) = match crt.preset {
+        let (mut beam, mut mask, mut finish, look) = match crt.preset {
             Preset::Off | Preset::Arcade => (
                 [-10.0, -3.0, 0.0, 0.0],
                 [1.0, 0.5, 1.5, stripe(false)],
@@ -284,9 +371,27 @@ impl Uniforms {
                 0.0,
             ),
         };
+        // Fine adjustments over the preset.
+        let tuning = crt.tuning.clamped();
+        let percent = |value: i32| value as f32 / 100.0;
+        let scanlines = percent(tuning.scanlines);
+        // Past 100% the gaps cannot get deeper, so the lines get thinner.
+        beam[0] *= scanlines.max(1.0);
+        beam[1] *= 2f32.powf(tuning.sharpness as f32 / 50.0);
+        beam[2] *= percent(tuning.curvature);
+        beam[3] *= percent(tuning.curvature);
+        let strength = percent(tuning.mask);
+        mask[1] = (1.0 + (mask[1] - 1.0) * strength).max(0.0);
+        mask[2] = 1.0 + (mask[2] - 1.0) * strength;
+        // The preset's gain makes up for the light the gaps and the mask
+        // take away, so it shrinks with them.
+        let darkening = (scanlines.min(1.0) + strength.min(1.0)) / 2.0;
+        finish[0] = 1.0 + (finish[0] - 1.0) * darkening;
+        finish[1] *= percent(tuning.glow);
+        finish[2] *= percent(tuning.curvature).min(1.0);
         Self {
             rect,
-            grid: [columns as f32, lines as f32, 0.0, 0.0],
+            grid: [columns as f32, lines as f32, scanlines.min(1.0), 0.0],
             beam,
             mask,
             finish: [finish[0], finish[1], finish[2], f32::from(encode_srgb)],
@@ -338,16 +443,74 @@ mod tests {
         let crt = Crt {
             preset: Preset::Tube,
             lines: Lines::L240,
+            columns: Columns::C320,
             signal: Signal::SVideo,
+            tuning: Tuning {
+                scanlines: 120,
+                mask: 40,
+                sharpness: -30,
+                glow: 0,
+                curvature: 150,
+            },
             scan: true,
             plain_screenshots: true,
         };
         let json = serde_json::to_string(&crt).unwrap();
         assert_eq!(
             json,
-            r#"{"preset":"tube","lines":"240","signal":"s_video","scan":true,"plain_screenshots":true}"#
+            r#"{"preset":"tube","lines":"240","columns":"320","signal":"s_video","tuning":{"scanlines":120,"mask":40,"sharpness":-30,"glow":0,"curvature":150},"scan":true,"plain_screenshots":true}"#
         );
         assert_eq!(serde_json::from_str::<Crt>(&json).unwrap(), crt);
         assert_eq!(serde_json::from_str::<Crt>("{}").unwrap(), Crt::default());
+        // Profiles from before the adjustments keep the preset's look.
+        let old = r#"{"preset":"arcade","lines":"auto","signal":"rgb","scan":false,"plain_screenshots":false}"#;
+        assert_eq!(
+            serde_json::from_str::<Crt>(old).unwrap().tuning,
+            Tuning::default()
+        );
+    }
+
+    #[test]
+    fn console_widths_set_the_columns() {
+        let crt = Crt {
+            preset: Preset::Arcade,
+            columns: Columns::C256,
+            ..Crt::default()
+        };
+        assert_eq!(crt.grid(1920, 1080), (256, 240));
+        // Never more columns than the source has.
+        let crt = Crt {
+            columns: Columns::C640,
+            ..crt
+        };
+        assert_eq!(crt.grid(320, 240), (320, 240));
+    }
+
+    #[test]
+    fn default_tuning_keeps_the_preset() {
+        let crt = Crt {
+            preset: Preset::Tube,
+            ..Crt::default()
+        };
+        let uniforms = Uniforms::new(crt, 720, 480, [0.0; 4], 2.0, false);
+        assert_eq!(uniforms.beam, [-7.5, -2.0, 0.031, 0.041]);
+        assert_eq!(uniforms.finish[..3], [1.4, 0.18, 0.035]);
+        assert_eq!(uniforms.grid[2], 1.0);
+
+        // No scanlines and no mask: no gain to make up for them.
+        let flat = Crt {
+            tuning: Tuning {
+                scanlines: 0,
+                mask: 0,
+                curvature: 0,
+                ..Tuning::default()
+            },
+            ..crt
+        };
+        let uniforms = Uniforms::new(flat, 720, 480, [0.0; 4], 2.0, false);
+        assert_eq!(uniforms.grid[2], 0.0);
+        assert_eq!(uniforms.mask[1..3], [1.0, 1.0]);
+        assert_eq!(uniforms.finish[0], 1.0);
+        assert_eq!(uniforms.beam[2..], [0.0, 0.0]);
     }
 }
