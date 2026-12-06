@@ -37,6 +37,7 @@ mod overlay;
 mod picture;
 mod present;
 mod preview_pointer;
+mod resample;
 mod setup;
 mod signal;
 mod theme;
@@ -120,6 +121,7 @@ enum Command {
         report: Option<PathBuf>,
         preview_menu_enabled: bool,
         filters: filter::Filters,
+        picture: picture::Picture,
         audio: Option<audio::Options>,
     },
     Help,
@@ -129,8 +131,8 @@ const HELP: &str = "PlayPort — video diagnostics
   playport [--setup] [--profile file]
   playport --list
   playport --list-audio
-  playport --capture <device> <mode> [--preview-p010|--capture-hdr pq|hlg] [--seconds N] [--report file] [--hide-controls] [--crt arcade|tube|pvm] [--crt-signal rgb|s-video|composite] [--crt-scan] [--sharpen 0-100]
-  playport --synthetic [nv12|yuy2|uyvy|mjpeg|p010|hdr-pq|hdr-hlg|signal|reconnect] [--seconds N] [--report file] [--hide-controls] [--crt arcade|tube|pvm] [--crt-signal rgb|s-video|composite] [--crt-scan] [--sharpen 0-100]
+  playport --capture <device> <mode> [--preview-p010|--capture-hdr pq|hlg] [--seconds N] [--report file] [--hide-controls] [--crt arcade|tube|pvm] [--crt-signal rgb|s-video|composite] [--crt-scan] [--sharpen 0-100] [--resample nearest|bilinear|bicubic|lanczos|xbrz|scalefx|fsr]
+  playport --synthetic [nv12|yuy2|uyvy|mjpeg|p010|hdr-pq|hdr-hlg|signal|reconnect] [--seconds N] [--report file] [--hide-controls] [--crt arcade|tube|pvm] [--crt-signal rgb|s-video|composite] [--crt-scan] [--sharpen 0-100] [--resample nearest|bilinear|bicubic|lanczos|xbrz|scalefx|fsr]
 
 Optional preview audio
   --audio-input ID|default --audio-output ID|default
@@ -208,6 +210,7 @@ fn parse_args() -> Result<Command> {
     let mut preview_menu_enabled = true;
     let mut crt = crt::Crt::default();
     let mut sharpen = None;
+    let mut picture = picture::Picture::default();
     let mut preview_p010 = false;
     let mut sdr_surface_10bit = false;
     let mut capture_hdr = None;
@@ -236,6 +239,15 @@ fn parse_args() -> Result<Command> {
                     .context("--crt requires off, arcade, tube or pvm")?;
             }
             "--crt-scan" => crt.scan = true,
+            "--resample" => {
+                picture.resample.method = args
+                    .next()
+                    .as_deref()
+                    .and_then(resample::Method::parse)
+                    .context(
+                        "--resample requires nearest, bilinear, bicubic, lanczos, xbrz, scalefx or fsr",
+                    )?;
+            }
             "--sharpen" => {
                 let amount: i32 = args
                     .next()
@@ -371,6 +383,7 @@ fn parse_args() -> Result<Command> {
         report,
         preview_menu_enabled: preview_menu_enabled && hdr.is_none(),
         filters,
+        picture,
         audio,
     })
 }
@@ -1808,6 +1821,7 @@ fn run() -> Result<()> {
         report,
         preview_menu_enabled,
         filters,
+        picture,
         requested_audio,
         setup_force,
     ) = match parse_args()? {
@@ -1825,6 +1839,7 @@ fn run() -> Result<()> {
             None,
             true,
             filter::Filters::default(),
+            picture::Picture::default(),
             None,
             Some((force, path)),
         ),
@@ -1836,6 +1851,7 @@ fn run() -> Result<()> {
             report,
             preview_menu_enabled,
             filters,
+            picture,
             audio,
         } => (
             source,
@@ -1845,6 +1861,7 @@ fn run() -> Result<()> {
             report,
             preview_menu_enabled,
             filters,
+            picture,
             audio,
             None,
         ),
@@ -1962,7 +1979,7 @@ fn run() -> Result<()> {
         failure: None,
         scaling: Scaling::Fit,
         filters,
-        picture: picture::Picture::default(),
+        picture,
         screenshot_requested: false,
         toast: None,
         fullscreen: false,

@@ -1155,3 +1155,211 @@ fn a_dropped_window_snaps_beside_another() {
     }
     assert!(*controls.fullscreen);
 }
+
+/// Resamples an 8 × 8 full-range NV12 grey picture with `resample`, drawn
+/// into `rect` of a 32 × 32 target, and reads back the red channel.
+fn render_resample(
+    device: &Device,
+    queue: &Queue,
+    resample: crate::resample::Resample,
+    luma: &[u8; 64],
+    rect: [f32; 4],
+) -> Result<[[u8; 32]; 32]> {
+    let (width, height) = (32, 32);
+    let format = TextureFormat::Rgba8Unorm;
+    let mode = Mode {
+        width: 8,
+        height: 8,
+        packing: Packing::Nv12,
+        rate: Rate::new(60, 1)?,
+        color: SourceColor {
+            range: Range::Full,
+            matrix: Matrix::Bt601,
+            ..Default::default()
+        },
+        pixel_aspect: Some((1, 1)),
+    };
+    let pipeline = video_pipeline(device, format);
+    let uniform = video_uniform_buffer(device);
+    let textures = UploadTextures::new(device, &pipeline, &uniform, &mode);
+    textures.planes[0].upload(queue, luma);
+    textures.planes[1].upload(queue, &[128; 32]);
+    let mut passes = resample_pass::ResamplePasses::new(device, format);
+    let grid = resample.grid(mode.width, mode.height);
+    passes.prepare(
+        device,
+        queue,
+        resample,
+        grid,
+        (rect[2] as u32, rect[3] as u32),
+        &resample_pass::Settings::new(rect, resample, false),
+    );
+    let settings = uniforms(
+        &mode,
+        &mode.color,
+        grid.0,
+        grid.1,
+        Scaling::Stretch,
+        &Picture::default(),
+        false,
+    );
+    queue.write_buffer(&uniform, 0, bytemuck::bytes_of(&settings));
+    let target = device.create_texture(&TextureDescriptor {
+        label: Some("resampling validation target"),
+        size: Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format,
+        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = target.create_view(&Default::default());
+    let mut encoder = device.create_command_encoder(&Default::default());
+    passes.encode(&mut encoder, &textures.bind);
+    let (draw, inputs) = passes.draw().context("no resampling passes")?;
+    offscreen(&mut encoder, &view, draw, inputs);
+    let stride = COPY_BYTES_PER_ROW_ALIGNMENT.max(width * 4);
+    let readback = device.create_buffer(&BufferDescriptor {
+        label: Some("resampling validation readback"),
+        size: u64::from(stride * height),
+        usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    encoder.copy_texture_to_buffer(
+        target.as_image_copy(),
+        TexelCopyBufferInfo {
+            buffer: &readback,
+            layout: TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(stride),
+                rows_per_image: Some(height),
+            },
+        },
+        target.size(),
+    );
+    let work = queue.submit([encoder.finish()]);
+    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    let slice = readback.slice(..);
+    slice.map_async(MapMode::Read, move |result| {
+        let _ = send.try_send(result);
+    });
+    device.poll(PollType::Wait {
+        submission_index: Some(work),
+        timeout: Some(Duration::from_secs(5)),
+    })?;
+    receive
+        .recv_timeout(Duration::from_secs(5))
+        .context("GPU pixel readback timeout")??;
+    let bytes = slice.get_mapped_range()?;
+    Ok(std::array::from_fn(|y| {
+        std::array::from_fn(|x| bytes[y * stride as usize + x * 4])
+    }))
+}
+
+#[test]
+#[ignore = "requires a physical DX12 adapter"]
+fn gpu_every_resampling_method_keeps_flat_color_and_black_borders() -> Result<()> {
+    use crate::resample::{Method, Resample};
+    let instance = Instance::new(InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&RequestAdapterOptions::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&DeviceDescriptor::default()))?;
+    // The picture drawn 24 pixels wide and 28 tall, 4 and 2 from the edges.
+    let rect = [4.0, 2.0, 24.0, 28.0];
+    for method in Method::ALL.into_iter().filter(|m| *m != Method::Nearest) {
+        let resample = Resample {
+            method,
+            ..Resample::default()
+        };
+        let rows = render_resample(&device, &queue, resample, &[160; 64], rect)?;
+        for (y, row) in rows.iter().enumerate() {
+            for (x, &red) in row.iter().enumerate() {
+                let inside = (4..28).contains(&x) && (2..30).contains(&y);
+                let expected = if inside { 160 } else { 0 };
+                ensure!(
+                    red.abs_diff(expected) <= 1,
+                    "{method:?} at {x}, {y}: {red}, expected {expected}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a physical DX12 adapter"]
+fn gpu_resampling_methods_shape_edges_their_own_way() -> Result<()> {
+    use crate::resample::{Method, Resample};
+    let instance = Instance::new(InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&RequestAdapterOptions::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&DeviceDescriptor::default()))?;
+    let rect = [0.0, 0.0, 32.0, 32.0];
+    let render = |method, luma: &[u8; 64]| {
+        let resample = Resample {
+            method,
+            ..Resample::default()
+        };
+        render_resample(&device, &queue, resample, luma, rect)
+    };
+
+    // A vertical edge: four black columns, then four white ones, drawn four
+    // times larger. Bilinear ramps across the edge; the kernels with
+    // negative lobes ring a little past it, and FSR keeps it steep.
+    let edge: [u8; 64] = std::array::from_fn(|i| if i % 8 < 4 { 0 } else { 255 });
+    let bilinear = render(Method::Bilinear, &edge)?;
+    let ramp: Vec<_> = bilinear[16][12..20].to_vec();
+    ensure!(
+        ramp.windows(2).all(|pair| pair[0] <= pair[1]) && ramp[0] < 40 && ramp[7] > 215,
+        "bilinear ramp {ramp:?}"
+    );
+    ensure!(
+        bilinear[16][15].abs_diff(96) <= 6 && bilinear[16][16].abs_diff(159) <= 6,
+        "bilinear middle {:?}",
+        &bilinear[16][12..20]
+    );
+    for method in [Method::Bicubic, Method::Lanczos, Method::Fsr] {
+        let rows = render(method, &edge)?;
+        ensure!(
+            rows[16][..6].iter().all(|&red| red <= 8)
+                && rows[16][26..].iter().all(|&red| red >= 247),
+            "{method:?} far from the edge: {:?}",
+            rows[16]
+        );
+        ensure!(
+            rows[16][14] < bilinear[16][14] + 4 && rows[16][17] + 4 > bilinear[16][17],
+            "{method:?} is softer than bilinear: {:?} vs {:?}",
+            &rows[16][12..20],
+            &bilinear[16][12..20]
+        );
+    }
+
+    // A white triangle below a 45° staircase. Nearest neighbour keeps the
+    // steps; the pixel-art methods cut the corner of each step, which
+    // takes the corner nearest the edge to black, and keep flat areas.
+    let stairs: [u8; 64] = std::array::from_fn(|i| if i % 8 <= i / 8 { 255 } else { 0 });
+    for method in [Method::Xbrz, Method::ScaleFx] {
+        let rows = render(method, &stairs)?;
+        ensure!(
+            rows[31][0] == 255 && rows[0][31] == 0 && rows[20][4] == 255 && rows[4][20] == 0,
+            "{method:?} changed flat areas"
+        );
+        // Source pixel (4, 4) is a white step; its top right corner sticks
+        // out into the black.
+        let corner = rows[16][19];
+        let center = rows[18][17];
+        ensure!(
+            center == 255 && corner < 128,
+            "{method:?} kept the step: corner {corner}, center {center}"
+        );
+        // Every pixel on the edge is black, white or between them, with
+        // the edge kept on its diagonal.
+        let below = (0..32).all(|y| (0..32).all(|x| x + 6 > y || rows[y][x] == 255));
+        let above = (0..32).all(|y| (0..32).all(|x| x < y + 10 || rows[y][x] == 0));
+        ensure!(below && above, "{method:?} moved the edge");
+    }
+    Ok(())
+}

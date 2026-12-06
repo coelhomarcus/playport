@@ -93,6 +93,7 @@ pub struct Presenter {
     context: egui::Context,
     ui: egui_winit::State,
     crt: crt_pass::CrtPasses,
+    resample: resample_pass::ResamplePasses,
     /// This refresh's place in the rolling scan cycle.
     scan_refresh: u32,
     /// The rolling scan redraws on every display refresh.
@@ -373,6 +374,7 @@ fn display_controls(
     scaling: &mut Scaling,
     picture: &mut Picture,
     mode: Option<&Mode>,
+    crt: bool,
     lang: crate::i18n::Language,
 ) -> bool {
     use crate::overlay::{dropdown, section, section_action, slider, toggle_row};
@@ -423,6 +425,10 @@ fn display_controls(
     ) {
         *scaling = modes[index];
     }
+
+    crate::overlay::gap(ui);
+    let region = mode.map(|mode| picture.region(mode));
+    resample_controls(ui, &mut picture.resample, region, crt, lang);
 
     crate::overlay::gap(ui);
     section(ui, lang.text("Aspect ratio", "Proporção"));
@@ -549,6 +555,87 @@ fn display_controls(
     crop_guide
 }
 
+/// How the picture is resampled to the window, and the settings of the
+/// chosen method. `region` is the visible source region, when known.
+fn resample_controls(
+    ui: &mut egui::Ui,
+    resample: &mut crate::resample::Resample,
+    region: Option<[u32; 4]>,
+    crt: bool,
+    lang: crate::i18n::Language,
+) {
+    use crate::overlay::{dropdown, gap, note, section, slider};
+    use crate::resample::{Lines, Method, Resample};
+
+    section(ui, lang.text("Resampling", "Reamostragem"));
+    let options: Vec<_> = Method::ALL
+        .iter()
+        .map(|method| (method.label(lang), method.detail(lang)))
+        .collect();
+    let current = Method::ALL.iter().position(|m| *m == resample.method);
+    if let Some(index) = dropdown(ui, "resample", &options, current.unwrap_or(0)) {
+        resample.method = Method::ALL[index];
+    }
+    if crt {
+        note(
+            ui,
+            lang.text(
+                "The CRT filter draws its own pixels instead.",
+                "O filtro CRT desenha os próprios pixels no lugar.",
+            ),
+            ui::MUTED,
+        );
+        return;
+    }
+    if resample.method.pixel_art() {
+        gap(ui);
+        section(ui, lang.text("Game lines", "Linhas do jogo"));
+        let options: Vec<_> = Lines::ALL
+            .iter()
+            .map(|lines| (lines.label(lang), lines.detail(lang)))
+            .collect();
+        let current = Lines::ALL.iter().position(|l| *l == resample.lines);
+        if let Some(index) = dropdown(ui, "resample lines", &options, current.unwrap_or(0)) {
+            resample.lines = Lines::ALL[index];
+        }
+        gap(ui);
+        section(ui, lang.text("Pixels per line", "Pixels por linha"));
+        let widths = crate::crt::Columns::ALL;
+        let options: Vec<_> = widths
+            .iter()
+            .map(|columns| (columns.label(lang), columns.detail(lang)))
+            .collect();
+        let current = widths.iter().position(|c| *c == resample.columns);
+        if let Some(index) = dropdown(ui, "resample columns", &options, current.unwrap_or(0)) {
+            resample.columns = widths[index];
+        }
+        if let Some([_, _, width, height]) = region {
+            let (columns, lines) = resample.grid(width, height);
+            let message = match lang {
+                crate::i18n::Language::Portuguese => {
+                    format!("Procura as bordas em {columns} × {lines} pixels.")
+                }
+                crate::i18n::Language::English => {
+                    format!("Finds edges at {columns} × {lines} pixels.")
+                }
+            };
+            note(ui, &message, ui::MUTED);
+        }
+    }
+    if resample.method == Method::Fsr {
+        gap(ui);
+        section(ui, "FSR 1");
+        slider(
+            ui,
+            &mut resample.sharpness,
+            Resample::SHARPNESS,
+            Resample::default().sharpness,
+            lang.text("Sharpening", "Nitidez"),
+            |value| format!("{value}%"),
+        );
+    }
+}
+
 /// The picture window: brightness, contrast, saturation and gamma.
 fn color_controls(
     ui: &mut egui::Ui,
@@ -615,7 +702,8 @@ fn tool_content(
     let mut crop_guide = false;
     match tool {
         Tool::Display => {
-            crop_guide = display_controls(ui, controls.scaling, controls.picture, mode, lang);
+            let crt = controls.filters.kind == crate::filter::Kind::Crt;
+            crop_guide = display_controls(ui, controls.scaling, controls.picture, mode, crt, lang);
         }
         Tool::Picture => color_controls(ui, &mut controls.picture.adjust, lang),
         Tool::Filters => filter_controls(ui, controls.filters, mode, display_rate, lang),
@@ -1244,6 +1332,7 @@ impl Presenter {
         let context = egui::Context::default();
         ui::configure(&context);
         let crt = crt_pass::CrtPasses::new(&device, config.format);
+        let resample = resample_pass::ResamplePasses::new(&device, config.format);
         let ui = egui_winit::State::new(
             context.clone(),
             egui::ViewportId::ROOT,
@@ -1272,6 +1361,7 @@ impl Presenter {
             context,
             ui,
             crt,
+            resample,
             scan_refresh: 0,
             scanning: false,
             display_rate: None,
@@ -1361,7 +1451,7 @@ impl Presenter {
 
     /// Draws the picture again without the overlay and starts reading it
     /// back. `window` is the picture's rectangle in the window, which sets
-    /// the size of a screenshot with the CRT simulation.
+    /// the size of a screenshot with the CRT simulation or a resampling method.
     fn take_screenshot(
         &mut self,
         mode: &Mode,
@@ -1396,8 +1486,50 @@ impl Presenter {
             (filters.active_crt(), filters.sharpen_strength())
         };
         let crt = crt.zip(self.crt.draw());
-        let texture = match crt {
-            Some((crt, (pipeline, inputs))) => {
+        // The resampling passes hold the frame on screen. They are released
+        // while the CRT filter is on.
+        let resample = picture
+            .resample
+            .active()
+            .filter(|_| filters.active_crt().is_none())
+            .and(self.resample.draw());
+        let texture = match (crt, resample) {
+            (None, Some((pipeline, inputs))) => {
+                // The picture at its size in the window, as the method drew it.
+                let width = window[2].round().max(1.0) as u32;
+                let height = window[3].round().max(1.0) as u32;
+                if filters.plain_screenshots && filters.sharpen_strength() > 0.0 {
+                    // Decode again without the sharpen filter. The next
+                    // draw decodes the frame with it.
+                    let (columns, lines) = picture.resample.grid(visible_width, visible_height);
+                    let mut settings = uniforms(
+                        mode,
+                        color,
+                        columns,
+                        lines,
+                        Scaling::Stretch,
+                        picture,
+                        false,
+                    );
+                    settings.field[1] = field;
+                    self.queue
+                        .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&settings));
+                    self.resample.encode(&mut encoder, bind);
+                }
+                self.resample.write_settings(
+                    &self.queue,
+                    &resample_pass::Settings::new(
+                        [0.0, 0.0, width as f32, height as f32],
+                        picture.resample,
+                        format.is_srgb(),
+                    ),
+                );
+                let texture = screenshot::target(&self.device, format, width, height);
+                let view = texture.create_view(&Default::default());
+                offscreen(&mut encoder, &view, pipeline, inputs);
+                texture
+            }
+            (Some((crt, (pipeline, inputs))), _) => {
                 let width = window[2].round().max(1.0) as u32;
                 let height = window[3].round().max(1.0) as u32;
                 let settings = crate::crt::Uniforms::new(
@@ -1414,7 +1546,7 @@ impl Presenter {
                 offscreen(&mut encoder, &view, pipeline, inputs);
                 texture
             }
-            None => {
+            (None, None) => {
                 let (width, height) = screenshot::plain_size(visible_height, picture.shape(mode))?;
                 let mut settings = uniforms(
                     mode,
@@ -1695,6 +1827,17 @@ impl Presenter {
             }
         }
         let field = (self.field ^ u32::from(picture.bottom_field_first)) as f32;
+        // Resampling other than nearest neighbour has its own passes. The
+        // CRT filter draws its own picture, and HDR stays untouched.
+        let resample = picture
+            .resample
+            .active()
+            .filter(|_| !hdr && crt_settings.is_none())
+            .map(|_| picture.resample);
+        if resample.is_none() {
+            self.resample.release();
+        }
+        let resampling = resample.is_some() && mode.is_some() && video_bind.is_some();
         let mut shot_input = None;
         if let (Some(mode), Some(_)) = (mode, video_bind) {
             let color = self.observed_color.as_deref().unwrap_or(&mode.color);
@@ -1746,6 +1889,35 @@ impl Presenter {
                     true,
                 );
                 uniforms.field[1] = field;
+            } else if let Some(resample) = resample {
+                let decoded = resample.grid(visible_width, visible_height);
+                let output = (uniforms.rect[2] as u32, uniforms.rect[3] as u32);
+                let settings = resample_pass::Settings::new(
+                    uniforms.rect,
+                    resample,
+                    self.config.format.is_srgb(),
+                );
+                self.resample.prepare(
+                    &self.device,
+                    &self.queue,
+                    resample,
+                    decoded,
+                    output,
+                    &settings,
+                );
+                // The decode pass fills a texture at the size the method
+                // reads, gamma encoded as the console sent it.
+                uniforms = self::uniforms(
+                    mode,
+                    color,
+                    decoded.0,
+                    decoded.1,
+                    Scaling::Stretch,
+                    &picture,
+                    false,
+                );
+                uniforms.field[1] = field;
+                uniforms.field[2] = sharpen;
             }
             self.queue
                 .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
@@ -1755,7 +1927,17 @@ impl Presenter {
         {
             self.crt.encode(&mut encoder, bind);
         }
+        // Without the rolling scan every draw takes the current frame, so
+        // the resampling passes run each time.
+        if resampling && let Some(bind) = video_bind {
+            self.resample.encode(&mut encoder, bind);
+        }
         let crt_draw = crt.and(self.crt.draw());
+        let resample_draw = if resampling {
+            self.resample.draw()
+        } else {
+            None
+        };
         {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("video and control surface"),
@@ -1770,7 +1952,7 @@ impl Presenter {
                 })],
                 ..Default::default()
             });
-            if let Some((pipeline, inputs)) = crt_draw {
+            if let Some((pipeline, inputs)) = crt_draw.or(resample_draw) {
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, inputs, &[]);
                 pass.draw(0..3, 0..1);
@@ -2119,6 +2301,7 @@ fn video_bind_group(
 
 mod crt_pass;
 mod performance;
+mod resample_pass;
 mod screenshot;
 
 #[cfg(test)]

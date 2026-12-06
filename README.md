@@ -16,7 +16,7 @@ PlayPort is an open-source player for capture cards. It shows a console, or any 
 
 ## 🌟 Features
 
-- **Preview:** the picture fills the window or the screen with **Fit**, **Stretch**, **1:1 pixels** or **Integer scale**, and reconnects on its own when the input drops.
+- **Preview:** the picture fills the window or the screen with **Fit**, **Stretch**, **1:1 pixels** or **Integer scale**, resampled with sharp nearest-neighbor pixels by default or with bilinear, bicubic, Lanczos, xBRZ, ScaleFX or AMD FSR 1, and reconnects on its own when the input drops.
 - **Picture:** forced aspect ratios such as 4:3 and 8:7, overscan crop, deinterlacing for 480i games, and brightness, contrast, saturation and gamma.
 - **Filters:** a CRT simulation with arcade, tube TV and studio monitor looks, composite and S-Video signals and a rolling scan, and **Sharpen** for HD consoles.
 - **Audio:** monitoring through any output, with volume, mute and a delay to line the sound up with the picture.
@@ -60,4 +60,4 @@ cargo run --release --locked -- --synthetic nv12 --seconds 20 --report synthetic
 
 Found a bug or have an idea? [Open an issue](https://github.com/coelhomarcus/playport/issues). Commits follow Conventional Commits in English.
 
-The interface uses the [Inter](https://rsms.me/inter/) font under the [SIL Open Font License](assets/fonts/Inter-OFL.txt). The CRT filter is written from the ideas in Timothy Lottes' public domain CRT shader, and its rolling scan follows the Blur Busters CRT Beam Simulator by Mark Rejhon and Timothy Lottes.
+The interface uses the [Inter](https://rsms.me/inter/) font under the [SIL Open Font License](assets/fonts/Inter-OFL.txt). The CRT filter is written from the ideas in Timothy Lottes' public domain CRT shader, and its rolling scan follows the Blur Busters CRT Beam Simulator by Mark Rejhon and Timothy Lottes. xBRZ is written from Zenju's published algorithm. ScaleFX is ported from the shaders by Sp00kyFox and FSR 1 from AMD FidelityFX Super Resolution 1.0, both under the MIT license.

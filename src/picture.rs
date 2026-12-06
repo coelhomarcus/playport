@@ -1,5 +1,6 @@
 //! Picture settings applied while decoding: aspect ratio, overscan crop,
-//! color adjustments and deinterlacing.
+//! color adjustments and deinterlacing, and how the picture is resampled to
+//! the window.
 
 use serde::{Deserialize, Serialize};
 
@@ -18,6 +19,9 @@ pub struct Picture {
     /// Shows the bottom field first when bobbing.
     #[serde(default)]
     pub bottom_field_first: bool,
+    /// How the picture is resampled to its size in the window.
+    #[serde(default)]
+    pub resample: crate::resample::Resample,
 }
 
 /// The shape of the displayed picture.
