@@ -1531,7 +1531,21 @@ impl Presenter {
             self.context.set_zoom_factor(zoom);
         }
         let perf = self.performance.summary(Instant::now(), metrics);
-        let ui_input = self.ui.take_egui_input(&self.window);
+        let mut ui_input = self.ui.take_egui_input(&self.window);
+        // Without the Windows caption, PlayPort draws its own title bar over
+        // the home screen and the menu, and keeps the borders resizable.
+        let chrome = !self.window.is_decorated() && self.window.fullscreen().is_none();
+        let title_bar = chrome && (showing_setup || *controls.menu_open);
+        let chrome_scale = 1.0 / zoom;
+        ui_input.safe_area_insets = Some(egui::SafeAreaInsets(egui::epaint::MarginF32 {
+            top: if title_bar {
+                crate::titlebar::HEIGHT * chrome_scale
+            } else {
+                0.0
+            },
+            ..Default::default()
+        }));
+        let mut close = false;
         let mut overlay = OverlayOutput::default();
         let mut output = self.context.run_ui(ui_input, |ui| {
             if let Some(setup) = controls.setup.as_deref_mut() {
@@ -1547,7 +1561,13 @@ impl Presenter {
             if let Some((title, detail, ok)) = controls.toast.filter(|_| !showing_setup) {
                 crate::overlay::toast(ui.ctx(), title, detail, ok);
             }
+            if title_bar {
+                close = crate::titlebar::bar(ui.ctx(), &self.window, "PlayPort", chrome_scale);
+            }
         });
+        if close {
+            let _ = self.proxy.send_event(crate::Event::Close);
+        }
         self.ui_repaint_at = output
             .viewport_output
             .get(&egui::ViewportId::ROOT)

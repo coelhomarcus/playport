@@ -38,6 +38,7 @@ mod present;
 mod preview_pointer;
 mod setup;
 mod signal;
+mod titlebar;
 mod ui;
 mod video;
 
@@ -88,6 +89,8 @@ enum Event {
     SetupAudio(u64, setup::AudioCatalog),
     /// A video capture device was connected or removed.
     DevicesChanged,
+    /// The title bar's close button was clicked.
+    Close,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1198,15 +1201,27 @@ impl ApplicationHandler<Event> for App {
         if self.presenter.is_some() {
             return;
         }
-        use winit::{platform::windows::IconExtWindows, window::Icon};
+        use winit::{
+            platform::windows::{IconExtWindows, WindowAttributesExtWindows},
+            window::Icon,
+        };
 
+        // Windows with the menu draw their own title bar. HDR and measurement
+        // windows, which have no menu, keep the system one.
         let attributes = Window::default_attributes()
+            .with_decorations(!self.preview_menu_enabled)
+            .with_undecorated_shadow(true)
             .with_title(self.window_title())
             .with_inner_size(LogicalSize::new(1100, 690))
             .with_min_inner_size(LogicalSize::new(340, 240))
             .with_window_icon(Icon::from_resource(1, None).ok());
         let result = event_loop
             .create_window(attributes)
+            .inspect(|window| {
+                if !window.is_decorated() {
+                    titlebar::take_hit_testing(window);
+                }
+            })
             .map(Arc::new)
             .map_err(anyhow::Error::from)
             .and_then(|window| {
@@ -1252,6 +1267,7 @@ impl ApplicationHandler<Event> for App {
                     }
                 }
             }
+            Event::Close => event_loop.exit(),
             Event::DevicesChanged => {
                 // One device brings several interfaces, and its driver may
                 // still be starting, so wait for the burst to settle.
