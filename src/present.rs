@@ -1170,6 +1170,9 @@ impl Presenter {
         let surface = instance.create_surface(window.clone())?;
         let adapter = instance
             .request_adapter(&RequestAdapterOptions {
+                // On laptops with two GPUs, prefer the discrete one, which keeps
+                // the CRT filter and HDR paths fast.
+                power_preference: PowerPreference::HighPerformance,
                 compatible_surface: Some(&surface),
                 ..Default::default()
             })
