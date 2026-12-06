@@ -637,7 +637,7 @@ fn tool_content(
     perf: &performance::Summary,
     pinned: bool,
 ) -> bool {
-    use crate::overlay::{gap, key_row, note, row, section, section_action, toggle_row, volume};
+    use crate::overlay::{gap, note, section, section_action, toggle_row, volume};
     let lang = *controls.language;
     let mut crop_guide = false;
     match tool {
@@ -685,40 +685,10 @@ fn tool_content(
                 ),
             }
         }
-        Tool::Signal => {
-            let report = crate::setup::signal_report(&controls.session, mode, lang);
-            section(ui, lang.text("Input", "Entrada"));
-            row(ui, lang.text("Status", "Estado"), &report.status);
-            if let Some(reason) = report.reason {
-                note(ui, reason, ui::WARN);
-            }
-            for (label, value) in &report.rows {
-                row(ui, label, value);
-            }
-            if let Some(audio) = &report.audio {
-                gap(ui);
-                section(ui, lang.text("Audio", "Áudio"));
-                row(ui, lang.text("Status", "Estado"), audio);
-            }
-            if let Some(message) = &report.profile {
-                note(ui, message, ui::WARN);
-            }
-        }
+        Tool::Signal => crate::setup::signal_details(ui, &controls.session, mode, lang),
         Tool::Performance => performance_content(ui, perf, mode, display_rate, lang, pinned),
         Tool::Shortcuts => {
-            for (group, (name, keys)) in
-                crate::setup::shortcut_groups(controls.session.alternate_audio, lang)
-                    .into_iter()
-                    .enumerate()
-            {
-                if group > 0 {
-                    gap(ui);
-                }
-                section(ui, name);
-                for (key, label) in keys {
-                    key_row(ui, key, label);
-                }
-            }
+            crate::setup::shortcuts(ui, controls.session.alternate_audio, lang);
         }
     }
     crop_guide

@@ -361,7 +361,7 @@ impl Setup {
         pages
     }
 
-    /// The selected input and mode, for the footer.
+    /// The selected input and mode, for the header.
     fn video_summary(&self, lang: Language) -> (String, String, bool) {
         let Some(catalog) = &self.catalog else {
             return (
@@ -403,7 +403,7 @@ impl Setup {
         (device.name.clone(), detail, true)
     }
 
-    /// The monitoring route, for the footer.
+    /// The monitoring route, for the header.
     fn audio_summary(&self, lang: Language) -> (String, String, bool) {
         if !self.use_audio {
             return (
@@ -432,7 +432,43 @@ impl Setup {
         )
     }
 
+    /// What the header says about the selection: a title, details, a
+    /// status and whether it is ready.
+    fn header_status(&self, lang: Language) -> (String, String, &'static str, bool) {
+        let video = self.video_summary(lang);
+        let audio = self.audio_summary(lang);
+        let details = [video.1.as_str(), audio.0.as_str()]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let (status, ready) = if self.selection().is_some() {
+            let status = if self.allow_cancel {
+                lang.text("Ready to apply", "Pronto para aplicar")
+            } else {
+                lang.text("Ready to open", "Pronto para abrir")
+            };
+            (status, true)
+        } else if self.catalog.is_none() {
+            (
+                lang.text("Looking for devices…", "Buscando dispositivos…"),
+                false,
+            )
+        } else {
+            (
+                lang.text(
+                    "Choose an input and a mode",
+                    "Escolha uma entrada e um modo",
+                ),
+                false,
+            )
+        };
+        (video.0, details, status, ready)
+    }
+
     /// Draws the home screen and returns whether the language should switch.
+    /// It is laid out as the pause menu: a header, the current page as a
+    /// tool window and a bar of pages and actions at the bottom.
     pub fn draw(
         &mut self,
         root: &mut egui::Ui,
@@ -440,106 +476,116 @@ impl Setup {
         mode: Option<&Mode>,
         lang: Language,
     ) -> bool {
-        let pages = self.pages();
-        let nav: Vec<_> = pages.iter().map(|page| page.entry(lang)).collect();
-        let mut index = pages
-            .iter()
-            .position(|page| *page == self.page)
-            .unwrap_or(0);
-        let layout = crate::ui::setup_shell(root, lang, &nav, &mut index);
-        self.page = pages[index];
-        let (title, lead) = self.page.heading(lang);
-        crate::ui::page(root, layout.content, title, lead, |ui| {
-            if let Some(message) = &self.message {
-                crate::ui::banner(ui, &lang.status(message), true);
-            }
-            match self.page {
-                SetupPage::Video => self.draw_video(ui, lang),
-                SetupPage::Audio => self.draw_audio(ui, lang),
-                SetupPage::Startup => {
-                    crate::ui::toggle_row(
-                        ui,
-                        &mut self.auto_open,
-                        lang.text(
-                            "Reopen this preview at startup",
-                            "Reabrir esta prévia ao iniciar",
-                        ),
-                        Some(lang.text(
-                            "Uses the saved profile. Start with --setup to skip it.",
-                            "Usa o perfil salvo. Inicie com --setup para pular.",
-                        )),
-                    );
-                    #[cfg(target_os = "windows")]
-                    {
-                        crate::ui::section(ui, lang.text("Diagnostics", "Diagnóstico"));
-                        crate::diagnostics::controls(ui, lang);
-                    }
-                }
-                SetupPage::Shortcuts => shortcuts(ui, session.alternate_audio, lang),
-                SetupPage::Signal => signal_details(ui, session, mode, lang),
-            }
-        });
-        let selection = self.selection();
-        let video = self.video_summary(lang);
-        let audio = self.audio_summary(lang);
-        let compact = layout.footer.width() < 560.0;
-        crate::ui::footer(
+        use crate::overlay;
+        let screen = root.ctx().content_rect();
+        root.painter().rect_filled(screen, 0.0, crate::ui::BG);
+
+        let (title, details, status, ready) = self.header_status(lang);
+        let header = overlay::home_header(
             root,
-            layout.footer,
-            &[
-                crate::ui::Summary {
-                    icon: crate::ui::Icon::Video,
-                    title: &video.0,
-                    detail: &video.1,
-                    active: video.2,
-                },
-                crate::ui::Summary {
-                    icon: crate::ui::Icon::Audio,
-                    title: &audio.0,
-                    detail: &audio.1,
-                    active: audio.2,
-                },
-            ],
-            |ui| {
-                let action = if self.allow_cancel {
+            &overlay::HomeHeader {
+                version: concat!("v", env!("CARGO_PKG_VERSION")),
+                caption: lang.text("Home screen", "Tela inicial"),
+                title: &title,
+                details: &details,
+                status,
+                healthy: ready,
+                back: self
+                    .allow_cancel
+                    .then(|| (lang.text("Back to preview", "Voltar à prévia"), "Esc")),
+                languages: [("PT", "Português"), ("EN", "English")],
+                language: usize::from(lang == Language::English),
+            },
+        );
+        if header.close {
+            self.cancel = true;
+        }
+
+        let pages = self.pages();
+        let tools: Vec<_> = pages
+            .iter()
+            .map(|page| {
+                let (icon, label) = page.entry(lang);
+                overlay::Tool {
+                    icon,
+                    label,
+                    active: *page == self.page,
+                }
+            })
+            .collect();
+        let selection = self.selection();
+        let bar = overlay::home_bar(
+            root,
+            &overlay::HomeBar {
+                pages: &tools,
+                refresh: lang.text("Refresh devices", "Atualizar dispositivos"),
+                can_refresh: self.catalog.is_some(),
+                primary: if self.allow_cancel {
                     lang.text("Apply changes", "Aplicar alterações")
                 } else {
                     lang.text("Open preview", "Abrir prévia")
-                };
-                if ui
-                    .add_enabled(selection.is_some(), crate::ui::primary(action))
-                    .clicked()
-                {
-                    self.start = selection.clone();
-                }
-                if self.allow_cancel {
-                    let back = if compact {
-                        lang.text("Back", "Voltar")
-                    } else {
-                        lang.text("Back to preview", "Voltar à prévia")
-                    };
-                    if ui
-                        .add(crate::ui::keyed(crate::ui::secondary(back), "Esc", false))
-                        .clicked()
-                    {
-                        self.cancel = true;
-                    }
-                }
-                if ui
-                    .add_enabled_ui(self.catalog.is_some(), |ui| {
-                        crate::ui::icon_button(
-                            ui,
-                            crate::ui::Icon::Refresh,
-                            lang.text("Refresh devices", "Atualizar dispositivos"),
-                        )
-                    })
-                    .inner
-                    .clicked()
-                {
-                    self.refresh = true;
-                }
+                },
+                can_start: selection.is_some(),
             },
         );
+        if let Some(index) = bar.page {
+            self.page = pages[index];
+        }
+        if bar.refresh {
+            self.refresh = true;
+        }
+        if bar.start {
+            self.start = selection;
+        }
+
+        let compact = overlay::is_compact(screen);
+        let margin = if compact { 8.0 } else { 40.0 };
+        let width = (screen.width() - 2.0 * margin).min(680.0);
+        let area = egui::Rect::from_min_max(
+            egui::pos2(screen.center().x - width / 2.0, header.bottom),
+            egui::pos2(
+                screen.center().x + width / 2.0,
+                bar.top - if compact { 10.0 } else { 18.0 },
+            ),
+        );
+        let (icon, _) = self.page.entry(lang);
+        let (title, lead) = self.page.heading(lang);
+        if area.height() > 60.0 {
+            overlay::panel(root, area, icon, title, lead, |ui| {
+                if let Some(message) = &self.message {
+                    overlay::notice(ui, &lang.status(message), true);
+                }
+                match self.page {
+                    SetupPage::Video => self.draw_video(ui, lang),
+                    SetupPage::Audio => self.draw_audio(ui, lang),
+                    SetupPage::Startup => {
+                        overlay::toggle_row(
+                            ui,
+                            &mut self.auto_open,
+                            lang.text(
+                                "Reopen this preview at startup",
+                                "Reabrir esta prévia ao iniciar",
+                            ),
+                            Some(lang.text(
+                                "Uses the saved profile. Start with --setup to skip it.",
+                                "Usa o perfil salvo. Inicie com --setup para pular.",
+                            )),
+                        );
+                        #[cfg(target_os = "windows")]
+                        {
+                            overlay::gap(ui);
+                            overlay::section(ui, lang.text("Diagnostics", "Diagnóstico"));
+                            ui.add_space(4.0);
+                            ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                            crate::diagnostics::controls(ui, lang);
+                        }
+                    }
+                    SetupPage::Shortcuts => shortcuts(ui, session.alternate_audio, lang),
+                    SetupPage::Signal => signal_details(ui, session, mode, lang),
+                }
+            });
+        }
+
         let popup_open = egui::Popup::is_any_open(root.ctx());
         if self.allow_cancel
             && !popup_open
@@ -548,22 +594,32 @@ impl Setup {
         {
             self.cancel = true;
         }
-        layout.switch_language
+        header.switch_language
     }
 
     fn draw_video(&mut self, ui: &mut egui::Ui, lang: Language) {
+        use crate::overlay;
         let Some(catalog) = &self.catalog else {
+            ui.add_space(10.0);
             ui.horizontal(|ui| {
+                ui.add_space(10.0);
                 ui.spinner();
-                ui.label(lang.text("Looking for devices…", "Buscando dispositivos…"));
+                ui.label(
+                    crate::ui::text(
+                        lang.text("Looking for devices…", "Buscando dispositivos…"),
+                        14.0,
+                        450.0,
+                    )
+                    .color(crate::ui::SOFT),
+                );
             });
             return;
         };
         for message in &catalog.messages {
-            crate::ui::banner(ui, &lang.status(message), true);
+            overlay::notice(ui, &lang.status(message), true);
         }
         if catalog.video.is_empty() {
-            crate::ui::banner(
+            overlay::notice(
                 ui,
                 lang.text(
                     "Connect a capture device, then refresh.",
@@ -573,7 +629,7 @@ impl Setup {
             );
             return;
         }
-        crate::ui::section(ui, lang.text("Capture device", "Dispositivo de captura"));
+        overlay::section(ui, lang.text("Capture device", "Dispositivo de captura"));
         let previous = self.video_id.clone();
         for device in &catalog.video {
             let count = device
@@ -588,7 +644,7 @@ impl Setup {
                 (count, Language::English) => format!("{count} modes"),
                 (count, Language::Portuguese) => format!("{count} modos"),
             };
-            if crate::ui::choice_row(
+            if overlay::option_row(
                 ui,
                 device.id == self.video_id,
                 crate::ui::Icon::Video,
@@ -608,6 +664,7 @@ impl Setup {
             .iter()
             .find(|device| device.id == self.video_id)
         {
+            overlay::gap(ui);
             choose_mode(
                 ui,
                 device,
@@ -619,7 +676,8 @@ impl Setup {
     }
 
     fn draw_audio(&mut self, ui: &mut egui::Ui, lang: Language) {
-        crate::ui::toggle_row(
+        use crate::overlay;
+        overlay::toggle_row(
             ui,
             &mut self.use_audio,
             lang.text("Monitor audio", "Monitorar áudio"),
@@ -628,55 +686,69 @@ impl Setup {
                 "Reproduz o áudio da captura em uma saída.",
             )),
         );
-        if self.use_audio
-            && let Some(audio) = self
-                .catalog
-                .as_ref()
-                .and_then(|catalog| catalog.audio.as_ref())
+        if !self.use_audio {
+            return;
+        }
+        if let Some(audio) = self
+            .catalog
+            .as_ref()
+            .and_then(|catalog| catalog.audio.as_ref())
         {
             for message in &audio.messages {
-                crate::ui::banner(ui, &lang.status(message), true);
+                overlay::notice(ui, &lang.status(message), true);
             }
-            crate::ui::section(ui, lang.text("Audio input", "Entrada de áudio"));
+            fn named(list: &[(String, String)], lang: Language) -> Vec<(&str, &str)> {
+                list.iter()
+                    .map(|(id, label)| {
+                        let label = if id == "default" {
+                            lang.text("System default", "Padrão do sistema")
+                        } else {
+                            label.as_str()
+                        };
+                        (id.as_str(), label)
+                    })
+                    .collect()
+            }
+            overlay::gap(ui);
+            overlay::section(ui, lang.text("Audio input", "Entrada de áudio"));
             choose(
                 ui,
                 lang,
                 "setup input",
                 &mut self.input_id,
-                audio.inputs.iter().map(|(id, label)| {
-                    let label = if id == "default" {
-                        lang.text("System default", "Padrão do sistema")
-                    } else {
-                        label
-                    };
-                    (id.as_str(), label)
-                }),
+                named(&audio.inputs, lang).into_iter(),
             );
-            crate::ui::section(ui, lang.text("Audio output", "Saída de áudio"));
+            overlay::gap(ui);
+            overlay::section(ui, lang.text("Audio output", "Saída de áudio"));
             choose(
                 ui,
                 lang,
                 "setup output",
                 &mut self.output_id,
-                audio.outputs.iter().map(|(id, label)| {
-                    let label = if id == "default" {
-                        lang.text("System default", "Padrão do sistema")
-                    } else {
-                        label
-                    };
-                    (id.as_str(), label)
-                }),
+                named(&audio.outputs, lang).into_iter(),
             );
-        } else if self.use_audio {
-            ui.weak(lang.text(
-                "Looking for audio devices…",
-                "Buscando dispositivos de áudio…",
-            ));
+        } else {
+            overlay::note(
+                ui,
+                lang.text(
+                    "Looking for audio devices…",
+                    "Buscando dispositivos de áudio…",
+                ),
+                crate::ui::SOFT,
+            );
         }
-        if self.use_audio {
-            crate::ui::section(ui, lang.text("Level", "Nível"));
-            crate::ui::draw_mix(ui, &mut self.mix, lang);
-        }
+        overlay::gap(ui);
+        overlay::section(ui, lang.text("Level", "Nível"));
+        overlay::volume(ui, &mut self.mix, lang.text("Volume", "Volume"));
+        overlay::toggle_row(
+            ui,
+            &mut self.mix.muted,
+            lang.text("Mute", "Mudo"),
+            Some(lang.text(
+                "Keeps the audio session open · M",
+                "Mantém a sessão de áudio aberta · M",
+            )),
+        );
     }
 }
 
@@ -740,26 +812,30 @@ pub(crate) fn signal_report<'a>(
     }
 }
 
+/// The Signal view, shared by the home screen and the pause menu.
 pub(crate) fn signal_details(
     ui: &mut egui::Ui,
     session: &SessionInfo<'_>,
     mode: Option<&Mode>,
     lang: Language,
 ) {
+    use crate::overlay::{gap, note, row, section};
     let report = signal_report(session, mode, lang);
-    crate::ui::banner(ui, &report.status, !report.healthy);
+    section(ui, lang.text("Input", "Entrada"));
+    row(ui, lang.text("Status", "Estado"), &report.status);
     if let Some(reason) = report.reason {
-        ui.add(egui::Label::new(egui::RichText::new(reason).weak()).wrap());
+        note(ui, reason, crate::ui::WARN);
     }
     for (label, value) in &report.rows {
-        crate::ui::info_row(ui, label, value);
+        row(ui, label, value);
     }
     if let Some(audio) = &report.audio {
-        crate::ui::section(ui, lang.text("Audio", "Áudio"));
-        crate::ui::info_row(ui, lang.text("Status", "Estado"), audio);
+        gap(ui);
+        section(ui, lang.text("Audio", "Áudio"));
+        row(ui, lang.text("Status", "Estado"), audio);
     }
     if let Some(message) = &report.profile {
-        crate::ui::banner(ui, message, true);
+        note(ui, message, crate::ui::WARN);
     }
 }
 
@@ -805,11 +881,19 @@ pub(crate) fn shortcut_groups(
     ]
 }
 
+/// The Shortcuts view, shared by the home screen and the pause menu.
 pub(crate) fn shortcuts(ui: &mut egui::Ui, alternate_audio: bool, lang: Language) {
-    for (group, keys) in shortcut_groups(alternate_audio, lang) {
-        crate::ui::section(ui, group);
+    use crate::overlay::{gap, key_row, section};
+    for (index, (group, keys)) in shortcut_groups(alternate_audio, lang)
+        .into_iter()
+        .enumerate()
+    {
+        if index > 0 {
+            gap(ui);
+        }
+        section(ui, group);
         for (key, label) in keys {
-            crate::ui::key_row(ui, key, label);
+            key_row(ui, key, label);
         }
     }
 }
@@ -827,7 +911,11 @@ fn choose_mode(
         .filter(|mode| mode.color.hdr_transfer().is_none())
         .collect();
     if modes.is_empty() {
-        ui.weak(lang.text("No SDR mode available.", "Nenhum modo SDR disponível."));
+        crate::overlay::note(
+            ui,
+            lang.text("No SDR mode available.", "Nenhum modo SDR disponível."),
+            crate::ui::SOFT,
+        );
         return;
     }
     let mut current = modes
@@ -837,6 +925,7 @@ fn choose_mode(
     if new_device {
         current = Some(modes[0]);
     }
+    ui.spacing_mut().item_spacing.x = 12.0;
     ui.columns(2, |columns| {
         let mut sizes: Vec<_> = modes.iter().map(|m| (m.width, m.height)).collect();
         sizes.sort_unstable_by(|a, b| b.cmp(a));
@@ -845,7 +934,7 @@ fn choose_mode(
             .into_iter()
             .map(|size| (size, format!("{} × {}", size.0, size.1)))
             .collect();
-        crate::ui::section(&mut columns[0], lang.text("Resolution", "Resolução"));
+        crate::overlay::section(&mut columns[0], lang.text("Resolution", "Resolução"));
         if let Some(size) = picker(
             &mut columns[0],
             lang,
@@ -874,7 +963,7 @@ fn choose_mode(
             .into_iter()
             .map(|r| (r, rate_label(r, lang)))
             .collect();
-        crate::ui::section(&mut columns[1], lang.text("Frame rate", "Taxa de quadros"));
+        crate::overlay::section(&mut columns[1], lang.text("Frame rate", "Taxa de quadros"));
         if let Some(rate) = picker(
             &mut columns[1],
             lang,
@@ -891,21 +980,16 @@ fn choose_mode(
         .copied()
         .filter(|m| (m.width, m.height, m.rate) == (mode.width, mode.height, mode.rate))
         .collect();
-    egui::CollapsingHeader::new(lang.text("Advanced format", "Formato avançado"))
-        .icon(|ui, openness, response| {
-            let color = if response.hovered() {
-                crate::ui::TEXT
-            } else {
-                crate::ui::SOFT
-            };
-            crate::ui::paint_chevron(ui.painter(), response.rect.center(), openness, color);
-        })
-        .show(ui, |ui| {
-            let labels: Vec<_> = variants.iter().map(|m| format_label(m, lang)).collect();
-            if labels.len() == 1 {
-                ui.label(&labels[0]);
-                return;
-            }
+    crate::overlay::gap(ui);
+    if crate::overlay::disclosure(
+        ui,
+        "advanced format",
+        lang.text("Advanced format", "Formato avançado"),
+    ) {
+        let labels: Vec<_> = variants.iter().map(|m| format_label(m, lang)).collect();
+        if let [label] = labels.as_slice() {
+            crate::overlay::fixed_field(ui, label);
+        } else {
             let index = variants.iter().position(|m| std::ptr::eq(*m, mode));
             if let Some(i) = picker(
                 ui,
@@ -916,7 +1000,8 @@ fn choose_mode(
             ) {
                 current = Some(variants[i]);
             }
-        });
+        }
+    }
     *key = profile_mode_key(current.unwrap());
 }
 
@@ -1029,6 +1114,8 @@ fn choose<'a>(
     }
 }
 
+/// A dropdown of choices in the pause menu's style. Long lists get a
+/// filter. Returns the newly picked choice.
 fn picker<'a, T: Copy>(
     ui: &mut egui::Ui,
     lang: Language,
@@ -1041,17 +1128,7 @@ fn picker<'a, T: Copy>(
         && first_two.next().is_none()
         && selected.as_ref().is_some_and(|s| s == &id)
     {
-        // A single option reads as a fixed field rather than a menu.
-        egui::Frame::new()
-            .stroke(egui::Stroke::new(1.0, crate::ui::LINE))
-            .corner_radius(10)
-            .inner_margin(egui::Margin::symmetric(14, 9))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.add(egui::Label::new(label).truncate());
-            })
-            .response
-            .on_hover_text(label);
+        crate::overlay::fixed_field(ui, label);
         return None;
     }
     let caption = choices
@@ -1065,25 +1142,21 @@ fn picker<'a, T: Copy>(
             },
             |(_, label)| label,
         );
+    let popup_id = ui.make_persistent_id(("picker", salt));
     let filter_id = ui.make_persistent_id(("filter", salt));
+    let response = crate::overlay::field(ui, popup_id, caption);
+    let width = response.rect.width();
     let mut picked = None;
-    let width = ui.available_width();
-    let response = egui::ComboBox::from_id_salt(salt)
+    let shown = egui::Popup::from_toggle_button_response(&response)
+        .id(popup_id)
         .width(width)
-        .truncate()
+        .gap(4.0)
+        .align(egui::RectAlign::BOTTOM_START)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .selected_text(caption)
-        .icon(|ui, rect, visuals, open| {
-            crate::ui::paint_chevron(
-                ui.painter(),
-                rect.center(),
-                if open { 0.0 } else { 1.0 },
-                visuals.fg_stroke.color,
-            );
-        })
-        .show_ui(ui, |ui| {
-            ui.set_width((width - 20.0).max(1.0));
-            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+        .frame(crate::overlay::popup_frame())
+        .show(|ui| {
+            ui.set_width(width - 8.0);
+            ui.spacing_mut().item_spacing.y = 2.0;
             let mut filter = String::new();
             if choices.clone().take(9).count() > 8 {
                 filter = ui
@@ -1092,36 +1165,41 @@ fn picker<'a, T: Copy>(
                 ui.add(
                     egui::TextEdit::singleline(&mut filter)
                         .hint_text(lang.text("Filter options…", "Filtrar opções…"))
+                        .margin(egui::vec2(10.0, 8.0))
                         .desired_width(ui.available_width()),
                 );
+                ui.add_space(2.0);
                 ui.data_mut(|data| data.insert_temp(filter_id, filter.clone()));
                 filter = filter.to_lowercase();
             }
-            let mut any = false;
-            for (id, label) in choices
-                .filter(|(_, label)| filter.is_empty() || label.to_lowercase().contains(&filter))
-            {
-                any = true;
-                // The whole row selects, not just the label.
-                let row =
-                    egui::Button::selectable(selected.as_ref().is_some_and(|s| s == &id), label)
-                        .min_size(egui::vec2(
-                            ui.available_width(),
-                            ui.spacing().interact_size.y,
-                        ));
-                if ui.add(row).clicked() {
-                    picked = Some(id);
-                    ui.close();
-                }
-            }
-            if !any {
-                ui.weak(lang.text("No matching options", "Nenhuma opção encontrada"));
-            }
+            egui::ScrollArea::vertical()
+                .max_height(320.0)
+                .show(ui, |ui| {
+                    ui.spacing_mut().scroll = crate::overlay::scroll_style();
+                    let mut any = false;
+                    for (id, label) in choices.filter(|(_, label)| {
+                        filter.is_empty() || label.to_lowercase().contains(&filter)
+                    }) {
+                        any = true;
+                        let active = selected.as_ref().is_some_and(|s| s == &id);
+                        if crate::overlay::list_option(ui, label, active).clicked() {
+                            picked = Some(id);
+                            ui.close();
+                        }
+                    }
+                    if !any {
+                        crate::overlay::note(
+                            ui,
+                            lang.text("No matching options", "Nenhuma opção encontrada"),
+                            crate::ui::MUTED,
+                        );
+                    }
+                });
         });
-    if response.inner.is_none() {
+    if shown.is_none() {
         ui.data_mut(|data| data.remove::<String>(filter_id));
     }
-    response.response.on_hover_text(caption);
+    response.on_hover_text(caption);
     picked
 }
 
@@ -1229,6 +1307,90 @@ mod tests {
                 ..profile
             }
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_resolution_is_picked_from_its_list() -> Result<()> {
+        let mode = |width, height| Mode {
+            width,
+            height,
+            packing: Packing::Nv12,
+            rate: Rate::new(60, 1).unwrap(),
+            color: Color::default(),
+            pixel_aspect: None,
+        };
+        let catalog = Catalog {
+            video: vec![DeviceModes {
+                id: "capture".into(),
+                name: "Capture".into(),
+                modes: vec![mode(1920, 1080), mode(1280, 720)],
+            }],
+            audio: None,
+            messages: vec![],
+        };
+        let mut setup = Setup::new(None, None);
+        setup.restore(catalog, false);
+        let session = SessionInfo {
+            source: None,
+            signal: Default::default(),
+            recovering: false,
+            invalid_reason: None,
+            ten_bit_output: false,
+            audio_status: "",
+            profile_status: None,
+            alternate_audio: false,
+        };
+        let ctx = egui::Context::default();
+        crate::ui::configure(&ctx);
+        let frame = |setup: &mut Setup, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1100., 690.),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |root| {
+                setup.draw(root, &session, None, Language::English);
+            });
+            out.textures_delta.clear();
+            out.shapes
+        };
+        let click = |setup: &mut Setup, label: &str, last: bool| {
+            frame(setup, vec![]);
+            let shapes = frame(setup, vec![]);
+            let pos = shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        Some(text.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .reduce(|first, other| if last { other } else { first })
+                .unwrap_or_else(|| panic!("missing {label}"));
+            frame(setup, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(
+                    setup,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    }],
+                );
+            }
+        };
+        let key = |setup: &Setup| setup.selection().map(|(profile, _)| profile.video_mode);
+        assert_eq!(key(&setup), Some(profile_mode_key(&mode(1920, 1080))));
+        // The field shows the current size; the list repeats it, then the other.
+        click(&mut setup, "1920 × 1080", false);
+        click(&mut setup, "1280 × 720", true);
+        assert_eq!(key(&setup), Some(profile_mode_key(&mode(1280, 720))));
+        assert!(!egui::Popup::is_any_open(&ctx));
         Ok(())
     }
 
