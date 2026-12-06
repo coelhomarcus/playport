@@ -1593,7 +1593,14 @@ impl ApplicationHandler<Event> for App {
 
         // Windows with the menu draw their own title bar. HDR and measurement
         // windows, which have no menu, keep the system one.
-        let size = LogicalSize::new(1100, 690);
+        // The picture area opens at 16:9, the shape of most displays, with
+        // PlayPort's own title bar above it.
+        let title_bar = if self.preview_menu_enabled {
+            f64::from(titlebar::HEIGHT)
+        } else {
+            0.0
+        };
+        let size = LogicalSize::new(1120.0, 630.0 + title_bar);
         let mut attributes = Window::default_attributes()
             .with_decorations(!self.preview_menu_enabled)
             .with_undecorated_shadow(true)
