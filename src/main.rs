@@ -817,7 +817,11 @@ impl App {
         let mut setup = setup::Setup::new(self.active_profile.as_ref(), message);
         setup.allow_cancel = allow_cancel;
         setup.catalog = self.cached_catalog.take();
-        let scan = setup.catalog.is_none();
+        // Inputs may have changed while the preview ran, so a preview's home
+        // screen lists them again. After the first request, an absent catalog
+        // means a scan is still in flight.
+        let scan = (allow_cancel && setup.catalog.is_some())
+            || (setup.catalog.is_none() && self.catalog_request == 0);
         self.setup = Some(setup);
         self.update_title();
         self.menu_open = false;

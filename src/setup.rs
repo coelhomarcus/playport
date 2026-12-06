@@ -1059,10 +1059,14 @@ fn picker<'a, T: Copy>(
                 .filter(|(_, label)| filter.is_empty() || label.to_lowercase().contains(&filter))
             {
                 any = true;
-                if ui
-                    .selectable_label(selected.as_ref().is_some_and(|s| s == &id), label)
-                    .clicked()
-                {
+                // The whole row selects, not just the label.
+                let row =
+                    egui::Button::selectable(selected.as_ref().is_some_and(|s| s == &id), label)
+                        .min_size(egui::vec2(
+                            ui.available_width(),
+                            ui.spacing().interact_size.y,
+                        ));
+                if ui.add(row).clicked() {
                     picked = Some(id);
                     ui.close();
                 }
@@ -1082,6 +1086,107 @@ fn picker<'a, T: Copy>(
 mod tests {
     use super::*;
     use crate::video::{Color, Mode, Rate};
+
+    #[test]
+    fn can_replace_the_selected_capture_device() -> Result<()> {
+        let mode = Mode {
+            width: 1280,
+            height: 720,
+            packing: Packing::Nv12,
+            rate: Rate::new(60, 1)?,
+            color: Color::default(),
+            pixel_aspect: None,
+        };
+        let camera = |name: &str| DeviceModes {
+            id: name.into(),
+            name: name.into(),
+            modes: vec![mode.clone()],
+        };
+        let catalog = |video| Catalog {
+            video,
+            audio: None,
+            messages: vec![],
+        };
+        let mut setup = Setup::new(None, None);
+        setup.restore(catalog(vec![camera("Camera A")]), false);
+        let profile = setup.selection().unwrap().0;
+        let mut setup = Setup::new(Some(&profile), None);
+        setup.allow_cancel = true;
+        setup.restore(catalog(vec![camera("Camera A")]), false);
+
+        let session = SessionInfo {
+            source: Some("Camera A"),
+            signal: Default::default(),
+            recovering: false,
+            invalid_reason: None,
+            ten_bit_output: false,
+            audio_status: "",
+            profile_status: None,
+            alternate_audio: false,
+        };
+        let ctx = egui::Context::default();
+        crate::ui::configure(&ctx);
+        let lang = Language::Portuguese;
+        let frame = |setup: &mut Setup, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1100., 690.),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |root| {
+                setup.draw(root, &session, Some(&mode), lang);
+            });
+            out.textures_delta.clear();
+            out.shapes
+        };
+        let click_at = |setup: &mut Setup, label: &str, offset: f32| {
+            frame(setup, vec![]);
+            let shapes = frame(setup, vec![]);
+            let pos = shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        Some(text.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {label}"))
+                + egui::vec2(offset, 0.0);
+            frame(setup, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(
+                    setup,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    }],
+                );
+            }
+        };
+
+        let click = |setup: &mut Setup, label: &str| click_at(setup, label, 0.0);
+        let mut second = camera("Camera B");
+        second.modes[0].rate = Rate::new(30, 1)?;
+        let second_mode = profile_mode_key(&second.modes[0]);
+        setup.restore(catalog(vec![camera("Camera A"), second]), false);
+        // A click in the row, well beyond the device name, selects it.
+        click_at(&mut setup, "Camera B", 140.0);
+        click(&mut setup, "Aplicar alterações");
+        assert_eq!(
+            setup.start.unwrap().0,
+            Profile {
+                video_device: "Camera B".into(),
+                video_mode: second_mode,
+                ..profile
+            }
+        );
+        Ok(())
+    }
 
     #[test]
     fn profile_round_trips_and_can_be_replaced() -> Result<()> {

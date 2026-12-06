@@ -4,6 +4,25 @@ use super::*;
 use crate::video::{Color as SourceColor, Rate};
 
 #[test]
+fn stretch_fills_the_surface_for_wide_and_tall_windows() -> Result<()> {
+    let mode = Mode {
+        width: 720,
+        height: 480,
+        rate: Rate::new(30, 1)?,
+        packing: Packing::Nv12,
+        color: SourceColor::default(),
+        pixel_aspect: Some((8, 9)),
+    };
+    let picture = Picture::default();
+    let rect = |w, h, scale| uniforms(&mode, &mode.color, w, h, scale, &picture, false).rect;
+    assert_eq!(rect(1920, 1080, Scaling::Stretch), [0., 0., 1920., 1080.]);
+    assert_eq!(rect(341, 689, Scaling::Stretch), [0., 0., 341., 689.]);
+    assert_eq!(rect(1920, 1080, Scaling::Fit), [240., 0., 1440., 1080.]);
+    assert_eq!(rect(640, 360, Scaling::Native), [-40., -60., 720., 480.]);
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires a physical Metal or DX12 adapter"]
 fn gpu_yuv_layout_and_range() -> Result<()> {
     let instance = Instance::new(InstanceDescriptor::new_without_display_handle());
