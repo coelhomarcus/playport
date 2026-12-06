@@ -241,9 +241,7 @@ fn video_mode(media: &IMFMediaType) -> Result<Mode> {
         };
         let scan = media_scan(media);
         ensure!(
-            scan == MFVideoInterlace_Unknown
-                || scan == MFVideoInterlace_Progressive
-                || woven(scan),
+            scan == MFVideoInterlace_Unknown || scan == MFVideoInterlace_Progressive || woven(scan),
             "single-field interlaced scan mode"
         );
         let (width, height) = tuple(media.GetUINT64(&MF_MT_FRAME_SIZE)?);
@@ -483,7 +481,8 @@ pub fn list() -> Result<()> {
                             .unwrap_or_default();
                         outln!(
                             "  {index}  {width}×{height} {}/{} fps · unavailable ({error})",
-                            rate.0, rate.1
+                            rate.0,
+                            rate.1
                         );
                     }
                 },
