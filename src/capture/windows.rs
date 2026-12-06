@@ -128,14 +128,27 @@ fn native_types(reader: &IMFSourceReader) -> impl Iterator<Item = IMFMediaType> 
 
 pub fn catalog(active: Option<&DeviceModes>) -> Result<Vec<DeviceModes>> {
     let _runtime = MediaFoundation::initialize()?;
-    devices()?
+    let devices = devices()?;
+    Ok(devices
         .iter()
-        .map(|device| {
-            let id = device_id(device)?;
-            let name = name(device)?;
+        .enumerate()
+        .filter_map(|(index, device)| {
+            // A device that cannot report its identity is left out instead of
+            // hiding every other input with it.
+            let identity = device_id(device).and_then(|id| Ok((id, name(device)?)));
+            let (id, name) = match identity {
+                Ok(identity) => identity,
+                Err(error) => {
+                    diagnostics::event(
+                        "media-foundation",
+                        format_args!("Skipped video input {index}: {error:#}"),
+                    );
+                    return None;
+                }
+            };
             if let Some(known) = active.filter(|known| known.id == id) {
                 // Probing an already-open camera can fail with exclusive drivers.
-                return Ok(DeviceModes {
+                return Some(DeviceModes {
                     id,
                     name,
                     modes: known.modes.clone(),
@@ -159,9 +172,9 @@ pub fn catalog(active: Option<&DeviceModes>) -> Result<Vec<DeviceModes>> {
                 "media-foundation",
                 format_args!("Video input {name:?} supported_modes={}", modes.len()),
             );
-            Ok(DeviceModes { id, name, modes })
+            Some(DeviceModes { id, name, modes })
         })
-        .collect()
+        .collect())
 }
 
 struct CaptureSource(IMFActivate, IMFMediaSource);
