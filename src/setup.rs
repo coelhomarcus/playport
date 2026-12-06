@@ -1,6 +1,6 @@
 use std::{
     env, fs,
-    io::{ErrorKind, Write},
+    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -14,8 +14,19 @@ use crate::{
     video::{Mode, Packing, Rate},
 };
 
+/// One console's configuration. Profiles from before the library have none
+/// of the fields with defaults and still load.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Profile {
+    /// Tells the profiles of a library apart; the library assigns it.
+    #[serde(default)]
+    pub id: u64,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub icon: crate::profiles::ProfileIcon,
+    #[serde(default)]
+    pub favorite: bool,
     pub video_device: String,
     pub video_mode: String,
     pub audio_input: Option<String>,
@@ -29,14 +40,48 @@ pub struct Profile {
     pub filters: crate::filter::Filters,
     /// The CRT settings of profiles from before filters, read once.
     #[serde(default, rename = "crt", skip_serializing)]
-    legacy_crt: Option<LegacyCrt>,
+    pub(crate) legacy_crt: Option<LegacyCrt>,
     #[serde(default)]
     pub picture: crate::picture::Picture,
+    /// How the picture fills the window.
+    #[serde(default)]
+    pub scaling: crate::present::Scaling,
+    /// Opens the preview in fullscreen.
+    #[serde(default)]
+    pub fullscreen: bool,
+    /// The display the preview opens on; the current one when unset or
+    /// not connected.
+    #[serde(default)]
+    pub monitor: Option<crate::profiles::MonitorRef>,
     pub auto_open: bool,
 }
 
+impl Default for Profile {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            name: String::new(),
+            icon: Default::default(),
+            favorite: false,
+            video_device: String::new(),
+            video_mode: String::new(),
+            audio_input: None,
+            audio_output: None,
+            mix: Default::default(),
+            audio_delay_ms: 0,
+            filters: Default::default(),
+            legacy_crt: None,
+            picture: Default::default(),
+            scaling: Default::default(),
+            fullscreen: false,
+            monitor: None,
+            auto_open: true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-struct LegacyCrt {
+pub(crate) struct LegacyCrt {
     #[serde(flatten)]
     crt: crate::crt::Crt,
     #[serde(default)]
@@ -60,25 +105,23 @@ impl Profile {
         Ok(directory.join("PlayPort/profile.json"))
     }
 
-    pub fn load(path: &Path) -> Result<Option<Self>> {
-        let bytes = match fs::read(path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
-        };
-        let mut profile: Self = serde_json::from_slice(&bytes)?;
-        profile.mix.volume = profile.mix.volume.min(100);
-        if let Some(legacy) = profile.legacy_crt.take()
-            && profile.filters == crate::filter::Filters::default()
+    /// Brings settings read from a file into range and into today's form.
+    pub fn normalize(&mut self) {
+        self.mix.volume = self.mix.volume.min(100);
+        if let Some(legacy) = self.legacy_crt.take()
+            && self.filters == crate::filter::Filters::default()
         {
-            profile.filters =
-                crate::filter::Filters::from_crt(legacy.crt, legacy.plain_screenshots);
+            self.filters = crate::filter::Filters::from_crt(legacy.crt, legacy.plain_screenshots);
         }
-        Ok(Some(profile))
     }
 
-    pub fn save(&self, path: &Path) -> Result<()> {
-        save_json(path, self)
+    /// The name to show: the profile's own, or a placeholder.
+    pub fn display_name(&self, lang: Language) -> &str {
+        if self.name.trim().is_empty() {
+            lang.text("Unnamed profile", "Perfil sem nome")
+        } else {
+            &self.name
+        }
     }
 
     pub fn audio_options(&self) -> Result<Option<audio::Options>> {
@@ -93,6 +136,7 @@ impl Profile {
             exercise: false,
             bypass: false,
             delay_ms: self.audio_delay_ms.min(audio::MAX_DELAY_MS),
+            fallback_output: true,
         }))
     }
 }
@@ -144,7 +188,21 @@ impl Catalog {
     }
 }
 
+impl Catalog {
+    pub fn device(&self, id: &str) -> Option<&DeviceModes> {
+        self.video.iter().find(|device| device.id == id)
+    }
+}
+
 impl AudioCatalog {
+    /// The name of output `id`, if it is connected.
+    pub fn output_name(&self, id: &str) -> Option<&str> {
+        self.outputs
+            .iter()
+            .find(|(entry, _)| entry == id)
+            .map(|(_, name)| name.as_str())
+    }
+
     pub fn load() -> Self {
         let mut messages = Vec::new();
         let mut endpoints = |input| {
@@ -174,6 +232,7 @@ impl AudioCatalog {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SetupPage {
+    Profiles,
     Video,
     Audio,
     Startup,
@@ -187,6 +246,7 @@ impl SetupPage {
     fn entry(self, lang: Language) -> (crate::ui::Icon, &'static str) {
         use crate::ui::Icon;
         match self {
+            Self::Profiles => (Icon::Gamepad, lang.text("Profiles", "Perfis")),
             Self::Video => (Icon::Video, lang.text("Video", "Vídeo")),
             Self::Audio => (Icon::Audio, lang.text("Audio", "Áudio")),
             Self::Startup => (Icon::Power, lang.text("Startup", "Iniciar")),
@@ -203,6 +263,11 @@ impl SetupPage {
             Self::Settings => lang.text("Settings", "Configurações"),
             _ => self.entry(lang).1,
         }
+    }
+
+    /// Whether the page edits the selected profile, so its title names it.
+    fn edits_profile(self) -> bool {
+        matches!(self, Self::Video | Self::Audio | Self::Startup)
     }
 }
 
@@ -225,52 +290,89 @@ pub struct Setup {
     pub cancel: bool,
     pub allow_cancel: bool,
     pub message: Option<String>,
-    video_id: String,
-    mode_key: String,
-    input_id: String,
-    output_id: String,
-    use_audio: bool,
-    mix: audio::Mix,
-    audio_delay_ms: u32,
-    filters: crate::filter::Filters,
-    picture: crate::picture::Picture,
-    auto_open: bool,
+    /// The profile library while the home screen shows; edits save at once.
+    pub store: crate::profiles::Store,
+    /// The profile the pages edit.
+    editing: u64,
+    /// The running preview's profile.
+    pub running: Option<u64>,
+    /// The connected displays, for a profile's preferred monitor.
+    pub monitors: Vec<crate::profiles::Monitor>,
+    /// An import or export waiting for its file.
+    pub file_request: Option<crate::profiles::FileRequest>,
+    pub profiles: crate::profiles::PageState,
+    /// The audio devices kept while monitoring is off, so turning it on
+    /// again restores them.
+    kept_audio: (String, String),
 }
 
 impl Setup {
-    pub fn new(profile: Option<&Profile>, message: Option<String>) -> Self {
-        Self {
-            page: SetupPage::Video,
+    pub fn new(mut store: crate::profiles::Store, message: Option<String>) -> Self {
+        let first = store.ensure_one();
+        let editing = store.startup().map_or(first, |profile| profile.id);
+        let page = if store.profiles.len() > 1 {
+            SetupPage::Profiles
+        } else {
+            SetupPage::Video
+        };
+        let mut setup = Self {
+            page,
             catalog: None,
             start: None,
             refresh: false,
             cancel: false,
             allow_cancel: false,
             message,
-            video_id: profile.map(|p| p.video_device.clone()).unwrap_or_default(),
-            mode_key: profile.map(|p| p.video_mode.clone()).unwrap_or_default(),
-            input_id: profile
-                .and_then(|p| p.audio_input.clone())
+            store,
+            editing,
+            running: None,
+            monitors: Vec::new(),
+            file_request: None,
+            profiles: Default::default(),
+            kept_audio: Default::default(),
+        };
+        setup.focus(editing);
+        setup
+    }
+
+    /// Makes profile `id` the one the pages edit.
+    pub fn focus(&mut self, id: u64) {
+        let Some(profile) = self.store.get(id) else {
+            return;
+        };
+        self.editing = id;
+        self.kept_audio = (
+            profile
+                .audio_input
+                .clone()
                 .unwrap_or_else(|| "default".into()),
-            output_id: profile
-                .and_then(|p| p.audio_output.clone())
+            profile
+                .audio_output
+                .clone()
                 .unwrap_or_else(|| "default".into()),
-            use_audio: profile.is_some_and(|p| p.audio_input.is_some() || p.audio_output.is_some()),
-            mix: profile.map(|p| p.mix).unwrap_or_default(),
-            audio_delay_ms: profile.map_or(0, |p| p.audio_delay_ms),
-            filters: profile.map(|p| p.filters).unwrap_or_default(),
-            picture: profile.map(|p| p.picture).unwrap_or_default(),
-            auto_open: profile.is_none_or(|p| p.auto_open),
-        }
+        );
+    }
+
+    /// The profile the pages edit.
+    pub fn profile(&self) -> &Profile {
+        self.store
+            .get(self.editing)
+            .or_else(|| self.store.profiles.first())
+            .expect("the home screen keeps a profile")
+    }
+
+    fn profile_mut(&mut self) -> &mut Profile {
+        editing(&mut self.store, self.editing)
     }
 
     pub fn restore(&mut self, catalog: Catalog, auto: bool) {
+        let profile = self.profile_mut();
         if !auto
-            && self.video_id.is_empty()
+            && profile.video_device.is_empty()
             && let [device] = catalog.video.as_slice()
         {
-            self.video_id = device.id.clone();
-            self.mode_key = device
+            profile.video_device = device.id.clone();
+            profile.video_mode = device
                 .modes
                 .iter()
                 .find(|m| m.color.hdr_transfer().is_none())
@@ -289,34 +391,25 @@ impl Setup {
     }
 
     fn selection(&self) -> Option<(Profile, bool)> {
-        let device = self
-            .catalog
-            .as_ref()?
-            .video
-            .iter()
-            .find(|device| device.id == self.video_id)?;
-        let mode = device.modes.iter().find(|mode| {
-            mode.color.hdr_transfer().is_none() && profile_mode_key(mode) == self.mode_key
-        })?;
-        Some((
-            Profile {
-                video_device: self.video_id.clone(),
-                video_mode: self.mode_key.clone(),
-                audio_input: self.use_audio.then(|| self.input_id.clone()),
-                audio_output: self.use_audio.then(|| self.output_id.clone()),
-                mix: self.mix,
-                audio_delay_ms: self.audio_delay_ms,
-                filters: self.filters,
-                legacy_crt: None,
-                picture: self.picture,
-                auto_open: self.auto_open,
-            },
-            mode.packing == Packing::P010,
-        ))
+        playable(self.catalog.as_ref()?, self.profile()).map(|p010| (self.profile().clone(), p010))
+    }
+
+    /// Opens the preview of profile `id`, or shows what it lacks.
+    fn launch(&mut self, id: u64) {
+        self.focus(id);
+        match self.selection() {
+            Some(selection) => self.start = Some(selection),
+            None => {
+                self.message =
+                    Some("The saved input or mode is unavailable. Choose a configuration.".into());
+                self.page = SetupPage::Video;
+            }
+        }
     }
 
     fn pages(&self) -> Vec<SetupPage> {
         let mut pages = vec![
+            SetupPage::Profiles,
             SetupPage::Video,
             SetupPage::Audio,
             SetupPage::Startup,
@@ -394,11 +487,20 @@ impl Setup {
 
         let (status, ready) = self.status(lang);
         let selection = self.selection();
+        let title = if self.page.edits_profile() {
+            format!(
+                "{} · {}",
+                self.page.title(lang),
+                self.profile().display_name(lang)
+            )
+        } else {
+            self.page.title(lang).to_owned()
+        };
         let header = home::header(
             root,
             layout.header,
             &home::Header {
-                title: self.page.title(lang),
+                title: &title,
                 status,
                 ready,
                 back: self
@@ -425,6 +527,7 @@ impl Setup {
                 home::notice(ui, &lang.status(message), true);
             }
             match self.page {
+                SetupPage::Profiles => self.draw_profiles(ui, lang),
                 SetupPage::Video => self.draw_video(ui, lang),
                 SetupPage::Audio => self.draw_audio(ui, lang),
                 SetupPage::Startup => self.draw_startup(ui, lang),
@@ -452,12 +555,14 @@ impl Setup {
             }
         }
         let device_label = lang.text("Capture device", "Dispositivo de captura");
+        let catalog = self.catalog.as_ref();
+        let profile = editing(&mut self.store, self.editing);
         let refresh = home::card(
             ui,
             lang.text("Video input", "Entrada de vídeo"),
-            Some((lang.text("Refresh", "Atualizar"), self.catalog.is_some())),
+            Some((lang.text("Refresh", "Atualizar"), catalog.is_some())),
             |ui| {
-                let Some(catalog) = &self.catalog else {
+                let Some(catalog) = catalog else {
                     home::value(
                         ui,
                         device_label,
@@ -488,8 +593,8 @@ impl Setup {
                 let selected = catalog
                     .video
                     .iter()
-                    .position(|device| device.id == self.video_id);
-                let previous = self.video_id.clone();
+                    .position(|device| device.id == profile.video_device);
+                let previous = profile.video_device.clone();
                 if let Some(index) = home::dropdown(
                     ui,
                     "device",
@@ -502,19 +607,15 @@ impl Setup {
                     lang.text("Filter options…", "Filtrar opções…"),
                     lang.text("No matching options", "Nenhuma opção encontrada"),
                 ) {
-                    self.video_id = catalog.video[index].id.clone();
+                    profile.video_device = catalog.video[index].id.clone();
                 }
-                let new_device = self.video_id != previous;
+                let new_device = profile.video_device != previous;
                 if new_device {
-                    self.mode_key.clear();
+                    profile.video_mode.clear();
                 }
-                match catalog
-                    .video
-                    .iter()
-                    .find(|device| device.id == self.video_id)
-                {
+                match catalog.device(&profile.video_device) {
                     Some(device) => {
-                        choose_mode(ui, device, &mut self.mode_key, new_device, lang);
+                        choose_mode(ui, device, &mut profile.video_mode, new_device, lang);
                     }
                     None => {
                         for label in [
@@ -540,9 +641,10 @@ impl Setup {
             .catalog
             .as_ref()
             .and_then(|catalog| catalog.audio.as_ref());
-        if self.use_audio
-            && let Some(audio) = audio
-        {
+        let kept = &mut self.kept_audio;
+        let profile = editing(&mut self.store, self.editing);
+        let mut use_audio = profile.audio_input.is_some() || profile.audio_output.is_some();
+        if use_audio && let Some(audio) = audio {
             for message in &audio.messages {
                 home::notice(ui, &lang.status(message), true);
             }
@@ -552,7 +654,7 @@ impl Setup {
             lang.text("Audio monitoring", "Monitoramento de áudio"),
             None,
             |ui| {
-                home::switch(
+                if home::switch(
                     ui,
                     "monitor",
                     lang.text("Monitor audio", "Monitorar áudio"),
@@ -560,25 +662,40 @@ impl Setup {
                         "Plays the capture audio through an output.",
                         "Reproduz o áudio da captura em uma saída.",
                     )),
-                    &mut self.use_audio,
+                    &mut use_audio,
                     on_off,
                     true,
-                );
-                let enabled = self.use_audio;
-                for (salt, label, list, id) in [
+                ) {
+                    if use_audio {
+                        profile.audio_input = Some(kept.0.clone());
+                        profile.audio_output = Some(kept.1.clone());
+                    } else {
+                        if let Some(input) = profile.audio_input.take() {
+                            kept.0 = input;
+                        }
+                        if let Some(output) = profile.audio_output.take() {
+                            kept.1 = output;
+                        }
+                    }
+                }
+                let enabled = use_audio;
+                for (salt, label, list, slot, keep) in [
                     (
                         "input",
                         lang.text("Audio input", "Entrada de áudio"),
                         audio.map(|audio| &audio.inputs),
-                        &mut self.input_id,
+                        &mut profile.audio_input,
+                        &kept.0,
                     ),
                     (
                         "output",
                         lang.text("Audio output", "Saída de áudio"),
                         audio.map(|audio| &audio.outputs),
-                        &mut self.output_id,
+                        &mut profile.audio_output,
+                        &kept.1,
                     ),
                 ] {
+                    let id = slot.clone().unwrap_or_else(|| keep.clone());
                     let Some(list) = list else {
                         let waiting = if enabled {
                             lang.text("Looking for devices…", "Buscando dispositivos…")
@@ -598,7 +715,7 @@ impl Setup {
                             }
                         })
                         .collect();
-                    let selected = list.iter().position(|(entry, _)| entry == id);
+                    let selected = list.iter().position(|(entry, _)| *entry == id);
                     if let Some(index) = home::dropdown(
                         ui,
                         salt,
@@ -611,7 +728,7 @@ impl Setup {
                         lang.text("Filter options…", "Filtrar opções…"),
                         lang.text("No matching options", "Nenhuma opção encontrada"),
                     ) {
-                        *id = list[index].0.clone();
+                        *slot = Some(list[index].0.clone());
                     }
                 }
             },
@@ -621,9 +738,9 @@ impl Setup {
                 ui,
                 "volume",
                 lang.text("Volume", "Volume"),
-                &mut self.mix.volume,
+                &mut profile.mix.volume,
                 100,
-                self.use_audio,
+                use_audio,
             );
             home::switch(
                 ui,
@@ -633,34 +750,85 @@ impl Setup {
                     "Keeps the audio session open · M",
                     "Mantém a sessão de áudio aberta · M",
                 )),
-                &mut self.mix.muted,
+                &mut profile.mix.muted,
                 on_off,
-                self.use_audio,
+                use_audio,
             );
         });
     }
 
     fn draw_startup(&mut self, ui: &mut egui::Ui, lang: Language) {
         let on_off = [lang.text("Off", "Desligado"), lang.text("On", "Ligado")];
+        let profile = self.profile_mut();
         crate::home::card(ui, lang.text("Startup", "Inicialização"), None, |ui| {
             crate::home::switch(
                 ui,
                 "auto open",
                 lang.text(
-                    "Reopen this preview at startup",
-                    "Reabrir esta prévia ao iniciar",
+                    "Reopen this profile at startup",
+                    "Reabrir este perfil ao iniciar",
                 ),
                 Some(lang.text(
-                    "Uses the saved profile. Start with --setup to skip it.",
-                    "Usa o perfil salvo. Inicie com --setup para pular.",
+                    "When it was the last profile played. Start with --setup to skip it.",
+                    "Quando foi o último perfil usado. Inicie com --setup para pular.",
                 )),
-                &mut self.auto_open,
+                &mut profile.auto_open,
                 on_off,
                 true,
             );
         });
         crate::diagnostics::home(ui, lang, on_off);
     }
+
+    fn draw_profiles(&mut self, ui: &mut egui::Ui, lang: Language) {
+        use crate::profiles::{Action, Goto, Page};
+        let mut editing = self.editing;
+        let action = crate::profiles::page(
+            ui,
+            Page {
+                store: &mut self.store,
+                editing: &mut editing,
+                state: &mut self.profiles,
+                catalog: self.catalog.as_ref(),
+                monitors: &self.monitors,
+                running: self.allow_cancel.then_some(self.running).flatten(),
+            },
+            lang,
+        );
+        if editing != self.editing {
+            self.focus(editing);
+        }
+        match action {
+            Some(Action::Launch(id)) => self.launch(id),
+            Some(Action::Goto(Goto::Video)) => self.page = SetupPage::Video,
+            Some(Action::Goto(Goto::Audio)) => self.page = SetupPage::Audio,
+            Some(Action::Import) => self.file_request = Some(crate::profiles::FileRequest::Import),
+            Some(Action::Export(id)) => {
+                self.file_request = Some(crate::profiles::FileRequest::Export(id))
+            }
+            None => {}
+        }
+    }
+}
+
+/// Profile `id` of `store`, or its first, for the pages to edit.
+fn editing(store: &mut crate::profiles::Store, id: u64) -> &mut Profile {
+    let index = store
+        .profiles
+        .iter()
+        .position(|profile| profile.id == id)
+        .unwrap_or(0);
+    &mut store.profiles[index]
+}
+
+/// Whether `profile`'s device and mode are connected, and if so whether
+/// the mode is 10-bit.
+pub(crate) fn playable(catalog: &Catalog, profile: &Profile) -> Option<bool> {
+    let device = catalog.device(&profile.video_device)?;
+    let mode = device.modes.iter().find(|mode| {
+        mode.color.hdr_transfer().is_none() && profile_mode_key(mode) == profile.video_mode
+    })?;
+    Some(mode.packing == Packing::P010)
 }
 
 /// The Signal page of the home screen.
@@ -1132,10 +1300,10 @@ mod tests {
             audio: None,
             messages: vec![],
         };
-        let mut setup = Setup::new(None, None);
+        let mut setup = Setup::new(Default::default(), None);
         setup.restore(catalog(vec![camera("Camera A")]), false);
         let profile = setup.selection().unwrap().0;
-        let mut setup = Setup::new(Some(&profile), None);
+        let mut setup = Setup::new(setup.store.clone(), None);
         setup.allow_cancel = true;
         setup.restore(catalog(vec![camera("Camera A")]), false);
 
@@ -1216,6 +1384,118 @@ mod tests {
     }
 
     #[test]
+    fn the_profiles_page_creates_selects_and_plays_profiles() -> Result<()> {
+        let mode = Mode {
+            width: 1920,
+            height: 1080,
+            packing: Packing::Nv12,
+            rate: Rate::new(60, 1)?,
+            color: Color::default(),
+            pixel_aspect: None,
+        };
+        let mut store = crate::profiles::Store::default();
+        let ps5 = store.add(Profile {
+            name: "PS5".into(),
+            video_device: "capture".into(),
+            video_mode: profile_mode_key(&mode),
+            ..Profile::default()
+        });
+        let snes = store.add(Profile {
+            name: "SNES".into(),
+            video_device: "unplugged".into(),
+            ..Profile::default()
+        });
+        let mut setup = Setup::new(store, None);
+        assert!(
+            setup.page == SetupPage::Profiles,
+            "a library opens on its list"
+        );
+        setup.restore(
+            Catalog {
+                video: vec![DeviceModes {
+                    id: "capture".into(),
+                    name: "Capture".into(),
+                    modes: vec![mode.clone()],
+                }],
+                audio: None,
+                messages: vec![],
+            },
+            false,
+        );
+        let session = SessionInfo {
+            source: None,
+            signal: Default::default(),
+            recovering: false,
+            invalid_reason: None,
+            ten_bit_output: false,
+            audio_status: "",
+            profile_status: None,
+            alternate_audio: false,
+        };
+        let ctx = egui::Context::default();
+        crate::ui::configure(&ctx);
+        let frame = |setup: &mut Setup, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1100., 900.),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |root| {
+                setup.draw(root, &session, None, Language::English);
+            });
+            out.textures_delta.clear();
+            out.shapes
+        };
+        // Clicks the `nth` text that reads `label`.
+        let click = |setup: &mut Setup, label: &str, nth: usize| {
+            frame(setup, vec![]);
+            let shapes = frame(setup, vec![]);
+            let pos = shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        Some(text.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .nth(nth)
+                .unwrap_or_else(|| panic!("missing {label}"));
+            frame(setup, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(
+                    setup,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    }],
+                );
+            }
+        };
+
+        // A new profile keeps the selected one's capture device.
+        click(&mut setup, "CREATE", 0);
+        assert_eq!(setup.store.profiles.len(), 3);
+        let created = setup.profile().clone();
+        assert_eq!(created.name, "New profile");
+        assert_eq!(created.video_device, "capture");
+
+        // Clicking a profile's name selects it for the other pages.
+        click(&mut setup, "SNES", 0);
+        assert_eq!(setup.profile().id, snes);
+        // Its device is not connected, so only the others can play.
+        click(&mut setup, "Play", 0);
+        assert_eq!(setup.start.take().map(|(p, _)| p.id), Some(ps5));
+        assert_eq!(setup.profile().id, ps5);
+        assert!(setup.message.is_none());
+        Ok(())
+    }
+
+    #[test]
     fn a_resolution_is_picked_from_its_list() -> Result<()> {
         let mode = |width, height| Mode {
             width,
@@ -1234,7 +1514,7 @@ mod tests {
             audio: None,
             messages: vec![],
         };
-        let mut setup = Setup::new(None, None);
+        let mut setup = Setup::new(Default::default(), None);
         setup.restore(catalog, false);
         let session = SessionInfo {
             source: None,
@@ -1301,11 +1581,21 @@ mod tests {
 
     #[test]
     fn profile_round_trips_and_can_be_replaced() -> Result<()> {
+        use crate::profiles::Store;
         let directory = tempfile::tempdir()?;
-        let path = directory.path().join("settings/profile.json");
-        assert_eq!(Profile::load(&path)?, None);
-        let mut profile = Profile {
-            audio_delay_ms: 0,
+        let path = directory.path().join("settings/profiles.json");
+        assert_eq!(Store::load(&path)?, None);
+        let mut store = Store::default();
+        let id = store.add(Profile {
+            name: "SNES".into(),
+            icon: crate::profiles::ProfileIcon::Cartridge,
+            favorite: true,
+            scaling: crate::present::Scaling::Integer,
+            fullscreen: true,
+            monitor: Some(crate::profiles::MonitorRef {
+                device: r"\\.\DISPLAY1".into(),
+                name: "TV".into(),
+            }),
             video_device: "device α".into(),
             video_mode: "mode 1280 × 720".into(),
             audio_input: None,
@@ -1325,18 +1615,18 @@ mod tests {
                 },
                 ..crate::filter::Filters::default()
             },
-            legacy_crt: None,
             picture: crate::picture::Picture {
                 aspect: crate::picture::Aspect::R8x7,
                 ..crate::picture::Picture::default()
             },
-            auto_open: true,
-        };
-        profile.save(&path)?;
-        assert_eq!(Profile::load(&path)?, Some(profile.clone()));
-        profile.auto_open = false;
-        profile.save(&path)?;
-        assert_eq!(Profile::load(&path)?, Some(profile));
+            ..Profile::default()
+        });
+        store.last = Some(id);
+        store.save(&path)?;
+        assert_eq!(Store::load(&path)?, Some(store.clone()));
+        store.get_mut(id).context("profile")?.auto_open = false;
+        store.save(&path)?;
+        assert_eq!(Store::load(&path)?, Some(store));
         Ok(())
     }
 
@@ -1348,16 +1638,18 @@ mod tests {
             &path,
             r#"{"video_device":"camera","video_mode":"mode","audio_input":null,"audio_output":null,"crt":{"preset":"tube","lines":"240","signal":"rgb","scan":false,"plain_screenshots":true},"auto_open":true}"#,
         )?;
-        let profile = Profile::load(&path)?.context("missing test profile")?;
+        let store = crate::profiles::Store::load(&path)?.context("missing test profile")?;
+        let profile = &store.profiles[0];
         assert_eq!(profile.filters.kind, crate::filter::Kind::Crt);
         assert_eq!(profile.filters.crt.preset, crate::crt::Preset::Tube);
         assert_eq!(profile.filters.crt.lines, crate::crt::Lines::L240);
         assert!(profile.filters.plain_screenshots);
         // Saved again, only the filters remain.
-        profile.save(&path)?;
+        store.save(&path)?;
         let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+        let saved = &saved["profiles"][0];
         assert!(saved.get("crt").is_none() && saved.get("filters").is_some());
-        assert_eq!(Profile::load(&path)?, Some(profile));
+        assert_eq!(crate::profiles::Store::load(&path)?, Some(store));
         Ok(())
     }
 
@@ -1369,7 +1661,8 @@ mod tests {
             &path,
             r#"{"video_device":"camera","video_mode":"mode","audio_input":"default","audio_output":"default","auto_open":true}"#,
         )?;
-        let profile = Profile::load(&path)?.context("missing test profile")?;
+        let store = crate::profiles::Store::load(&path)?.context("missing test profile")?;
+        let profile = &store.profiles[0];
         assert_eq!(profile.mix, audio::Mix::default());
         assert_eq!(
             profile
@@ -1384,16 +1677,11 @@ mod tests {
     #[test]
     fn profile_changes_identify_independent_media_routes() {
         let original = Profile {
-            audio_delay_ms: 0,
             video_device: "camera".into(),
             video_mode: "720p30".into(),
             audio_input: Some("input".into()),
             audio_output: Some("output".into()),
-            mix: audio::Mix::default(),
-            filters: crate::filter::Filters::default(),
-            legacy_crt: None,
-            picture: crate::picture::Picture::default(),
-            auto_open: true,
+            ..Profile::default()
         };
         let mut next = original.clone();
         next.mix.muted = true;
@@ -1448,16 +1736,9 @@ mod tests {
             pixel_aspect: None,
         };
         let profile = Profile {
-            audio_delay_ms: 0,
             video_device: "original".into(),
             video_mode: profile_mode_key(&mode),
-            audio_input: None,
-            audio_output: None,
-            mix: audio::Mix::default(),
-            filters: crate::filter::Filters::default(),
-            legacy_crt: None,
-            picture: crate::picture::Picture::default(),
-            auto_open: true,
+            ..Profile::default()
         };
         let catalog = || Catalog {
             video: vec![
@@ -1475,13 +1756,17 @@ mod tests {
             audio: None,
             messages: vec![],
         };
-        let mut restored = Setup::new(Some(&profile), None);
+        let mut store = crate::profiles::Store::default();
+        let id = store.add(profile.clone());
+        store.last = Some(id);
+        let profile = Profile { id, ..profile };
+        let mut restored = Setup::new(store.clone(), None);
         restored.restore(catalog(), true);
         assert_eq!(restored.start, Some((profile.clone(), false)));
 
         let mut unavailable = catalog();
         unavailable.video[1].modes[0].rate = Rate::new(60_000, 1001)?;
-        let mut restored = Setup::new(Some(&profile), None);
+        let mut restored = Setup::new(store, None);
         restored.restore(unavailable, true);
         assert!(restored.start.is_none());
         assert!(restored.message.is_some());

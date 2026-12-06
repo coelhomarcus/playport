@@ -147,6 +147,17 @@ pub enum Icon {
     Filters,
     Link,
     Unlink,
+    Gamepad,
+    Handheld,
+    Disc,
+    Cartridge,
+    Arcade,
+    Tv,
+    Star,
+    StarFilled,
+    Copy,
+    Export,
+    Trash,
 }
 
 pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
@@ -325,6 +336,98 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
             arc((12.0, 16.0), 9.0, 160.0, 380.0);
             line(&[(12.0, 16.0), (16.0, 10.5)]);
             painter.circle_filled(at(12.0, 16.0), 1.6 * s, color);
+        }
+        Icon::Gamepad => {
+            closed(&[
+                (6.0, 7.0),
+                (18.0, 7.0),
+                (22.0, 17.0),
+                (19.5, 19.0),
+                (16.0, 15.5),
+                (8.0, 15.5),
+                (4.5, 19.0),
+                (2.0, 17.0),
+            ]);
+            line(&[(6.0, 11.5), (10.0, 11.5)]);
+            line(&[(8.0, 9.5), (8.0, 13.5)]);
+            painter.circle_filled(at(15.0, 10.5), 1.2 * s, color);
+            painter.circle_filled(at(17.5, 12.5), 1.2 * s, color);
+        }
+        Icon::Handheld => {
+            frame((6.0, 2.0), (18.0, 22.0));
+            frame((8.5, 4.5), (15.5, 11.0));
+            line(&[(8.0, 16.0), (11.0, 16.0)]);
+            line(&[(9.5, 14.5), (9.5, 17.5)]);
+            painter.circle_filled(at(15.0, 16.0), 1.2 * s, color);
+        }
+        Icon::Disc => {
+            arc((12.0, 12.0), 9.5, 0.0, 360.0);
+            arc((12.0, 12.0), 2.5, 0.0, 360.0);
+            arc((12.0, 12.0), 6.0, 200.0, 250.0);
+        }
+        Icon::Cartridge => {
+            closed(&[
+                (4.0, 3.0),
+                (20.0, 3.0),
+                (20.0, 19.0),
+                (17.5, 21.0),
+                (6.5, 21.0),
+                (4.0, 19.0),
+            ]);
+            frame((7.0, 6.0), (17.0, 13.0));
+            for x in [8.5, 12.0, 15.5] {
+                line(&[(x, 16.5), (x, 19.0)]);
+            }
+        }
+        Icon::Arcade => {
+            closed(&[(3.0, 21.0), (21.0, 21.0), (19.0, 15.0), (5.0, 15.0)]);
+            line(&[(10.0, 15.0), (10.0, 8.0)]);
+            arc((10.0, 6.0), 2.8, 0.0, 360.0);
+            painter.circle_filled(at(16.0, 18.0), 1.3 * s, color);
+        }
+        Icon::Tv => {
+            frame((2.0, 7.0), (22.0, 20.0));
+            line(&[(8.0, 2.5), (12.0, 7.0), (16.0, 2.5)]);
+            frame((4.5, 9.5), (16.0, 17.5));
+            painter.circle_filled(at(19.0, 11.5), 1.1 * s, color);
+        }
+        Icon::Star | Icon::StarFilled => {
+            let points: Vec<_> = (0..10)
+                .map(|i| {
+                    let radius = if i % 2 == 0 { 9.5 } else { 4.0 };
+                    let angle = (-90.0 + i as f32 * 36.0).to_radians();
+                    at(12.0 + radius * angle.cos(), 12.5 + radius * angle.sin())
+                })
+                .collect();
+            if icon == Icon::StarFilled {
+                // The star is not convex, so it fills as triangles around
+                // its middle.
+                let center = at(12.0, 12.5);
+                for i in 0..points.len() {
+                    painter.add(Shape::convex_polygon(
+                        vec![center, points[i], points[(i + 1) % points.len()]],
+                        color,
+                        Stroke::NONE,
+                    ));
+                }
+            }
+            painter.add(Shape::closed_line(points, stroke));
+        }
+        Icon::Copy => {
+            frame((8.0, 8.0), (20.0, 20.0));
+            line(&[(4.0, 16.0), (4.0, 4.0), (16.0, 4.0)]);
+        }
+        Icon::Export => {
+            line(&[(4.0, 14.0), (4.0, 20.0), (20.0, 20.0), (20.0, 14.0)]);
+            line(&[(12.0, 3.5), (12.0, 15.0)]);
+            line(&[(7.5, 8.0), (12.0, 3.5), (16.5, 8.0)]);
+        }
+        Icon::Trash => {
+            line(&[(4.0, 6.0), (20.0, 6.0)]);
+            line(&[(9.0, 6.0), (9.0, 3.0), (15.0, 3.0), (15.0, 6.0)]);
+            line(&[(6.0, 6.0), (7.5, 21.0), (16.5, 21.0), (18.0, 6.0)]);
+            line(&[(10.0, 10.0), (10.0, 17.0)]);
+            line(&[(14.0, 10.0), (14.0, 17.0)]);
         }
     }
 }

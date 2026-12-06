@@ -164,7 +164,7 @@ pub fn header(ui: &mut Ui, area: Rect, header: &Header<'_>) -> HeaderResponse {
         ui,
         &mut right,
         center,
-        "home primary",
+        Id::unique(("home button", "home primary")),
         header.primary,
         Some(Icon::Play),
         header.can_start,
@@ -175,9 +175,18 @@ pub fn header(ui: &mut Ui, area: Rect, header: &Header<'_>) -> HeaderResponse {
     let _ = primary;
     if let Some(back) = header.back {
         right -= 8.0;
-        response.back = button(ui, &mut right, center, "home back", back, None, true, false)
-            .on_hover_text("Esc")
-            .clicked();
+        response.back = button(
+            ui,
+            &mut right,
+            center,
+            Id::unique(("home button", "home back")),
+            back,
+            None,
+            true,
+            false,
+        )
+        .on_hover_text("Esc")
+        .clicked();
     }
 
     right -= 14.0;
@@ -219,7 +228,7 @@ fn button(
     ui: &mut Ui,
     right: &mut f32,
     center: f32,
-    salt: &str,
+    id: Id,
     label: &str,
     icon: Option<Icon>,
     enabled: bool,
@@ -240,7 +249,7 @@ fn button(
     } else {
         Sense::hover()
     };
-    let response = ui.interact(rect, Id::unique(("home button", salt)), sense);
+    let response = ui.interact(rect, id, sense);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     let (fill, color) = match (primary, enabled, response.hovered()) {
         (_, false, _) => (pal().button, pal().dim),
@@ -780,4 +789,395 @@ pub fn notice(ui: &mut Ui, message: &str, warning: bool) {
             });
         });
     ui.add_space(12.0);
+}
+
+/// A row with a one-line text field, such as a profile's name. Returns
+/// whether the text changed.
+pub fn text_field(
+    ui: &mut Ui,
+    salt: &str,
+    label: &str,
+    value: &mut String,
+    hint: &str,
+    limit: usize,
+) -> bool {
+    let cell = row(ui, label, None);
+    let field = Rect::from_min_max(
+        pos2(cell.left() + 4.0, cell.top() + 7.0),
+        pos2(cell.right(), cell.bottom() - 7.0),
+    );
+    // The field takes the theme's button color rather than egui's black.
+    ui.scope(|ui| {
+        let visuals = ui.visuals_mut();
+        visuals.extreme_bg_color = pal().button;
+        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, pal().button_hover);
+        visuals.selection.stroke = Stroke::new(1.5, pal().accent);
+        ui.put(
+            field,
+            egui::TextEdit::singleline(value)
+                .id(Id::unique(("home text", salt)))
+                .hint_text(hint)
+                .char_limit(limit)
+                .margin(vec2(10.0, 6.0))
+                .font(FontId::proportional(14.0))
+                .text_color(pal().bright),
+        )
+        .changed()
+    })
+    .inner
+}
+
+/// A row of icons to pick one from, each named on hover. Returns the index
+/// picked.
+pub fn icon_choice(
+    ui: &mut Ui,
+    salt: &str,
+    label: &str,
+    icons: &[(Icon, &str)],
+    selected: usize,
+) -> Option<usize> {
+    const SIZE: f32 = 34.0;
+    let cell = row(ui, label, None);
+    let mut picked = None;
+    for (index, (icon, name)) in icons.iter().enumerate() {
+        let rect = Rect::from_min_size(
+            pos2(
+                cell.left() + 8.0 + index as f32 * (SIZE + 6.0),
+                cell.center().y - SIZE / 2.0,
+            ),
+            vec2(SIZE, SIZE),
+        );
+        if rect.right() > cell.right() {
+            break;
+        }
+        let active = index == selected;
+        let response = ui.interact(rect, Id::unique(("home icon", salt, index)), Sense::click());
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::RadioButton, true, active, *name)
+        });
+        let fill = if active {
+            pal().accent_tint
+        } else if response.hovered() {
+            pal().button_hover
+        } else {
+            pal().button
+        };
+        let painter = ui.painter();
+        painter.rect_filled(rect, 4.0, fill);
+        if active {
+            painter.rect_stroke(
+                rect,
+                4.0,
+                Stroke::new(1.5, pal().accent),
+                egui::StrokeKind::Inside,
+            );
+        }
+        if response.has_focus() {
+            painter.rect_stroke(
+                rect.expand(2.0),
+                6.0,
+                Stroke::new(2.0, pal().accent),
+                egui::StrokeKind::Outside,
+            );
+        }
+        let color = if active { pal().accent } else { pal().bright };
+        paint_icon(painter, *icon, rect.shrink(7.0), color);
+        if response.on_hover_text(*name).clicked() && !active {
+            picked = Some(index);
+        }
+    }
+    picked
+}
+
+/// A row whose value leads to the page that changes it, marked by a
+/// chevron. Returns whether it was clicked.
+pub fn link(
+    ui: &mut Ui,
+    salt: &str,
+    label: &str,
+    info: Option<&str>,
+    value: &str,
+    warning: bool,
+) -> bool {
+    let cell = row(ui, label, info);
+    let response = ui.interact(cell, Id::unique(("home link", salt)), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, value));
+    if response.hovered() {
+        ui.painter().rect_filled(cell, 0.0, pal().cell_hover);
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            cell.shrink(2.0),
+            2.0,
+            Stroke::new(2.0, pal().accent),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let color = if warning { WARN } else { pal().label };
+    value_text(ui, cell, value, color, cell.width() - 48.0);
+    let tip = pos2(cell.right() - 18.0, cell.center().y);
+    ui.painter().add(egui::Shape::line(
+        vec![tip + vec2(-4.5, -5.0), tip, tip + vec2(-4.5, 5.0)],
+        Stroke::new(1.8, pal().label),
+    ));
+    response.on_hover_text(value).clicked()
+}
+
+/// The names of a profile row's buttons.
+pub struct ProfileLabels<'a> {
+    pub play: &'a str,
+    pub play_unavailable: &'a str,
+    pub favorite: &'a str,
+    pub unfavorite: &'a str,
+    pub duplicate: &'a str,
+    pub export: &'a str,
+    pub delete: &'a str,
+}
+
+/// One profile in the list.
+pub struct ProfileRow<'a> {
+    pub icon: Icon,
+    pub name: &'a str,
+    pub detail: &'a str,
+    pub favorite: bool,
+    /// The profile the pages edit.
+    pub selected: bool,
+    /// A tag after the name, such as "Playing".
+    pub badge: Option<&'a str>,
+    pub can_play: bool,
+    pub can_delete: bool,
+    /// The question and its two answers while a delete waits for an answer.
+    pub confirm: Option<[&'a str; 3]>,
+    pub labels: &'a ProfileLabels<'a>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProfileAction {
+    Select,
+    Play,
+    Favorite,
+    Duplicate,
+    Export,
+    Delete,
+    ConfirmDelete,
+    CancelDelete,
+}
+
+/// A profile as a row of the list: its icon, name and summary, the button
+/// that opens its preview, and its favorite, duplicate, export and delete
+/// buttons. Clicking the rest of the row selects it.
+pub fn profile_row(ui: &mut Ui, salt: u64, profile: &ProfileRow<'_>) -> Option<ProfileAction> {
+    const HEIGHT: f32 = 72.0;
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(width, HEIGHT), Sense::hover());
+    if profile.selected {
+        ui.painter().rect_filled(rect, 0.0, pal().row_hover);
+        crate::theme::paint_gradient(
+            ui.painter(),
+            Rect::from_min_size(pos2(rect.left(), rect.top() + 14.0), vec2(3.0, 44.0)),
+            1.5,
+            pal().mark,
+            true,
+            pal().accent,
+        );
+    } else if ui.rect_contains_pointer(rect) {
+        ui.painter().rect_filled(rect, 0.0, pal().row_hover);
+    }
+    ui.painter().hline(
+        rect.x_range(),
+        rect.bottom() - 0.5,
+        Stroke::new(1.0, pal().row_line),
+    );
+
+    let center = rect.center().y;
+    let mut right = rect.right() - PAD;
+    let mut action = None;
+    let id = |name: &str| Id::unique(("profile row", salt, name));
+    if let Some([question, yes, no]) = profile.confirm {
+        if button(ui, &mut right, center, id("cancel"), no, None, true, false).clicked() {
+            action = Some(ProfileAction::CancelDelete);
+        }
+        right -= 8.0;
+        if button(
+            ui,
+            &mut right,
+            center,
+            id("confirm"),
+            yes,
+            Some(Icon::Trash),
+            true,
+            false,
+        )
+        .clicked()
+        {
+            action = Some(ProfileAction::ConfirmDelete);
+        }
+        right -= 12.0;
+        let galley = line(ui, question, 13.5, 600.0, WARN, 260.0);
+        right -= galley.size().x;
+        ui.painter()
+            .galley(pos2(right, center - galley.size().y / 2.0), galley, WARN);
+    } else {
+        let labels = profile.labels;
+        for (name, icon, tip, enabled, active, chosen) in [
+            (
+                "delete",
+                Icon::Trash,
+                labels.delete,
+                profile.can_delete,
+                false,
+                ProfileAction::Delete,
+            ),
+            (
+                "export",
+                Icon::Export,
+                labels.export,
+                true,
+                false,
+                ProfileAction::Export,
+            ),
+            (
+                "duplicate",
+                Icon::Copy,
+                labels.duplicate,
+                true,
+                false,
+                ProfileAction::Duplicate,
+            ),
+            (
+                "favorite",
+                if profile.favorite {
+                    Icon::StarFilled
+                } else {
+                    Icon::Star
+                },
+                if profile.favorite {
+                    labels.unfavorite
+                } else {
+                    labels.favorite
+                },
+                true,
+                profile.favorite,
+                ProfileAction::Favorite,
+            ),
+        ] {
+            if icon_button(ui, &mut right, center, id(name), icon, tip, enabled, active).clicked() {
+                action = Some(chosen);
+            }
+            right -= 2.0;
+        }
+        right -= 10.0;
+        let play = button(
+            ui,
+            &mut right,
+            center,
+            id("play"),
+            labels.play,
+            Some(Icon::Play),
+            profile.can_play,
+            true,
+        );
+        let play = if profile.can_play {
+            play
+        } else {
+            play.on_hover_text(labels.play_unavailable)
+        };
+        if play.clicked() {
+            action = Some(ProfileAction::Play);
+        }
+    }
+
+    let body = Rect::from_min_max(rect.min, pos2(right - 8.0, rect.bottom()));
+    let response = ui.interact(body, id("select"), Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, true, profile.selected, profile.name)
+    });
+    if response.clicked() && action.is_none() {
+        action = Some(ProfileAction::Select);
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            body.shrink(3.0),
+            4.0,
+            Stroke::new(2.0, pal().accent),
+            egui::StrokeKind::Inside,
+        );
+    }
+
+    let tile = Rect::from_center_size(pos2(rect.left() + PAD + 22.0, center), vec2(44.0, 44.0));
+    let painter = ui.painter();
+    painter.rect_filled(tile, 6.0, pal().button);
+    let color = if profile.selected {
+        pal().accent
+    } else {
+        pal().bright
+    };
+    paint_icon(painter, profile.icon, tile.shrink(10.0), color);
+
+    let left = tile.right() + 14.0;
+    let room = (body.right() - left - 8.0).max(20.0);
+    let name = line(ui, profile.name, 15.5, 620.0, pal().bright, room);
+    let name_size = name.size();
+    painter.galley(pos2(left, center - name_size.y - 1.0), name, pal().bright);
+    if let Some(badge) = profile.badge {
+        let galley = line(ui, badge, 11.5, 650.0, pal().accent, 160.0);
+        let tag = Rect::from_min_size(
+            pos2(left + name_size.x + 10.0, center - name_size.y / 2.0 - 10.0),
+            galley.size() + vec2(12.0, 4.0),
+        );
+        if tag.right() < body.right() {
+            painter.rect_filled(tag, 3.0, pal().accent_tint);
+            painter.galley(tag.min + vec2(6.0, 2.0), galley, pal().accent);
+        }
+    }
+    let detail = line(ui, profile.detail, 13.0, 450.0, pal().dim, room);
+    painter.galley(pos2(left, center + 3.0), detail, pal().dim);
+    action
+}
+
+/// A square button with an icon, laid out leftwards from `right`, named on
+/// hover.
+#[allow(clippy::too_many_arguments)]
+fn icon_button(
+    ui: &mut Ui,
+    right: &mut f32,
+    center: f32,
+    id: Id,
+    icon: Icon,
+    tip: &str,
+    enabled: bool,
+    active: bool,
+) -> Response {
+    let rect = Rect::from_min_max(
+        pos2(*right - 34.0, center - 17.0),
+        pos2(*right, center + 17.0),
+    );
+    *right = rect.left();
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let response = ui.interact(rect, id, sense);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, tip));
+    let painter = ui.painter();
+    if enabled && response.hovered() {
+        painter.rect_filled(rect, 4.0, pal().button_hover);
+    }
+    if response.has_focus() {
+        painter.rect_stroke(
+            rect.expand(2.0),
+            6.0,
+            Stroke::new(2.0, pal().accent),
+            egui::StrokeKind::Outside,
+        );
+    }
+    let color = match (enabled, active, response.hovered()) {
+        (false, _, _) => pal().dim,
+        (true, true, _) => pal().accent,
+        (true, false, true) => pal().bright,
+        (true, false, false) => pal().label,
+    };
+    paint_icon(painter, icon, rect.shrink(8.0), color);
+    response.on_hover_text(tip)
 }

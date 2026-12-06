@@ -54,8 +54,8 @@ impl Language {
             "The saved input or mode is unavailable. Choose a configuration." => {
                 "A entrada ou o modo salvo está indisponível. Escolha uma configuração."
             }
-            "Profile was not saved" => "Não foi possível salvar o perfil",
             "Profile is unavailable" => "Perfil indisponível",
+            "Profiles were not saved" => "Não foi possível salvar os perfis",
             "Invalid audio configuration" => "Configuração de áudio inválida",
             "Video is unavailable" => "Vídeo indisponível",
             "Video preview failed" => "Falha na prévia de vídeo",
@@ -86,7 +86,11 @@ impl Language {
                 let details = details
                     .replace(", channels preserved,", ", canais preservados,")
                     .replace("mono→stereo", "mono→estéreo")
-                    .replace(", buffers=", ", buffers de ");
+                    .replace(", buffers=", ", buffers de ")
+                    .replace(
+                        crate::audio::FALLBACK_NOTE,
+                        "saída salva ausente, tocando no padrão do sistema",
+                    );
                 Cow::Owned(format!("{translated} · {details}"))
             }
             Some(details) => Cow::Owned(format!("{translated} · {details}")),

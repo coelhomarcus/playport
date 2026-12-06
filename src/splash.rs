@@ -34,7 +34,7 @@ use crate::theme::Theme;
 /// The logo's width in points.
 const LOGO: f32 = 112.0;
 
-fn hwnd(window: &Window) -> Option<HWND> {
+pub(crate) fn hwnd(window: &Window) -> Option<HWND> {
     match window.window_handle().ok()?.as_raw() {
         RawWindowHandle::Win32(handle) => Some(HWND(handle.hwnd.get() as *mut _)),
         _ => None,

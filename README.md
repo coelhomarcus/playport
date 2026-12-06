@@ -12,10 +12,11 @@
   <a href="https://github.com/coelhomarcus/playport/issues"><b>Issues</b></a>
 </p>
 
-PlayPort is an open-source player for capture cards. It shows a console, or any other source connected through a capture card, in a window or fullscreen with its sound, and aims for the lowest latency it can measure. Pick the device once and PlayPort reopens it on the next launch. The interface is in English and Brazilian Portuguese.
+PlayPort is an open-source player for capture cards. It shows a console, or any other source connected through a capture card, in a window or fullscreen with its sound, and aims for the lowest latency it can measure. Keep a profile for each console and PlayPort reopens the last one on the next launch. The interface is in English and Brazilian Portuguese.
 
 ## 🌟 Features
 
+- **Profiles:** one per console, each with its name and icon, capture device and mode, audio output, picture, filters, fullscreen and preferred monitor. Start one from a template for HD, 480i or 16-bit consoles, then duplicate, favorite, import and export them as JSON files.
 - **Preview:** the picture fills the window or the screen with **Fit**, **Stretch**, **1:1 pixels** or **Integer scale**, resampled with sharp nearest-neighbor pixels by default or with bilinear, bicubic, Lanczos, xBRZ, ScaleFX or AMD FSR 1, and reconnects on its own when the input drops.
 - **Picture:** forced aspect ratios such as 4:3 and 8:7, overscan crop, deinterlacing for 480i games, and brightness, contrast, saturation and gamma.
 - **Filters:** a CRT simulation with arcade, tube TV and studio monitor looks, composite and S-Video signals and a rolling scan, and **Sharpen** for HD consoles.
@@ -28,7 +29,7 @@ PlayPort is an open-source player for capture cards. It shows a console, or any 
 
 1. Download the portable executable from [Releases](https://github.com/coelhomarcus/playport/releases).
 2. Run `playport-v<version>-windows-x64.exe` directly. There is nothing to install.
-3. Connect the capture card, choose the device and its mode on the home screen, and click **Open preview**.
+3. Connect the capture card, choose the device and its mode on the home screen, and click **Open preview**. Add a profile for each console on the **Profiles** page.
 
 The executable targets Windows 11 x64, is unsigned, and needs the [Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist) if the MSVC runtime is missing.
 
@@ -41,7 +42,7 @@ The executable targets Windows 11 x64, is unsigned, and needs the [Visual C++ Re
 | **F12** | Save a screenshot to `PlayPort` in your Pictures folder |
 | **M** | Mute or unmute the monitored audio |
 
-The [usage guide](docs/USAGE.md) covers the home screen, profiles, every window of the pause menu and the filters.
+The [usage guide](docs/USAGE.md) covers the home screen, the profile manager, every window of the pause menu and the filters.
 
 ## 🧰 Development
 

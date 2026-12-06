@@ -37,6 +37,7 @@ mod overlay;
 mod picture;
 mod present;
 mod preview_pointer;
+mod profiles;
 mod resample;
 mod setup;
 mod signal;
@@ -93,6 +94,8 @@ enum Event {
     SetupAudio(u64, setup::AudioCatalog),
     /// A video capture device was connected or removed.
     DevicesChanged,
+    /// The file picked for a profile import or export, if any.
+    ProfileFile(profiles::FileRequest, Result<Option<PathBuf>, String>),
     /// The title bar's close button was clicked.
     Close,
 }
@@ -363,6 +366,7 @@ fn parse_args() -> Result<Command> {
         exercise: audio_exercise,
         bypass: audio_bypass,
         delay_ms: audio_delay.unwrap_or_default(),
+        fallback_output: false,
     });
     ensure!(
         sharpen.is_none() || !crt.enabled(),
@@ -414,9 +418,17 @@ struct App {
     cached_catalog: Option<setup::Catalog>,
     setup_auto: bool,
     catalog_request: u64,
-    profile_path: Option<PathBuf>,
+    /// Where the profile library is saved, and the library itself while
+    /// the home screen is closed; the home screen holds it while it shows.
+    profiles_path: Option<PathBuf>,
+    profiles: profiles::Store,
+    /// The library as last written, and when to write changes.
+    saved_profiles: profiles::Store,
+    profiles_save_at: Option<Instant>,
+    /// Whether an import or export dialog is open.
+    file_dialog_open: bool,
+    /// The profile of the running preview, with the changes made in it.
     active_profile: Option<setup::Profile>,
-    profile_dirty: bool,
     profile_status: Option<String>,
     proxy: EventLoopProxy<Event>,
     mailbox: Arc<ArrayQueue<Frame>>,
@@ -489,12 +501,178 @@ impl App {
     fn update_mix(&mut self, mix: audio::Mix) {
         if let Some(audio) = &self.audio {
             audio.set_mix(mix);
-            if let Some(profile) = &mut self.active_profile {
-                profile.mix = mix;
-                self.profile_dirty = true;
-            }
+            self.remember(|profile| profile.mix = mix);
             self.ui_dirty = true;
         }
+    }
+
+    /// The profile library, wherever it is now.
+    fn profiles_mut(&mut self) -> &mut profiles::Store {
+        match &mut self.setup {
+            Some(setup) => &mut setup.store,
+            None => &mut self.profiles,
+        }
+    }
+
+    fn profiles(&self) -> &profiles::Store {
+        match &self.setup {
+            Some(setup) => &setup.store,
+            None => &self.profiles,
+        }
+    }
+
+    /// Applies a change made in the running preview to its profile, both
+    /// the running copy and the library's, and saves it shortly. Only the
+    /// changed setting is written, so edits made on the home screen to the
+    /// rest of the profile stay.
+    fn remember(&mut self, change: impl Fn(&mut setup::Profile)) {
+        let Some(profile) = &mut self.active_profile else {
+            return;
+        };
+        change(profile);
+        let id = profile.id;
+        if let Some(saved) = self.profiles_mut().get_mut(id) {
+            change(saved);
+        }
+        self.schedule_profiles_save();
+    }
+
+    fn schedule_profiles_save(&mut self) {
+        if self.profiles_path.is_some() && self.profiles_save_at.is_none() {
+            self.profiles_save_at = Some(Instant::now() + Duration::from_secs(1));
+        }
+    }
+
+    /// Writes the library if it changed since it was last written.
+    fn save_profiles(&mut self) {
+        self.profiles_save_at = None;
+        let Some(path) = self.profiles_path.clone() else {
+            return;
+        };
+        if *self.profiles() == self.saved_profiles {
+            return;
+        }
+        let store = self.profiles().clone();
+        match store.save(&path) {
+            Ok(()) => self.profile_status = None,
+            Err(error) => {
+                let message = format!("Profiles were not saved · {error:#}");
+                diagnostics::event("setup", format_args!("{message}"));
+                eprintln!("{message}");
+                self.profile_status = Some(message);
+            }
+        }
+        // Not retried until the library changes again.
+        self.saved_profiles = store;
+    }
+
+    /// Shows the open or save dialog for a profile import or export, on its
+    /// own thread so the preview keeps drawing.
+    fn ask_for_file(&mut self, request: profiles::FileRequest) {
+        let Some(owner) = self
+            .presenter
+            .as_ref()
+            .and_then(|presenter| splash::hwnd(&presenter.window))
+        else {
+            return;
+        };
+        if std::mem::replace(&mut self.file_dialog_open, true) {
+            return;
+        }
+        let lang = self.language;
+        let (save, title, name) = match request {
+            profiles::FileRequest::Import => (
+                false,
+                lang.text("Import profiles", "Importar perfis"),
+                String::new(),
+            ),
+            profiles::FileRequest::Export(id) => (
+                true,
+                lang.text("Export profile", "Exportar perfil"),
+                self.profiles()
+                    .get(id)
+                    .map(|profile| profiles::export_name(profile, lang))
+                    .unwrap_or_default(),
+            ),
+        };
+        let owner = owner.0 as isize;
+        let proxy = self.proxy.clone();
+        let spawned = thread::Builder::new()
+            .name("profile file dialog".into())
+            .spawn(move || {
+                let picked = profiles::choose_file(owner, save, title, &name)
+                    .map_err(|error| format!("{error:#}"));
+                let _ = proxy.send_event(Event::ProfileFile(request, picked));
+            });
+        if spawned.is_err() {
+            self.file_dialog_open = false;
+        }
+    }
+
+    /// Imports or exports the profile file the dialog returned.
+    fn finish_file(
+        &mut self,
+        request: profiles::FileRequest,
+        picked: Result<Option<PathBuf>, String>,
+    ) {
+        self.file_dialog_open = false;
+        let notice = match (request, picked) {
+            (_, Ok(None)) => return,
+            (profiles::FileRequest::Import, Err(error)) => profiles::Notice::ImportFailed(error),
+            (profiles::FileRequest::Export(_), Err(error)) => profiles::Notice::ExportFailed(error),
+            (profiles::FileRequest::Import, Ok(Some(path))) => {
+                let imported = std::fs::read(&path)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|bytes| self.profiles_mut().import(&bytes));
+                match imported {
+                    Ok(ids) => {
+                        if let (Some(setup), Some(&first)) = (&mut self.setup, ids.first()) {
+                            setup.focus(first);
+                        }
+                        self.schedule_profiles_save();
+                        profiles::Notice::Imported(ids.len())
+                    }
+                    Err(error) => profiles::Notice::ImportFailed(format!("{error:#}")),
+                }
+            }
+            (profiles::FileRequest::Export(id), Ok(Some(path))) => {
+                match self.profiles().export(id, &path) {
+                    Ok(()) => profiles::Notice::Exported(display_path(&path)),
+                    Err(error) => profiles::Notice::ExportFailed(format!("{error:#}")),
+                }
+            }
+        };
+        diagnostics::event("setup", format_args!("Profile file: {notice:?}"));
+        if let Some(setup) = &mut self.setup {
+            setup.profiles.notice = Some(notice);
+        }
+        self.ui_dirty = true;
+    }
+
+    /// Opens the window where a launched profile asks: fullscreen or not,
+    /// on its preferred monitor when that is connected.
+    fn place_window(&mut self, profile: &setup::Profile) {
+        let Some(presenter) = &self.presenter else {
+            return;
+        };
+        let window = &presenter.window;
+        let monitor = profile
+            .monitor
+            .as_ref()
+            .and_then(|wanted| profiles::find_monitor(window.available_monitors(), wanted));
+        if profile.fullscreen {
+            let monitor = monitor.or_else(|| window.current_monitor());
+            window.set_fullscreen(Some(Fullscreen::Borderless(monitor)));
+        } else {
+            if self.fullscreen {
+                window.set_fullscreen(None);
+            }
+            if let Some(monitor) = monitor {
+                profiles::move_to(window, &monitor);
+            }
+        }
+        self.fullscreen = profile.fullscreen;
+        self.ui_dirty = true;
     }
 
     fn save_layout(&mut self) {
@@ -507,23 +685,6 @@ impl App {
         }
         // Not retried until the layout changes again.
         self.saved_layout = self.layout.clone();
-    }
-
-    fn save_profile(&mut self) {
-        if !self.profile_dirty || self.first_sample.is_none() {
-            return;
-        }
-        if let (Some(profile), Some(path)) = (&self.active_profile, &self.profile_path) {
-            match profile.save(path) {
-                Ok(()) => self.profile_dirty = false,
-                Err(error) => {
-                    let message = format!("Profile was not saved · {error:#}");
-                    diagnostics::event("setup", format_args!("{message}"));
-                    eprintln!("{message}");
-                    self.profile_status = Some(message);
-                }
-            }
-        }
     }
 
     fn preview_status(&self) -> String {
@@ -575,6 +736,7 @@ impl App {
         let was_menu_open = self.menu_open;
         let previous_filters = self.filters;
         let previous_picture = self.picture;
+        let previous_scaling = self.scaling;
         let previous_mix = self.audio.as_ref().map(audio::Monitor::mix);
         let mut mix = previous_mix;
         let previous_delay = self.audio.as_ref().map(|_| self.audio_delay_ms);
@@ -674,18 +836,21 @@ impl App {
         {
             self.audio_delay_ms = delay;
             self.audio_delay_at = Some(Instant::now() + Duration::from_millis(500));
-            if let Some(profile) = &mut self.active_profile {
-                profile.audio_delay_ms = delay;
-                self.profile_dirty = true;
-            }
+            self.remember(|profile| profile.audio_delay_ms = delay);
         }
-        if self.filters != previous_filters || self.picture != previous_picture {
-            if let Some(profile) = &mut self.active_profile {
-                profile.filters = self.filters;
-                profile.picture = self.picture;
-                self.profile_dirty = true;
-            }
+        if self.filters != previous_filters {
+            let filters = self.filters;
+            self.remember(|profile| profile.filters = filters);
             self.ui_dirty = true;
+        }
+        if self.picture != previous_picture {
+            let picture = self.picture;
+            self.remember(|profile| profile.picture = picture);
+            self.ui_dirty = true;
+        }
+        if self.scaling != previous_scaling {
+            let scaling = self.scaling;
+            self.remember(|profile| profile.scaling = scaling);
         }
         if let Some(frame) = frame
             && self.first_sample.is_none()
@@ -703,12 +868,34 @@ impl App {
                 self.update_title();
             }
             self.ui_dirty = true;
-            self.save_profile();
+            // A profile that shows a picture is the one to reopen.
+            if let Some(id) = self.active_profile.as_ref().map(|profile| profile.id)
+                && self.profiles().get(id).is_some()
+                && self.profiles().last != Some(id)
+            {
+                self.profiles_mut().last = Some(id);
+                self.schedule_profiles_save();
+            }
         }
         if let Some(setup) = &mut self.setup
             && std::mem::take(&mut setup.refresh)
         {
             self.load_catalog()?;
+        }
+        if let Some(request) = self
+            .setup
+            .as_mut()
+            .and_then(|setup| setup.file_request.take())
+        {
+            self.ask_for_file(request);
+        }
+        // Edits on the home screen save a moment after they are made.
+        if self
+            .setup
+            .as_ref()
+            .is_some_and(|setup| setup.store != self.saved_profiles)
+        {
+            self.schedule_profiles_save();
         }
         if go_home {
             self.open_setup(None, true)?;
@@ -862,7 +1049,13 @@ impl App {
             .active_profile
             .as_ref()
             .is_none_or(|previous| !previous.same_audio(&profile));
-        self.save_profile();
+        // Applying edits to the running profile keeps the window where the
+        // player put it, unless its own placement changed.
+        let place = self.active_profile.as_ref().is_none_or(|previous| {
+            previous.id != profile.id
+                || previous.fullscreen != profile.fullscreen
+                || previous.monitor != profile.monitor
+        });
         if change_audio {
             self.stop_audio();
             self.requested_audio = options;
@@ -885,11 +1078,20 @@ impl App {
         }
         self.filters = profile.filters;
         self.picture = profile.picture;
-        self.active_profile = Some(profile);
-        self.profile_dirty = true;
+        self.scaling = profile.scaling;
+        diagnostics::event(
+            "setup",
+            format_args!(
+                "Opening profile id={} fullscreen={} monitor={:?}",
+                profile.id, profile.fullscreen, profile.monitor
+            ),
+        );
         self.close_setup();
+        if place {
+            self.place_window(&profile);
+        }
+        self.active_profile = Some(profile);
         self.advance_preview()?;
-        self.save_profile();
         Ok(())
     }
 
@@ -898,8 +1100,15 @@ impl App {
             "setup",
             format_args!("Opening device selection message={message:?}"),
         );
-        let mut setup = setup::Setup::new(self.active_profile.as_ref(), message);
+        let mut setup = setup::Setup::new(std::mem::take(&mut self.profiles), message);
         setup.allow_cancel = allow_cancel;
+        if let Some(id) = self.active_profile.as_ref().map(|profile| profile.id) {
+            setup.running = Some(id);
+            setup.focus(id);
+        }
+        if let Some(presenter) = &self.presenter {
+            setup.monitors = profiles::monitors(&presenter.window);
+        }
         setup.catalog = self.cached_catalog.take();
         // Inputs may have changed while the preview ran, so a preview's home
         // screen lists them again. After the first request, an absent catalog
@@ -920,7 +1129,9 @@ impl App {
     fn close_setup(&mut self) {
         if let Some(setup) = self.setup.take() {
             self.cached_catalog = setup.catalog;
+            self.profiles = setup.store;
             self.pointer.reset(Instant::now());
+            self.schedule_profiles_save();
         }
         self.update_title();
         self.ui_dirty = true;
@@ -1231,13 +1442,29 @@ impl ApplicationHandler<Event> for App {
 
         // Windows with the menu draw their own title bar. HDR and measurement
         // windows, which have no menu, keep the system one.
-        let attributes = Window::default_attributes()
+        let size = LogicalSize::new(1100, 690);
+        let mut attributes = Window::default_attributes()
             .with_decorations(!self.preview_menu_enabled)
             .with_undecorated_shadow(true)
             .with_title(self.window_title())
-            .with_inner_size(LogicalSize::new(1100, 690))
+            .with_inner_size(size)
             .with_min_inner_size(LogicalSize::new(340, 240))
             .with_visible(false);
+        // A profile that reopens at startup opens on its monitor from the
+        // start, rather than appearing elsewhere and moving.
+        if self.setup_auto
+            && let Some(wanted) = self
+                .setup
+                .as_ref()
+                .and_then(|setup| setup.store.startup())
+                .and_then(|profile| profile.monitor.clone())
+            && let Some(monitor) = profiles::find_monitor(event_loop.available_monitors(), &wanted)
+        {
+            attributes = attributes.with_position(profiles::centered(
+                &monitor,
+                size.to_physical(monitor.scale_factor()),
+            ));
+        }
         let result = event_loop
             .create_window(attributes)
             .inspect(|window| {
@@ -1264,6 +1491,9 @@ impl ApplicationHandler<Event> for App {
                     "renderer",
                     format_args!("Initialized {}", presenter.description),
                 );
+                if let Some(setup) = &mut self.setup {
+                    setup.monitors = profiles::monitors(&presenter.window);
+                }
                 self.presenter = Some(presenter);
             }
             Err(error) => return self.fail(event_loop, format!("{error:#}")),
@@ -1295,6 +1525,7 @@ impl ApplicationHandler<Event> for App {
                 }
             }
             Event::Close => event_loop.exit(),
+            Event::ProfileFile(request, picked) => self.finish_file(request, picked),
             Event::DevicesChanged => {
                 // One device brings several interfaces, and its driver may
                 // still be starting, so wait for the burst to settle.
@@ -1381,7 +1612,6 @@ impl ApplicationHandler<Event> for App {
                 if (profile_capture || matches!(self.source, Source::SyntheticReconnect))
                     && error.is::<capture::DeviceUnavailable>()
                 {
-                    self.save_profile();
                     if !self.video_recovering {
                         eprintln!("Video unavailable, waiting to reconnect · {error:#}");
                     }
@@ -1622,6 +1852,13 @@ impl ApplicationHandler<Event> for App {
                 next_wake = Some(next_wake.map_or(at, |wake| wake.min(at)));
             }
         }
+        if let Some(at) = self.profiles_save_at {
+            if at <= now {
+                self.save_profiles();
+            } else {
+                next_wake = Some(next_wake.map_or(at, |wake| wake.min(at)));
+            }
+        }
         // Playing with only a controller sends no input the system sees.
         self.awake
             .set(self.setup.is_none() && self.presenter.is_some());
@@ -1690,6 +1927,7 @@ impl ApplicationHandler<Event> for App {
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         self.save_layout();
+        self.save_profiles();
         self.awake.set(false);
         self.stop.store(true, Relaxed);
         self.audio_stop.store(true, Relaxed);
@@ -1869,38 +2107,26 @@ fn run() -> Result<()> {
         ),
     };
     diagnostics::event("application", format_args!("Opening source={source:?}"));
-    let (setup, setup_auto, profile_path) = if let Some((force, path)) = setup_force {
-        let (path, profile, message) = match path.map_or_else(setup::Profile::path, Ok) {
-            Ok(path) => match setup::Profile::load(&path) {
-                Ok(profile) => (Some(path), profile, None),
-                Err(error) => (
-                    Some(path),
-                    None,
-                    Some(format!("Profile is unavailable · {error:#}")),
+    let (setup, setup_auto, profiles_path, saved_profiles) =
+        if let Some((force, path)) = setup_force {
+            let (path, store, message) = profiles::Store::open(path);
+            let auto = !force && store.startup().is_some_and(|profile| profile.auto_open);
+            diagnostics::event(
+                "setup",
+                format_args!(
+                    "Profiles loaded={} reopen_preview={auto} message={message:?}",
+                    store.profiles.len()
                 ),
-            },
-            Err(error) => (
-                None,
-                None,
-                Some(format!("Profile is unavailable · {error:#}")),
-            ),
+            );
+            (
+                Some(setup::Setup::new(store.clone(), message)),
+                auto,
+                path,
+                store,
+            )
+        } else {
+            (None, false, None, profiles::Store::default())
         };
-        let auto = !force && profile.as_ref().is_some_and(|profile| profile.auto_open);
-        diagnostics::event(
-            "setup",
-            format_args!(
-                "Profile loaded={} reopen_preview={auto} message={message:?}",
-                profile.is_some()
-            ),
-        );
-        (
-            Some(setup::Setup::new(profile.as_ref(), message)),
-            auto,
-            path,
-        )
-    } else {
-        (None, false, None)
-    };
     let event_loop = EventLoop::with_user_event().build()?;
     let language_path = setup::Profile::path()
         .ok()
@@ -1933,9 +2159,12 @@ fn run() -> Result<()> {
         cached_catalog: None,
         setup_auto,
         catalog_request: 0,
-        profile_path,
+        profiles_path,
+        profiles: profiles::Store::default(),
+        saved_profiles,
+        profiles_save_at: None,
+        file_dialog_open: false,
         active_profile: None,
-        profile_dirty: false,
         profile_status: None,
         duration,
         proxy: event_loop.create_proxy(),
@@ -1995,7 +2224,7 @@ fn run() -> Result<()> {
     let run_result = event_loop.run_app(&mut app);
     app.stop.store(true, Relaxed);
     app.audio_stop.store(true, Relaxed);
-    app.save_profile();
+    app.save_profiles();
     if let Some(worker) = app.worker.take() {
         worker
             .join()

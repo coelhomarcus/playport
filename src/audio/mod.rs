@@ -105,7 +105,17 @@ pub struct Options {
     pub exercise: bool,
     pub bypass: bool,
     pub delay_ms: u32,
+    /// Plays on the system default while a chosen output is not connected,
+    /// and returns to it once it is. Profiles use it; the command line
+    /// waits for the output it names.
+    pub fallback_output: bool,
 }
+
+/// How often a monitor playing on the system default looks for the output
+/// it was given.
+const FALLBACK_CHECK: Duration = Duration::from_secs(2);
+/// The status detail while the chosen output is missing.
+pub const FALLBACK_NOTE: &str = "saved output missing, playing on the system default";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(default)]
@@ -271,6 +281,9 @@ fn run(
     let mut generation = 0;
     let mut step = 0;
     let mut retry_at = start;
+    // Playing on the system default while the chosen output is missing.
+    let mut on_fallback = false;
+    let mut fallback_check = start;
     let mut last_status = String::new();
     let mut status = |message: &str| {
         if message != last_status {
@@ -330,24 +343,52 @@ fn run(
             status(reason);
             retry_at = Instant::now() + RETRY;
         }
+        let output = if request.alternate {
+            options.alternate.as_ref().unwrap_or(&options.output)
+        } else {
+            &options.output
+        };
+        // Back to the chosen output as soon as it is connected again.
+        if on_fallback && running.is_some() && now >= fallback_check {
+            fallback_check = now + FALLBACK_CHECK;
+            if output.resolve(false).is_ok()
+                && let Some(active) = running.take()
+            {
+                remember(&mut reports, active.finish());
+                on_fallback = false;
+                retry_at = now;
+                status("Opening audio");
+            }
+        }
         if request.enabled && running.is_none() && now >= retry_at {
-            let output = if request.alternate {
-                options.alternate.as_ref().unwrap_or(&options.output)
-            } else {
-                &options.output
-            };
+            // A profile's output that is not connected plays on the system
+            // default meanwhile.
+            let fallback = options.fallback_output
+                && matches!(output, Endpoint::Id(_))
+                && output.resolve(false).is_err();
+            let system_default = Endpoint::Default;
+            let target = if fallback { &system_default } else { output };
             let cancelled = || {
                 stop.load(Relaxed)
                     || control.lock().expect("audio request lock").revision != request.revision
             };
-            let result = open(&options, output, &level, &cancelled, generation + 1);
+            let result = open(&options, target, &level, &cancelled, generation + 1);
             if cancelled() {
                 continue;
             }
             match result {
                 Ok(active) => {
                     generation += 1;
-                    status(&format!("Audio active · {}", active.format));
+                    if fallback {
+                        status(&format!(
+                            "Audio active · {} · {FALLBACK_NOTE}",
+                            active.format
+                        ));
+                    } else {
+                        status(&format!("Audio active · {}", active.format));
+                    }
+                    on_fallback = fallback;
+                    fallback_check = now + FALLBACK_CHECK;
                     running = Some(active);
                 }
                 Err(error) => {
