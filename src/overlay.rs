@@ -108,17 +108,12 @@ pub struct Header<'a> {
     pub back: &'a str,
     pub back_hint: &'a str,
     pub home: &'a str,
-    /// Short names of the languages, with their full names for the hover
-    /// text, and the one in use.
-    pub languages: [(&'a str, &'a str); 2],
-    pub language: usize,
 }
 
 #[derive(Default)]
 pub struct HeaderResponse {
     pub close: bool,
     pub home: bool,
-    pub switch_language: bool,
     /// The space left between the header and the taskbar.
     pub bottom: f32,
 }
@@ -198,18 +193,6 @@ pub fn header(root: &mut Ui, header: &Header<'_>) -> HeaderResponse {
     response.home = home.clicked();
     let mut bottom = button.bottom();
 
-    // Beside it, the language as a two-part switch.
-    response.switch_language = language_switch(
-        root,
-        Rect::from_min_size(
-            pos2(button.right() + 8.0, button.top()),
-            vec2(0.0, button.height()),
-        ),
-        &header.languages,
-        header.language,
-    )
-    .0;
-
     // Right: back to the preview, as text and as a close tile.
     let back = back_control(
         root,
@@ -244,79 +227,6 @@ pub fn header(root: &mut Ui, header: &Header<'_>) -> HeaderResponse {
 /// Narrow or short windows get the compact header and taskbar.
 pub fn is_compact(screen: Rect) -> bool {
     screen.width() < 820.0 || screen.height() < 520.0
-}
-
-/// The language as a two-part switch whose left edge and height are those of
-/// `at`. Returns whether the other language was picked, and the switch.
-pub fn language_switch(
-    root: &mut Ui,
-    at: Rect,
-    languages: &[(&str, &str); 2],
-    language: usize,
-) -> (bool, Rect) {
-    let painter = root.painter().clone();
-    let mut switch = false;
-    let mut x = at.left();
-    for (index, (short, full)) in languages.iter().enumerate() {
-        let active = index == language;
-        let label = painter.layout_no_wrap(
-            (*short).to_owned(),
-            FontId::proportional(12.5),
-            if active {
-                crate::theme::accent()
-            } else {
-                MUTED
-            },
-        );
-        let rect = Rect::from_min_size(pos2(x, at.top()), vec2(label.size().x + 20.0, at.height()));
-        let segment = root.interact(
-            rect,
-            Id::unique(("overlay language", index)),
-            Sense::click(),
-        );
-        segment.widget_info(|| {
-            egui::WidgetInfo::selected(egui::Role::RadioButton, true, active, *full)
-        });
-        let corners = if index == 0 {
-            CornerRadius {
-                nw: RADIUS,
-                sw: RADIUS,
-                ne: 0,
-                se: 0,
-            }
-        } else {
-            CornerRadius {
-                nw: 0,
-                sw: 0,
-                ne: RADIUS,
-                se: RADIUS,
-            }
-        };
-        let fill = if segment.hovered() {
-            TILE_HOVER
-        } else if active {
-            TILE_ACTIVE
-        } else {
-            TILE
-        };
-        painter.rect_filled(rect, corners, fill);
-        focus_ring(root, &segment, rect);
-        painter.galley(
-            rect.center() - label.size() / 2.0,
-            label,
-            if active {
-                crate::theme::accent()
-            } else {
-                MUTED
-            },
-        );
-        if segment.clicked() && !active {
-            switch = true;
-        }
-        segment.on_hover_text(*full);
-        x = rect.right();
-    }
-    (switch, Rect::from_min_max(at.min, pos2(x, at.bottom())))
 }
 
 pub struct Back {

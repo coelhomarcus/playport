@@ -1093,13 +1093,8 @@ fn preview_overlay(
             back: lang.text("Back to preview", "Voltar à prévia"),
             back_hint: "Esc",
             home: lang.text("Home screen", "Tela inicial"),
-            languages: [("PT", "Português"), ("EN", "English")],
-            language: usize::from(lang == crate::i18n::Language::English),
         },
     );
-    if header.switch_language {
-        *controls.language = lang.other();
-    }
     if header.close {
         *controls.menu_open = false;
     }
