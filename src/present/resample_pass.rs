@@ -354,7 +354,7 @@ impl Targets {
 }
 
 /// A full-screen triangle pipeline with the layout its entry points use.
-fn pipeline(
+pub(super) fn pipeline(
     device: &Device,
     module: &ShaderModule,
     entry: &str,

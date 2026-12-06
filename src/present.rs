@@ -93,6 +93,7 @@ pub struct Presenter {
     context: egui::Context,
     ui: egui_winit::State,
     crt: crt_pass::CrtPasses,
+    look: look_pass::LookPasses,
     resample: resample_pass::ResamplePasses,
     /// This refresh's place in the rolling scan cycle.
     scan_refresh: u32,
@@ -375,7 +376,7 @@ fn display_controls(
     scaling: &mut Scaling,
     picture: &mut Picture,
     mode: Option<&Mode>,
-    crt: bool,
+    filter_pixels: bool,
     lang: crate::i18n::Language,
 ) -> bool {
     use crate::overlay::{dropdown, section, section_action, slider, toggle_row};
@@ -429,7 +430,7 @@ fn display_controls(
 
     crate::overlay::gap(ui);
     let region = mode.map(|mode| picture.region(mode));
-    resample_controls(ui, &mut picture.resample, region, crt, lang);
+    resample_controls(ui, &mut picture.resample, region, filter_pixels, lang);
 
     crate::overlay::gap(ui);
     section(ui, lang.text("Aspect ratio", "Proporção"));
@@ -562,7 +563,7 @@ fn resample_controls(
     ui: &mut egui::Ui,
     resample: &mut crate::resample::Resample,
     region: Option<[u32; 4]>,
-    crt: bool,
+    filter_pixels: bool,
     lang: crate::i18n::Language,
 ) {
     use crate::overlay::{dropdown, gap, note, section, slider};
@@ -577,12 +578,12 @@ fn resample_controls(
     if let Some(index) = dropdown(ui, "resample", &options, current.unwrap_or(0)) {
         resample.method = Method::ALL[index];
     }
-    if crt {
+    if filter_pixels {
         note(
             ui,
             lang.text(
-                "The CRT filter draws its own pixels instead.",
-                "O filtro CRT desenha os próprios pixels no lugar.",
+                "The filter draws its own pixels instead.",
+                "O filtro desenha os próprios pixels no lugar.",
             ),
             ui::MUTED,
         );
@@ -703,11 +704,14 @@ fn tool_content(
     let mut crop_guide = false;
     match tool {
         Tool::Display => {
-            let crt = controls.filters.kind == crate::filter::Kind::Crt;
-            crop_guide = display_controls(ui, controls.scaling, controls.picture, mode, crt, lang);
+            let own = controls.filters.draws_picture();
+            crop_guide = display_controls(ui, controls.scaling, controls.picture, mode, own, lang);
         }
         Tool::Picture => color_controls(ui, &mut controls.picture.adjust, lang),
-        Tool::Filters => filter_controls(ui, controls.filters, mode, display_rate, lang),
+        Tool::Filters => {
+            let region = mode.map(|mode| controls.picture.region(mode));
+            filter_controls(ui, controls.filters, mode, region, display_rate, lang);
+        }
         Tool::Audio => {
             section(ui, lang.text("Monitor", "Monitor"));
             match controls.mix.as_deref_mut() {
@@ -762,6 +766,7 @@ fn filter_controls(
     ui: &mut egui::Ui,
     filters: &mut crate::filter::Filters,
     mode: Option<&Mode>,
+    region: Option<[u32; 4]>,
     display_rate: Option<u32>,
     lang: crate::i18n::Language,
 ) {
@@ -779,6 +784,7 @@ fn filter_controls(
                 }
         }
         Kind::Sharpen => filters.sharpen != Sharpen::default(),
+        Kind::Lcd => filters.lcd != filters.lcd.restored(),
     };
     if section_action(
         ui,
@@ -795,6 +801,7 @@ fn filter_controls(
                 };
             }
             Kind::Sharpen => filters.sharpen = Sharpen::default(),
+            Kind::Lcd => filters.lcd = filters.lcd.restored(),
         }
     }
     let options: Vec<_> = Kind::ALL
@@ -809,6 +816,7 @@ fn filter_controls(
     match filters.kind {
         Kind::None => return,
         Kind::Crt => crt_controls(ui, &mut filters.crt, mode, display_rate, lang),
+        Kind::Lcd => lcd_controls(ui, &mut filters.lcd, region, lang),
         Kind::Sharpen => {
             gap(ui);
             section(ui, lang.text("Sharpen", "Nitidez"));
@@ -832,6 +840,144 @@ fn filter_controls(
         None,
     );
     filters.plain_screenshots = !in_screenshots;
+}
+
+/// The LCD filter's settings: the screen, its game pixels and fine tuning.
+fn lcd_controls(
+    ui: &mut egui::Ui,
+    lcd: &mut crate::lcd::Lcd,
+    region: Option<[u32; 4]>,
+    lang: crate::i18n::Language,
+) {
+    use crate::lcd::{Columns, Lcd, Lines, Screen};
+    use crate::overlay::{dropdown, gap, note, section, section_action, slider, toggle_row};
+    gap(ui);
+    section(ui, lang.text("Screen", "Tela"));
+    let options: Vec<_> = Screen::ALL
+        .iter()
+        .map(|screen| (screen.label(lang), screen.detail(lang)))
+        .collect();
+    let current = Screen::ALL.iter().position(|s| *s == lcd.screen);
+    if let Some(index) = dropdown(ui, "lcd screen", &options, current.unwrap_or(0)) {
+        lcd.switch(Screen::ALL[index]);
+    }
+    gap(ui);
+    section(ui, lang.text("Game lines", "Linhas do jogo"));
+    let options: Vec<_> = Lines::ALL
+        .iter()
+        .map(|lines| (lines.label(lang), lines.detail(lang)))
+        .collect();
+    let current = Lines::ALL.iter().position(|l| *l == lcd.lines);
+    if let Some(index) = dropdown(ui, "lcd lines", &options, current.unwrap_or(0)) {
+        lcd.lines = Lines::ALL[index];
+    }
+    gap(ui);
+    section(ui, lang.text("Pixels per line", "Pixels por linha"));
+    let options: Vec<_> = Columns::ALL
+        .iter()
+        .map(|columns| (columns.label(lang), columns.detail(lang)))
+        .collect();
+    let current = Columns::ALL.iter().position(|c| *c == lcd.columns);
+    if let Some(index) = dropdown(ui, "lcd columns", &options, current.unwrap_or(0)) {
+        lcd.columns = Columns::ALL[index];
+    }
+    if let Some([_, _, width, height]) = region {
+        let (columns, lines) = lcd.grid(width, height);
+        note(
+            ui,
+            &match lang {
+                crate::i18n::Language::English => {
+                    format!("{columns} × {lines} game pixels. Crop the borders in Display.")
+                }
+                crate::i18n::Language::Portuguese => {
+                    format!("{columns} × {lines} pixels do jogo. Corte as bordas em Exibição.")
+                }
+            },
+            ui::MUTED,
+        );
+    }
+
+    gap(ui);
+    let defaults = lcd.restored();
+    let tuning = |lcd: &Lcd| {
+        (
+            lcd.grid,
+            lcd.spacing,
+            lcd.contrast,
+            lcd.color,
+            lcd.ghosting,
+            lcd.four_shades,
+            lcd.subpixels,
+        )
+    };
+    if section_action(
+        ui,
+        lang.text("Fine tuning", "Ajustes finos"),
+        lang.text("Reset", "Zerar"),
+        tuning(lcd) != tuning(&defaults),
+    ) {
+        *lcd = defaults;
+    }
+    let percent = |value: i32| format!("{value}%");
+    slider(
+        ui,
+        &mut lcd.grid,
+        Lcd::GRID,
+        defaults.grid,
+        lang.text("Grid", "Grade"),
+        percent,
+    );
+    slider(
+        ui,
+        &mut lcd.spacing,
+        Lcd::SPACING,
+        defaults.spacing,
+        lang.text("Spacing", "Espaçamento"),
+        percent,
+    );
+    slider(
+        ui,
+        &mut lcd.contrast,
+        Lcd::CONTRAST,
+        defaults.contrast,
+        lang.text("Contrast", "Contraste"),
+        percent,
+    );
+    if lcd.screen.treats_color() {
+        slider(
+            ui,
+            &mut lcd.color,
+            Lcd::COLOR,
+            defaults.color,
+            lang.text("Screen color", "Cor da tela"),
+            percent,
+        );
+    }
+    slider(
+        ui,
+        &mut lcd.ghosting,
+        Lcd::GHOSTING,
+        defaults.ghosting,
+        lang.text("Ghosting", "Rastro"),
+        percent,
+    );
+    gap(ui);
+    section(ui, lang.text("Options", "Opções"));
+    if lcd.screen.monochrome() {
+        toggle_row(
+            ui,
+            &mut lcd.four_shades,
+            lang.text("Four shades", "Quatro tons"),
+            Some(lang.text("Off for a smooth ramp", "Desligado para uma rampa suave")),
+        );
+    } else {
+        toggle_row(
+            ui,
+            &mut lcd.subpixels,
+            lang.text("RGB subpixels", "Subpixels RGB"),
+            Some(lang.text("Needs large game pixels", "Precisa de pixels grandes")),
+        );
+    }
 }
 
 /// The CRT filter's settings: the display, how it draws, and fine tuning.
@@ -1334,6 +1480,7 @@ impl Presenter {
         let context = egui::Context::default();
         ui::configure(&context);
         let crt = crt_pass::CrtPasses::new(&device, config.format);
+        let look = look_pass::LookPasses::new(&device, config.format);
         progress(0.85);
         let resample = resample_pass::ResamplePasses::new(&device, config.format);
         progress(0.9);
@@ -1366,6 +1513,7 @@ impl Presenter {
             context,
             ui,
             crt,
+            look,
             resample,
             scan_refresh: 0,
             scanning: false,
@@ -1491,15 +1639,36 @@ impl Presenter {
             (filters.active_crt(), filters.sharpen_strength())
         };
         let crt = crt.zip(self.crt.draw());
+        let look = if filters.plain_screenshots {
+            None
+        } else {
+            filters.active_look()
+        };
+        let look = look.zip(self.look.draw());
         // The resampling passes hold the frame on screen. They are released
-        // while the CRT filter is on.
+        // while a filter draws its own pixels.
         let resample = picture
             .resample
             .active()
-            .filter(|_| filters.active_crt().is_none())
+            .filter(|_| !filters.draws_picture())
             .and(self.resample.draw());
-        let texture = match (crt, resample) {
-            (None, Some((pipeline, inputs))) => {
+        let texture = match (crt, look, resample) {
+            (_, Some((look, (pipeline, inputs))), _) => {
+                let width = window[2].round().max(1.0) as u32;
+                let height = window[3].round().max(1.0) as u32;
+                let settings = look.uniforms(
+                    visible_width,
+                    visible_height,
+                    [0.0, 0.0, width as f32, height as f32],
+                    format.is_srgb(),
+                );
+                self.look.write_settings(&self.queue, &settings);
+                let texture = screenshot::target(&self.device, format, width, height);
+                let view = texture.create_view(&Default::default());
+                offscreen(&mut encoder, &view, pipeline, inputs);
+                texture
+            }
+            (None, None, Some((pipeline, inputs))) => {
                 // The picture at its size in the window, as the method drew it.
                 let width = window[2].round().max(1.0) as u32;
                 let height = window[3].round().max(1.0) as u32;
@@ -1534,7 +1703,7 @@ impl Presenter {
                 offscreen(&mut encoder, &view, pipeline, inputs);
                 texture
             }
-            (Some((crt, (pipeline, inputs))), _) => {
+            (Some((crt, (pipeline, inputs))), _, _) => {
                 let width = window[2].round().max(1.0) as u32;
                 let height = window[3].round().max(1.0) as u32;
                 let settings = crate::crt::Uniforms::new(
@@ -1551,7 +1720,7 @@ impl Presenter {
                 offscreen(&mut encoder, &view, pipeline, inputs);
                 texture
             }
-            (None, None) => {
+            (None, None, None) => {
                 let (width, height) = screenshot::plain_size(visible_height, picture.shape(mode))?;
                 let mut settings = uniforms(
                     mode,
@@ -1761,6 +1930,7 @@ impl Presenter {
         // HDR output keeps the picture untouched.
         let hdr = self.output.hdr_input().is_some();
         let crt_settings = controls.filters.active_crt().filter(|_| !hdr);
+        let look_settings = controls.filters.active_look().filter(|_| !hdr);
         let sharpen = if hdr {
             0.0
         } else {
@@ -1796,6 +1966,11 @@ impl Presenter {
         if crt_settings.is_none() {
             self.crt.release();
         }
+        let look = look_settings.filter(|_| mode.is_some() && video_bind.is_some());
+        if look_settings.is_none() {
+            self.look.release();
+        }
+        let mut fresh_look = false;
         let mut picture = *controls.picture;
         if overlay.crop_guide {
             picture.crop = crate::picture::Crop::default();
@@ -1830,11 +2005,12 @@ impl Presenter {
         }
         let field = (self.field ^ u32::from(picture.bottom_field_first)) as f32;
         // Resampling other than nearest neighbour has its own passes. The
-        // CRT filter draws its own picture, and HDR stays untouched.
+        // CRT and look filters draw their own picture, and HDR stays
+        // untouched.
         let resample = picture
             .resample
             .active()
-            .filter(|_| !hdr && crt_settings.is_none())
+            .filter(|_| !hdr && crt_settings.is_none() && look_settings.is_none())
             .map(|_| picture.resample);
         if resample.is_none() {
             self.resample.release();
@@ -1891,6 +2067,29 @@ impl Presenter {
                     true,
                 );
                 uniforms.field[1] = field;
+            } else if let Some(look) = look {
+                let grid = look.grid(visible_width, visible_height);
+                let settings = look.uniforms(
+                    visible_width,
+                    visible_height,
+                    uniforms.rect,
+                    self.config.format.is_srgb(),
+                );
+                fresh_look = self
+                    .look
+                    .prepare(&self.device, &self.queue, grid, &settings);
+                // The decode pass fills a texture with one texel per game
+                // pixel, gamma encoded as the console sent it.
+                uniforms = self::uniforms(
+                    mode,
+                    color,
+                    grid.0,
+                    grid.1,
+                    Scaling::Stretch,
+                    &picture,
+                    false,
+                );
+                uniforms.field[1] = field;
             } else if let Some(resample) = resample {
                 let decoded = resample.grid(visible_width, visible_height);
                 let output = (uniforms.rect[2] as u32, uniforms.rect[3] as u32);
@@ -1929,12 +2128,20 @@ impl Presenter {
         {
             self.crt.encode(&mut encoder, bind);
         }
+        // A look with trails takes each frame once, so that redrawing the
+        // same frame does not shorten them.
+        if let (Some(look), Some(bind)) = (look, video_bind)
+            && (observation.is_some() || fresh_look || field_changed || look.persistence() == 0.0)
+        {
+            self.look.encode(&mut encoder, bind);
+        }
         // Without the rolling scan every draw takes the current frame, so
         // the resampling passes run each time.
         if resampling && let Some(bind) = video_bind {
             self.resample.encode(&mut encoder, bind);
         }
         let crt_draw = crt.and(self.crt.draw());
+        let look_draw = look.and(self.look.draw());
         let resample_draw = if resampling {
             self.resample.draw()
         } else {
@@ -1954,7 +2161,7 @@ impl Presenter {
                 })],
                 ..Default::default()
             });
-            if let Some((pipeline, inputs)) = crt_draw.or(resample_draw) {
+            if let Some((pipeline, inputs)) = crt_draw.or(look_draw).or(resample_draw) {
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, inputs, &[]);
                 pass.draw(0..3, 0..1);
@@ -2302,6 +2509,7 @@ fn video_bind_group(
 }
 
 mod crt_pass;
+mod look_pass;
 mod performance;
 mod resample_pass;
 mod screenshot;

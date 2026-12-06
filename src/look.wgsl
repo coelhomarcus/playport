@@ -1,0 +1,162 @@
+// The filters that draw the game's own pixels: `grade` treats the color of
+// the picture decoded at one texel per game pixel and keeps a share of the
+// previous frame; `draw` draws those pixels into the window with the grid
+// of an LCD between them. Colors between the passes are linear light.
+struct Look {
+    // Picture rectangle in the target: left, top, width, height.
+    rect: vec4f,
+    // Columns and lines, how strongly the grid shows (0 to 1), and the
+    // width of its lines in parts of a pixel.
+    grid: vec4f,
+    // Screen (0 none, 1 Game Boy, 2 Pocket, 3 Color, 4 Advance, 5 generic
+    // LCD), color strength (0 to 1), contrast (1 is none), and the share of
+    // the previous frame kept.
+    screen: vec4f,
+    // 1 for RGB subpixels, 1 when the target encodes sRGB itself, 1 to
+    // ignore the previous frame, 1 for four shades.
+    options: vec4f,
+    // The unlit panel's color, gamma encoded, and 1 when the grid shows it
+    // instead of darkness.
+    background: vec4f,
+    // Four shades, dark to light, gamma encoded.
+    shades: array<vec4f, 4>,
+};
+@group(0) @binding(0) var decoded: texture_2d<f32>;
+@group(0) @binding(1) var history: texture_2d<f32>;
+@group(0) @binding(2) var<uniform> look: Look;
+@group(0) @binding(3) var picture: texture_2d<f32>;
+
+@vertex
+fn vertex(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
+    let vertices = array(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
+    return vec4f(vertices[index], 0.0, 1.0);
+}
+
+fn to_linear(encoded: vec3f) -> vec3f {
+    let rgb = clamp(encoded, vec3f(0.0), vec3f(1.0));
+    return select(rgb / 12.92, pow((rgb + 0.055) / 1.055, vec3f(2.4)), rgb > vec3f(0.04045));
+}
+
+fn to_gamma(linear: vec3f) -> vec3f {
+    let rgb = clamp(linear, vec3f(0.0), vec3f(1.0));
+    return select(rgb * 12.92, 1.055 * pow(rgb, vec3f(1.0 / 2.4)) - 0.055, rgb > vec3f(0.0031308));
+}
+
+fn luma(rgb: vec3f) -> f32 {
+    return dot(rgb, vec3f(0.299, 0.587, 0.114));
+}
+
+// The screen's shade for a brightness from 0 to 1: one of the four, or a
+// smooth ramp through them.
+fn shade(level: f32) -> vec3f {
+    let clamped = clamp(level, 0.0, 1.0);
+    if look.options.w != 0.0 {
+        return look.shades[u32(min(floor(clamped * 4.0), 3.0))].rgb;
+    }
+    let along = clamped * 3.0;
+    let index = u32(min(floor(along), 2.0));
+    return mix(look.shades[index].rgb, look.shades[index + 1u].rgb, along - f32(index));
+}
+
+// The Advance's panel: a darker response and channels that bleed into
+// each other. Rows: red, green, blue; each sums to one, so gray stays gray.
+const ADVANCE = mat3x3f(
+    vec3f(0.82, 0.10, 0.12),
+    vec3f(0.24, 0.70, 0.16),
+    vec3f(-0.06, 0.20, 0.72),
+);
+
+// The screen's color treatment, gamma encoded in and out.
+fn screen_color(rgb: vec3f) -> vec3f {
+    let kind = u32(look.screen.x);
+    let strength = look.screen.y;
+    let contrast = look.screen.z;
+    if kind == 1u || kind == 2u {
+        // Contrast moves the shades toward or away from the unlit panel.
+        let shaded = mix(rgb, shade(luma(rgb)), strength);
+        return clamp(mix(look.background.rgb, shaded, contrast), vec3f(0.0), vec3f(1.0));
+    }
+    var treated = rgb;
+    if kind == 3u {
+        // The Color's panel mixes neighbouring channels and washes color
+        // out, with the channel mix emulators publish for it.
+        let washed = vec3f(
+            dot(rgb, vec3f(13.0, 2.0, 1.0)) / 16.0,
+            dot(rgb, vec3f(0.0, 3.0, 1.0)) / 4.0,
+            dot(rgb, vec3f(3.0, 2.0, 11.0)) / 16.0,
+        );
+        treated = mix(rgb, washed, strength);
+    } else if kind == 4u {
+        let panel = ADVANCE * pow(rgb, vec3f(3.2)) * 0.96;
+        treated = mix(rgb, pow(clamp(panel, vec3f(0.0), vec3f(1.0)), vec3f(1.0 / 2.2)), strength);
+    }
+    return clamp((treated - 0.5) * contrast + 0.5, vec3f(0.0), vec3f(1.0));
+}
+
+@fragment
+fn grade(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    let cell = vec2i(floor(position.xy));
+    let rgb = clamp(textureLoad(decoded, cell, 0).rgb, vec3f(0.0), vec3f(1.0));
+    var color = to_linear(screen_color(rgb));
+    // A slow panel keeps part of what it showed before.
+    let keep = select(look.screen.w, 0.0, look.options.z != 0.0);
+    if keep > 0.0 {
+        color = mix(color, textureLoad(history, cell, 0).rgb, keep);
+    }
+    return vec4f(color, 1.0);
+}
+
+// The share of a screen pixel spanning `footprint` around `at` that falls
+// inside `low` to `high`, all in parts of a game pixel.
+fn overlap(at: f32, footprint: f32, low: f32, high: f32) -> f32 {
+    let half = footprint * 0.5;
+    return clamp(min(at + half, high) - max(at - half, low), 0.0, footprint) / footprint;
+}
+
+@fragment
+fn draw(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    let uv = (position.xy - look.rect.xy) / look.rect.zw;
+    if any(uv < vec2f(0.0)) || any(uv >= vec2f(1.0)) {
+        return vec4f(0.0, 0.0, 0.0, 1.0);
+    }
+    let grid = look.grid.xy;
+    let at = uv * grid;
+    let cell = min(vec2i(floor(at)), vec2i(grid) - 1);
+    var color = textureLoad(picture, cell, 0).rgb;
+    let inside = fract(at);
+    // Game pixels per screen pixel, and screen pixels per game pixel.
+    let footprint = grid / look.rect.zw;
+    let size = min(look.rect.z / grid.x, look.rect.w / grid.y);
+
+    // The grid fades out where game pixels are too small to show it
+    // without moiré.
+    let strength = look.grid.z * clamp((size - 2.0) * 0.5, 0.0, 1.0);
+    if strength > 0.0 {
+        // Lines of the grid's width centred on each pixel's edges.
+        let edge = min(inside, 1.0 - inside);
+        let half = look.grid.w * 0.5;
+        let gap_x = overlap(edge.x, footprint.x, -half, half);
+        let gap_y = overlap(edge.y, footprint.y, -half, half);
+        let lit = mix(1.0, (1.0 - gap_x) * (1.0 - gap_y), strength);
+        if look.background.w != 0.0 {
+            // Between the dark pixels shows the pale, unlit panel.
+            color = mix(to_linear(look.background.rgb), color, lit);
+        } else {
+            color *= lit;
+        }
+    }
+    // Red, green and blue stripes need three screen pixels or more each.
+    let stripes = look.options.x * clamp((size - 4.0) * 0.25, 0.0, 1.0);
+    if stripes > 0.0 {
+        let lit = vec3f(
+            overlap(inside.x, footprint.x, 0.0, 1.0 / 3.0),
+            overlap(inside.x, footprint.x, 1.0 / 3.0, 2.0 / 3.0),
+            overlap(inside.x, footprint.x, 2.0 / 3.0, 1.0),
+        );
+        // The other two colors still glow a little through each stripe;
+        // the gain keeps the average brightness.
+        color *= mix(vec3f(1.0), mix(vec3f(0.35), vec3f(1.0), lit) * 1.6, stripes);
+    }
+    color = clamp(color, vec3f(0.0), vec3f(1.0));
+    return vec4f(select(to_gamma(color), color, look.options.y != 0.0), 1.0);
+}

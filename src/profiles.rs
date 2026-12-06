@@ -1017,8 +1017,7 @@ fn monitor_choice(
 /// colors, which the preview's own windows adjust.
 fn picture_choices(ui: &mut egui::Ui, profile: &mut Profile, lang: Language) {
     use crate::{
-        crt::Preset,
-        filter::Kind,
+        filter::Choice,
         home,
         picture::{Adjust, Aspect, Crop, Deinterlace},
         present::Scaling,
@@ -1117,39 +1116,17 @@ fn picture_choices(ui: &mut egui::Ui, profile: &mut Profile, lang: Language) {
         profile.picture.resample.method = Method::ALL[index];
     }
 
-    let mut names = vec![Kind::None.label(lang).to_owned()];
-    names.extend(
-        Preset::DISPLAYS
-            .iter()
-            .map(|preset| format!("CRT · {}", preset.label(lang))),
-    );
-    names.push(Kind::Sharpen.label(lang).to_owned());
-    let filters = &mut profile.filters;
-    let current = match filters.kind {
-        Kind::None => 0,
-        Kind::Crt => {
-            1 + Preset::DISPLAYS
-                .iter()
-                .position(|preset| *preset == filters.crt.preset)
-                .unwrap_or(0)
-        }
-        Kind::Sharpen => names.len() - 1,
-    };
+    let choices = Choice::all();
+    let names: Vec<String> = choices.iter().map(|choice| choice.label(lang)).collect();
+    let current = Choice::current(&profile.filters);
     if let Some(index) = pick(
         ui,
         "profile filter",
         lang.text("Filter", "Filtro"),
         &names,
-        current,
+        choices.iter().position(|c| *c == current).unwrap_or(0),
     ) {
-        if index == 0 {
-            filters.kind = Kind::None;
-        } else if let Some(preset) = Preset::DISPLAYS.get(index - 1) {
-            filters.kind = Kind::Crt;
-            filters.crt.preset = *preset;
-        } else {
-            filters.kind = Kind::Sharpen;
-        }
+        choices[index].apply(&mut profile.filters);
     }
 
     let crop = profile.picture.crop;
@@ -1304,17 +1281,16 @@ fn audio_text(
 
 /// A profile's line under its name in the list.
 fn summary(profile: &Profile, catalog: Option<&crate::setup::Catalog>, lang: Language) -> String {
-    use crate::filter::Kind;
+    use crate::filter::Choice;
     let video = video_text(profile, catalog, lang);
     let mut parts = vec![
         video.device,
         video.mode,
         audio_text(profile, catalog, lang).0,
     ];
-    parts.push(match profile.filters.kind {
-        Kind::None => lang.text("No filter", "Sem filtro").to_owned(),
-        Kind::Crt => format!("CRT · {}", profile.filters.crt.preset.label(lang)),
-        Kind::Sharpen => Kind::Sharpen.label(lang).to_owned(),
+    parts.push(match Choice::current(&profile.filters) {
+        Choice::None => lang.text("No filter", "Sem filtro").to_owned(),
+        choice => choice.label(lang),
     });
     if profile.fullscreen {
         parts.push(lang.text("Fullscreen", "Tela cheia").to_owned());

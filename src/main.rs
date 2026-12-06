@@ -32,6 +32,8 @@ mod home;
 mod hotplug;
 mod i18n;
 mod layout;
+mod lcd;
+mod look;
 mod metrics;
 mod overlay;
 mod picture;
@@ -124,7 +126,7 @@ enum Command {
         duration: Option<Duration>,
         report: Option<PathBuf>,
         preview_menu_enabled: bool,
-        filters: filter::Filters,
+        filters: Box<filter::Filters>,
         picture: picture::Picture,
         audio: Option<audio::Options>,
     },
@@ -135,8 +137,8 @@ const HELP: &str = "PlayPort — video diagnostics
   playport [--setup] [--profile file]
   playport --list
   playport --list-audio
-  playport --capture <device> <mode> [--preview-p010|--capture-hdr pq|hlg] [--seconds N] [--report file] [--hide-controls] [--crt arcade|tube|pvm] [--crt-signal rgb|s-video|composite] [--crt-scan] [--sharpen 0-100] [--resample nearest|bilinear|bicubic|lanczos|xbrz|scalefx|fsr]
-  playport --synthetic [nv12|yuy2|uyvy|mjpeg|p010|hdr-pq|hdr-hlg|signal|reconnect] [--seconds N] [--report file] [--hide-controls] [--crt arcade|tube|pvm] [--crt-signal rgb|s-video|composite] [--crt-scan] [--sharpen 0-100] [--resample nearest|bilinear|bicubic|lanczos|xbrz|scalefx|fsr]
+  playport --capture <device> <mode> [--preview-p010|--capture-hdr pq|hlg] [--seconds N] [--report file] [--hide-controls] [--crt arcade|tube|pvm] [--crt-signal rgb|s-video|composite] [--crt-scan] [--lcd gb|pocket|gbc|gba|lcd] [--sharpen 0-100] [--resample nearest|bilinear|bicubic|lanczos|xbrz|scalefx|fsr]
+  playport --synthetic [nv12|yuy2|uyvy|mjpeg|p010|hdr-pq|hdr-hlg|signal|reconnect] [--seconds N] [--report file] [--hide-controls] [--crt arcade|tube|pvm] [--crt-signal rgb|s-video|composite] [--crt-scan] [--lcd gb|pocket|gbc|gba|lcd] [--sharpen 0-100] [--resample nearest|bilinear|bicubic|lanczos|xbrz|scalefx|fsr]
 
 Optional preview audio
   --audio-input ID|default --audio-output ID|default
@@ -214,6 +216,7 @@ fn parse_args() -> Result<Command> {
     let mut preview_menu_enabled = true;
     let mut crt = crt::Crt::default();
     let mut sharpen = None;
+    let mut lcd = None;
     let mut picture = picture::Picture::default();
     let mut preview_p010 = false;
     let mut sdr_surface_10bit = false;
@@ -243,6 +246,14 @@ fn parse_args() -> Result<Command> {
                     .context("--crt requires off, arcade, tube or pvm")?;
             }
             "--crt-scan" => crt.scan = true,
+            "--lcd" => {
+                lcd = Some(
+                    args.next()
+                        .as_deref()
+                        .and_then(lcd::Screen::parse)
+                        .context("--lcd requires gb, pocket, gbc, gba or lcd")?,
+                );
+            }
             "--resample" => {
                 picture.resample.method = args
                     .next()
@@ -369,16 +380,21 @@ fn parse_args() -> Result<Command> {
         fallback_output: false,
     });
     ensure!(
-        sharpen.is_none() || !crt.enabled(),
-        "--sharpen and --crt are different filters; choose one"
+        u8::from(sharpen.is_some()) + u8::from(crt.enabled()) + u8::from(lcd.is_some()) <= 1,
+        "--sharpen, --crt and --lcd are different filters; choose one"
     );
-    let filters = match sharpen {
-        Some(amount) => filter::Filters {
+    let filters = match (sharpen, lcd) {
+        (Some(amount), _) => filter::Filters {
             kind: filter::Kind::Sharpen,
             sharpen: filter::Sharpen { amount },
             ..filter::Filters::default()
         },
-        None => filter::Filters::from_crt(crt, false),
+        (None, Some(screen)) => filter::Filters {
+            kind: filter::Kind::Lcd,
+            lcd: lcd::Lcd::for_screen(screen),
+            ..filter::Filters::default()
+        },
+        (None, None) => filter::Filters::from_crt(crt, false),
     };
     Ok(Command::Preview {
         source,
@@ -387,7 +403,7 @@ fn parse_args() -> Result<Command> {
         duration,
         report,
         preview_menu_enabled: preview_menu_enabled && hdr.is_none(),
-        filters,
+        filters: Box::new(filters),
         picture,
         audio,
     })
@@ -2103,7 +2119,7 @@ fn run() -> Result<()> {
             duration,
             report,
             preview_menu_enabled,
-            filters,
+            *filters,
             picture,
             audio,
             None,

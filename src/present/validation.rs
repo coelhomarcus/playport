@@ -1363,3 +1363,272 @@ fn gpu_resampling_methods_shape_edges_their_own_way() -> Result<()> {
     }
     Ok(())
 }
+
+/// A full-range NV12 source and the look passes that draw it.
+struct LookRig {
+    device: Device,
+    queue: Queue,
+    mode: Mode,
+    uniform: Buffer,
+    textures: UploadTextures,
+    passes: look_pass::LookPasses,
+}
+
+impl LookRig {
+    const FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
+
+    /// An 8 × 8 source.
+    fn new() -> Result<Self> {
+        Self::sized(8, 8)
+    }
+
+    fn sized(width: u32, height: u32) -> Result<Self> {
+        let instance = Instance::new(InstanceDescriptor::new_without_display_handle());
+        let adapter =
+            pollster::block_on(instance.request_adapter(&RequestAdapterOptions::default()))?;
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&DeviceDescriptor::default()))?;
+        let mode = Mode {
+            width,
+            height,
+            packing: Packing::Nv12,
+            rate: Rate::new(60, 1)?,
+            color: SourceColor {
+                range: Range::Full,
+                matrix: Matrix::Bt601,
+                ..Default::default()
+            },
+            pixel_aspect: Some((1, 1)),
+        };
+        let pipeline = video_pipeline(&device, Self::FORMAT);
+        let uniform = video_uniform_buffer(&device);
+        let textures = UploadTextures::new(&device, &pipeline, &uniform, &mode);
+        let passes = look_pass::LookPasses::new(&device, Self::FORMAT);
+        Ok(Self {
+            device,
+            queue,
+            mode,
+            uniform,
+            textures,
+            passes,
+        })
+    }
+
+    /// Draws a gray 8 × 8 frame of `luma` through `look` into 32 × 32
+    /// pixels and reads back RGB.
+    fn frame(&mut self, look: crate::look::Look, luma: &[u8; 64]) -> Result<Vec<Vec<[u8; 3]>>> {
+        self.draw(look, luma, &[128; 32], (32, 32))
+    }
+
+    /// Draws an NV12 frame through `look` into `width` × `height` pixels
+    /// and reads back RGB rows.
+    fn draw(
+        &mut self,
+        look: crate::look::Look,
+        luma: &[u8],
+        chroma: &[u8],
+        (width, height): (u32, u32),
+    ) -> Result<Vec<Vec<[u8; 3]>>> {
+        self.textures.planes[0].upload(&self.queue, luma);
+        self.textures.planes[1].upload(&self.queue, chroma);
+        let (source_width, source_height) = (self.mode.width, self.mode.height);
+        let grid = look.grid(source_width, source_height);
+        let rect = [0.0, 0.0, width as f32, height as f32];
+        let settings = look.uniforms(source_width, source_height, rect, false);
+        self.passes
+            .prepare(&self.device, &self.queue, grid, &settings);
+        let video = uniforms(
+            &self.mode,
+            &self.mode.color,
+            grid.0,
+            grid.1,
+            Scaling::Stretch,
+            &Picture::default(),
+            false,
+        );
+        self.queue
+            .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&video));
+        let target = self.device.create_texture(&TextureDescriptor {
+            label: Some("look validation target"),
+            size: Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: Self::FORMAT,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = target.create_view(&Default::default());
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        self.passes.encode(&mut encoder, &self.textures.bind);
+        let (draw, inputs) = self.passes.draw().context("no look passes")?;
+        offscreen(&mut encoder, &view, draw, inputs);
+        let stride = COPY_BYTES_PER_ROW_ALIGNMENT.max(width * 4);
+        let readback = self.device.create_buffer(&BufferDescriptor {
+            label: Some("look validation readback"),
+            size: u64::from(stride * height),
+            usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            target.as_image_copy(),
+            TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(stride),
+                    rows_per_image: Some(height),
+                },
+            },
+            target.size(),
+        );
+        let work = self.queue.submit([encoder.finish()]);
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        let slice = readback.slice(..);
+        slice.map_async(MapMode::Read, move |result| {
+            let _ = send.try_send(result);
+        });
+        self.device.poll(PollType::Wait {
+            submission_index: Some(work),
+            timeout: Some(Duration::from_secs(5)),
+        })?;
+        receive
+            .recv_timeout(Duration::from_secs(5))
+            .context("GPU pixel readback timeout")??;
+        let bytes = slice.get_mapped_range()?;
+        Ok((0..height as usize)
+            .map(|y| {
+                (0..width as usize)
+                    .map(|x| {
+                        let at = y * stride as usize + x * 4;
+                        [bytes[at], bytes[at + 1], bytes[at + 2]]
+                    })
+                    .collect()
+            })
+            .collect())
+    }
+}
+
+/// An LCD look over the 8 × 8 test source, one cell per source pixel.
+fn test_lcd(screen: crate::lcd::Screen) -> crate::lcd::Lcd {
+    crate::lcd::Lcd {
+        lines: crate::lcd::Lines::Source,
+        ..crate::lcd::Lcd::for_screen(screen)
+    }
+}
+
+#[test]
+#[ignore = "requires a physical DX12 adapter"]
+fn gpu_lcd_grid_darkens_pixel_edges_and_keeps_centers() -> Result<()> {
+    use crate::lcd::Screen;
+    use crate::look::Look;
+    let mut rig = LookRig::new()?;
+    let mut flat = |lcd| rig.frame(Look::Lcd(lcd), &[160; 64]);
+    let lcd = crate::lcd::Lcd {
+        grid: 100,
+        spacing: 25,
+        subpixels: false,
+        ..test_lcd(Screen::Generic)
+    };
+    let rows = flat(lcd)?;
+    // Each source pixel covers target pixels 4n to 4n + 3: the middle two
+    // keep the color, the outer two take half the grid line.
+    for (x, y) in [(5, 5), (17, 18), (30, 29)] {
+        let [red, green, blue] = rows[y][x];
+        ensure!(
+            red.abs_diff(160) <= 1 && green == red && blue == red,
+            "center {x}, {y}: {:?}",
+            rows[y][x]
+        );
+    }
+    let center = rows[17][17][0];
+    let edge = rows[17][16][0];
+    let corner = rows[16][16][0];
+    ensure!(
+        edge + 20 < center && corner + 10 < edge,
+        "center {center}, edge {edge}, corner {corner}"
+    );
+    // Without a grid every pixel keeps the color.
+    let rows = flat(crate::lcd::Lcd { grid: 0, ..lcd })?;
+    ensure!(
+        rows.iter().flatten().all(|rgb| rgb[0].abs_diff(160) <= 1),
+        "no grid changed the picture"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a physical DX12 adapter"]
+fn gpu_game_boy_maps_to_four_shades_over_a_pale_panel() -> Result<()> {
+    use crate::lcd::Screen;
+    use crate::look::Look;
+    let mut rig = LookRig::new()?;
+    // Four columns of each level: black, dark gray, light gray, white.
+    let levels = [0u8, 90, 170, 255];
+    let luma: [u8; 64] = std::array::from_fn(|i| levels[i % 8 / 2]);
+    let lcd = test_lcd(Screen::GameBoy);
+    let rows = rig.frame(Look::Lcd(lcd), &luma)?;
+    let (shades, background) = Screen::GameBoy.shades();
+    for (index, shade) in shades.iter().enumerate() {
+        let x = index * 8 + 2;
+        let expected = shade.map(|value| (value * 255.0).round() as u8);
+        let got = rows[17][x];
+        ensure!(
+            got.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 2),
+            "shade {index}: {got:?}, expected {expected:?}"
+        );
+    }
+    // Between dark pixels the grid shows the pale panel, so their edges are
+    // lighter than their centers.
+    let edge = rows[16][2];
+    ensure!(
+        edge[1] > rows[17][2][1] + 20,
+        "edge {edge:?} center {:?}",
+        rows[17][2]
+    );
+    let panel = background.map(|value| (value * 255.0) as u8);
+    ensure!(edge[1] < panel[1], "edge {edge:?} panel {panel:?}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a physical DX12 adapter"]
+fn gpu_lcd_ghosting_keeps_a_share_of_the_previous_frame() -> Result<()> {
+    use crate::lcd::Screen;
+    use crate::look::Look;
+    let mut rig = LookRig::new()?;
+    let lcd = crate::lcd::Lcd {
+        grid: 0,
+        subpixels: false,
+        ..test_lcd(Screen::Generic)
+    };
+    // Clean motion: black follows white at once.
+    rig.frame(Look::Lcd(lcd), &[255; 64])?;
+    let rows = rig.frame(Look::Lcd(lcd), &[0; 64])?;
+    ensure!(rows[10][10][0] == 0, "clean motion left {:?}", rows[10][10]);
+    // Half the light stays for a frame: 50% linear light encodes as 188.
+    // The first frame after the textures are made starts without a trail.
+    let mut rig = LookRig::new()?;
+    let trails = Look::Lcd(crate::lcd::Lcd {
+        ghosting: 50,
+        ..lcd
+    });
+    rig.frame(trails, &[255; 64])?;
+    let rows = rig.frame(trails, &[0; 64])?;
+    ensure!(
+        rows[10][10][0].abs_diff(188) <= 2,
+        "trail {:?}",
+        rows[10][10]
+    );
+    let rows = rig.frame(trails, &[0; 64])?;
+    ensure!(
+        rows[10][10][0].abs_diff(137) <= 2,
+        "second frame {:?}",
+        rows[10][10]
+    );
+    Ok(())
+}

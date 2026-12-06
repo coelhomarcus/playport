@@ -273,6 +273,18 @@ pub struct Crt {
     pub scan: bool,
 }
 
+/// Columns and lines of a simulated grid over a `width` × `height` source:
+/// `lines` as given, and `columns` when given, or as many as keep the
+/// source's shape. Never more columns than the source has.
+pub(crate) fn grid(width: u32, height: u32, lines: u32, columns: Option<u32>) -> (u32, u32) {
+    let lines = lines.clamp(1, height.max(1));
+    let columns = columns.map_or_else(
+        || (u64::from(width) * u64::from(lines)).div_ceil(u64::from(height.max(1))),
+        u64::from,
+    );
+    (columns.clamp(1, u64::from(width.max(1))) as u32, lines)
+}
+
 /// Display refreshes per video frame for the rolling scan, when the display
 /// refreshes at least twice per frame.
 pub fn scan_cycle(display_millihertz: u32, rate: crate::video::Rate) -> Option<u32> {
@@ -293,12 +305,12 @@ impl Crt {
     /// Simulated columns and lines for a `width` × `height` source. Columns
     /// keep the source's shape.
     pub fn grid(self, width: u32, height: u32) -> (u32, u32) {
-        let lines = self.lines.count(height);
-        let columns = self.columns.count().map_or_else(
-            || (u64::from(width) * u64::from(lines)).div_ceil(u64::from(height.max(1))),
-            u64::from,
-        );
-        (columns.clamp(1, u64::from(width.max(1))) as u32, lines)
+        grid(
+            width,
+            height,
+            self.lines.count(height),
+            self.columns.count(),
+        )
     }
 
     /// Settings for the pass that reduces the source to the simulated grid.

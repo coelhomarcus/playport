@@ -19,7 +19,7 @@ PlayPort is an open-source player for capture cards. It shows a console, or any 
 - **Profiles:** one per console, each with its name and icon, capture device and mode, audio output, picture, filters, fullscreen and preferred monitor. Start one from a template for HD, 480i or 16-bit consoles, then duplicate, favorite, import and export them as JSON files.
 - **Preview:** the picture fills the window or the screen with **Fit**, **Stretch**, **1:1 pixels** or **Integer scale**, resampled with sharp nearest-neighbor pixels by default or with bilinear, bicubic, Lanczos, xBRZ, ScaleFX or AMD FSR 1, and reconnects on its own when the input drops.
 - **Picture:** forced aspect ratios such as 4:3 and 8:7, overscan crop, deinterlacing for 480i games, and brightness, contrast, saturation and gamma.
-- **Filters:** a CRT simulation with arcade, tube TV and studio monitor looks, composite and S-Video signals and a rolling scan, and **Sharpen** for HD consoles.
+- **Filters:** a CRT simulation with arcade, tube TV and studio monitor looks, composite and S-Video signals and a rolling scan; LCD and handheld looks for the Game Boy, Game Boy Pocket, Game Boy Color, Game Boy Advance and a generic retro LCD, with a pixel grid and optional ghosting; and **Sharpen** for HD consoles.
 - **Audio:** monitoring through any output, with volume, mute and a delay to line the sound up with the picture.
 - **Pause menu:** press **Esc** for tool windows you can drag, resize and pin over the game, screenshots with **F12**, and a frame time graph.
 - **Themes:** **Vice**, a sunset of blue, magenta and orange, is the default, and **Classic** keeps PlayPort's original green look. Each theme brings its own logo and window icon.
