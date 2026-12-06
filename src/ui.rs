@@ -147,6 +147,9 @@ pub enum Icon {
     Home,
     Refresh,
     Play,
+    Fullscreen,
+    Close,
+    Pin,
 }
 
 pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
@@ -247,6 +250,27 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
                 color,
                 Stroke::NONE,
             ));
+        }
+        Icon::Fullscreen => {
+            line(&[(3.0, 9.0), (3.0, 3.0), (9.0, 3.0)]);
+            line(&[(15.0, 3.0), (21.0, 3.0), (21.0, 9.0)]);
+            line(&[(21.0, 15.0), (21.0, 21.0), (15.0, 21.0)]);
+            line(&[(9.0, 21.0), (3.0, 21.0), (3.0, 15.0)]);
+        }
+        Icon::Close => {
+            line(&[(5.0, 5.0), (19.0, 19.0)]);
+            line(&[(19.0, 5.0), (5.0, 19.0)]);
+        }
+        Icon::Pin => {
+            closed(&[
+                (9.0, 3.0),
+                (15.0, 3.0),
+                (14.0, 10.0),
+                (18.0, 14.0),
+                (6.0, 14.0),
+                (10.0, 10.0),
+            ]);
+            line(&[(12.0, 14.0), (12.0, 21.0)]);
         }
     }
 }
@@ -855,227 +879,4 @@ pub fn footer(ui: &mut Ui, rect: Rect, summary: &[Summary<'_>], actions: impl Fn
             MUTED,
         );
     }
-}
-
-pub struct Chip {
-    pub label: String,
-    pub tone: Tone,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Tone {
-    Plain,
-    Good,
-    Warn,
-}
-
-pub struct OverlayLayout {
-    pub content: Rect,
-    pub footer: Rect,
-    pub panel: Rect,
-    pub tab: usize,
-    pub close: bool,
-    pub compact: bool,
-}
-
-/// The pause overlay: a status bar, a side panel with a tab rail and an action dock.
-pub fn overlay(root: &mut Ui, title: &str, chips: &[Chip], tabs: &[(Icon, &str)]) -> OverlayLayout {
-    let screen = root.ctx().content_rect();
-    let painter = root.painter().clone();
-    painter.rect_filled(screen, 0.0, Color32::from_black_alpha(70));
-    let compact = screen.width() < 760.0 || screen.height() < 480.0;
-    let close = root
-        .interact(screen, Id::unique("overlay backdrop"), Sense::click())
-        .clicked();
-    let margin = if compact { 8.0 } else { 16.0 };
-    let mut top = screen.top() + margin;
-    if !compact {
-        let bar = Rect::from_min_size(screen.min, vec2(screen.width(), 60.0));
-        painter.rect_filled(bar, 0.0, Color32::from_rgba_unmultiplied(14, 16, 20, 225));
-        painter.hline(bar.x_range(), bar.bottom(), Stroke::new(1.0, LINE));
-        root.interact(bar, Id::unique("overlay bar"), Sense::click());
-        let mark = Rect::from_min_size(
-            pos2(bar.left() + 22.0, bar.center().y - 14.0),
-            Vec2::splat(28.0),
-        );
-        paint_mark(&painter, mark);
-        let name = painter.text(
-            pos2(mark.right() + 10.0, bar.center().y),
-            Align2::LEFT_CENTER,
-            title,
-            FontId::proportional(16.0),
-            TEXT,
-        );
-        let mut x = name.right() + 18.0;
-        for chip in chips {
-            let color = match chip.tone {
-                Tone::Plain => SOFT,
-                Tone::Good => Color32::from_rgb(184, 236, 140),
-                Tone::Warn => WARN,
-            };
-            let label =
-                painter.layout_no_wrap(chip.label.clone(), FontId::proportional(13.0), color);
-            let dot = if chip.tone == Tone::Plain { 0.0 } else { 14.0 };
-            let size = vec2(label.size().x + 20.0 + dot, 30.0);
-            if x + size.x > bar.right() - 20.0 {
-                break;
-            }
-            let rect = Rect::from_min_size(pos2(x, bar.center().y - 15.0), size);
-            painter.rect_filled(
-                rect,
-                8.0,
-                match chip.tone {
-                    Tone::Plain => Color32::from_white_alpha(14),
-                    Tone::Good => Color32::from_rgba_unmultiplied(155, 225, 93, 30),
-                    Tone::Warn => Color32::from_rgba_unmultiplied(245, 190, 95, 30),
-                },
-            );
-            if dot > 0.0 {
-                painter.circle_filled(pos2(rect.left() + 14.0, rect.center().y), 3.5, color);
-            }
-            painter.galley(
-                pos2(
-                    rect.left() + 10.0 + dot,
-                    rect.center().y - label.size().y / 2.0,
-                ),
-                label,
-                color,
-            );
-            x = rect.right() + 8.0;
-        }
-        top = bar.bottom() + margin;
-    }
-    let dock_height = if compact { 52.0 } else { 64.0 };
-    let dock = Rect::from_min_max(
-        pos2(
-            screen.left() + margin,
-            screen.bottom() - margin - dock_height,
-        ),
-        pos2(screen.right() - margin, screen.bottom() - margin),
-    );
-    let panel_width = if compact {
-        dock.width()
-    } else {
-        460.0_f32.min(screen.width() - 2.0 * margin)
-    };
-    let panel = Rect::from_min_max(
-        pos2(screen.right() - margin - panel_width, top),
-        pos2(screen.right() - margin, (dock.top() - 12.0).max(top + 1.0)),
-    );
-    let glass = Color32::from_rgba_unmultiplied(22, 25, 31, 238);
-    for (rect, radius) in [(panel, 16.0), (dock, 16.0)] {
-        painter.add(
-            egui::Shadow {
-                offset: [0, 18],
-                blur: 44,
-                spread: 0,
-                color: Color32::from_black_alpha(90),
-            }
-            .as_shape(rect, radius),
-        );
-        painter.rect(
-            rect,
-            radius,
-            glass,
-            Stroke::new(1.0, LINE),
-            StrokeKind::Inside,
-        );
-    }
-    root.interact(panel, Id::unique("overlay panel"), Sense::click());
-    root.interact(dock, Id::unique("overlay dock"), Sense::click());
-    let rail_width = if compact { 52.0 } else { 68.0 };
-    let rail = Rect::from_min_size(panel.min, vec2(rail_width, panel.height()));
-    painter.vline(
-        rail.right(),
-        rail.y_range().shrink(1.0),
-        Stroke::new(1.0, LINE),
-    );
-    let tab_id = Id::unique("overlay tab");
-    let mut tab = root
-        .data(|d| d.get_temp::<usize>(tab_id))
-        .unwrap_or(0)
-        .min(tabs.len().saturating_sub(1));
-    // Shrink the tabs rather than hide any when the panel is short.
-    let gap = if compact { 4.0 } else { 6.0 };
-    let count = tabs.len().max(1) as f32;
-    let size = (rail_width - 18.0)
-        .min((rail.height() - 18.0 - gap * (count - 1.0)) / count)
-        .max(20.0);
-    for (index, &(icon, label)) in tabs.iter().enumerate() {
-        let rect = Rect::from_min_size(
-            pos2(
-                rail.center().x - size / 2.0,
-                rail.top() + 9.0 + index as f32 * (size + gap),
-            ),
-            Vec2::splat(size),
-        );
-        if nav_button(
-            root,
-            rect,
-            Id::unique(("overlay nav", index)),
-            icon,
-            label,
-            index == tab,
-            false,
-        )
-        .on_hover_text(label)
-        .clicked()
-        {
-            tab = index;
-        }
-    }
-    root.data_mut(|d| d.insert_temp(tab_id, tab));
-    let inner = Rect::from_min_max(
-        pos2(
-            rail.right() + if compact { 12.0 } else { 20.0 },
-            panel.top() + if compact { 12.0 } else { 18.0 },
-        ),
-        pos2(
-            panel.right() - if compact { 12.0 } else { 20.0 },
-            panel.bottom() - 10.0,
-        ),
-    );
-    let heading = tabs.get(tab).map_or("", |(_, label)| *label);
-    painter.text(
-        inner.min,
-        Align2::LEFT_TOP,
-        heading,
-        FontId::proportional(if compact { 17.0 } else { 20.0 }),
-        TEXT,
-    );
-    let content = Rect::from_min_max(
-        pos2(
-            inner.left(),
-            inner.top() + if compact { 30.0 } else { 40.0 },
-        ),
-        inner.max,
-    );
-    OverlayLayout {
-        content,
-        footer: dock.shrink2(vec2(10.0, 0.0)),
-        panel,
-        tab,
-        close,
-        compact,
-    }
-}
-
-pub fn overlay_content(ui: &mut Ui, rect: Rect, draw: impl FnOnce(&mut Ui)) {
-    if rect.height() > 8.0 {
-        scroll_body(ui, "overlay content", rect, draw);
-    }
-}
-
-pub fn overlay_dock(ui: &mut Ui, rect: Rect, draw: impl FnOnce(&mut Ui)) {
-    ui.scope_builder(
-        UiBuilder::new()
-            .id_salt("overlay dock")
-            .max_rect(rect)
-            .layout(Layout::left_to_right(Align::Center)),
-        |ui| {
-            ui.set_clip_rect(rect.intersect(ui.clip_rect()));
-            ui.spacing_mut().item_spacing.x = 8.0;
-            draw(ui);
-        },
-    );
 }

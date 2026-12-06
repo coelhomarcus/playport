@@ -644,12 +644,21 @@ impl Setup {
     }
 }
 
-pub(crate) fn signal_details(
-    ui: &mut egui::Ui,
-    session: &SessionInfo<'_>,
+/// What the Signal views show, shared by the home screen and the overlay.
+pub(crate) struct SignalReport<'a> {
+    pub status: std::borrow::Cow<'a, str>,
+    pub healthy: bool,
+    pub reason: Option<&'a str>,
+    pub rows: Vec<(&'static str, String)>,
+    pub audio: Option<std::borrow::Cow<'a, str>>,
+    pub profile: Option<std::borrow::Cow<'a, str>>,
+}
+
+pub(crate) fn signal_report<'a>(
+    session: &SessionInfo<'a>,
     mode: Option<&Mode>,
     lang: Language,
-) {
+) -> SignalReport<'a> {
     let (status, healthy) = if session.recovering {
         (lang.text("Reconnecting…", "Reconectando…"), false)
     } else if session.signal == crate::signal::State::Live {
@@ -657,92 +666,111 @@ pub(crate) fn signal_details(
     } else {
         (session.signal.label(), false)
     };
-    crate::ui::banner(ui, &lang.status(status), !healthy);
-    if session.signal == crate::signal::State::NoValidFrame
-        && let Some(reason) = session.invalid_reason
-    {
-        ui.add(egui::Label::new(egui::RichText::new(reason).weak()).wrap());
-    }
+    let mut rows = Vec::new();
     if let Some(source) = session.source {
-        crate::ui::info_row(ui, lang.text("Source", "Fonte"), source);
+        rows.push((lang.text("Source", "Fonte"), source.to_owned()));
     }
     if let Some(mode) = mode {
-        crate::ui::info_row(
-            ui,
+        rows.push((
             lang.text("Resolution", "Resolução"),
-            &format!("{} × {}", mode.width, mode.height),
-        );
-        crate::ui::info_row(
-            ui,
+            format!("{} × {}", mode.width, mode.height),
+        ));
+        rows.push((
             lang.text("Frame rate", "Taxa de quadros"),
-            &rate_label(mode.rate, lang),
-        );
-        crate::ui::info_row(
-            ui,
-            lang.text("Format", "Formato"),
-            &format_label(mode, lang),
-        );
+            rate_label(mode.rate, lang),
+        ));
+        rows.push((lang.text("Format", "Formato"), format_label(mode, lang)));
         if mode.packing == crate::video::Packing::P010 {
-            crate::ui::info_row(
-                ui,
+            rows.push((
                 lang.text("Output", "Saída"),
                 if session.ten_bit_output {
                     lang.text("10-bit sRGB", "sRGB de 10 bits")
                 } else {
                     lang.text("8-bit SDR", "SDR de 8 bits")
-                },
-            );
+                }
+                .to_owned(),
+            ));
         }
     }
-    if !session.audio_status.is_empty() {
-        crate::ui::section(ui, lang.text("Audio", "Áudio"));
-        crate::ui::info_row(
-            ui,
-            lang.text("Status", "Estado"),
-            &lang.status(session.audio_status),
-        );
-    }
-    if let Some(message) = session.profile_status {
-        crate::ui::banner(ui, &lang.status(message), true);
+    SignalReport {
+        status: lang.status(status),
+        healthy,
+        reason: (session.signal == crate::signal::State::NoValidFrame)
+            .then_some(session.invalid_reason)
+            .flatten(),
+        rows,
+        audio: (!session.audio_status.is_empty()).then(|| lang.status(session.audio_status)),
+        profile: session.profile_status.map(|message| lang.status(message)),
     }
 }
 
-pub(crate) fn shortcuts(ui: &mut egui::Ui, alternate_audio: bool, lang: Language) {
-    use crate::ui::key_row;
-    crate::ui::section(ui, lang.text("Preview", "Prévia"));
-    key_row(
-        ui,
-        "Esc",
-        lang.text("Open or close the menu", "Abrir ou fechar o menu"),
-    );
-    key_row(
-        ui,
-        lang.text("Right click", "Clique direito"),
-        lang.text("Open or close the menu", "Abrir ou fechar o menu"),
-    );
-    key_row(
-        ui,
-        lang.text("Double click", "Clique duplo"),
-        lang.text("Toggle fullscreen", "Alternar tela cheia"),
-    );
-    crate::ui::section(
-        ui,
-        lang.text(
-            "Audio · with monitoring on",
-            "Áudio · com monitoramento ligado",
-        ),
-    );
-    key_row(
-        ui,
+pub(crate) fn signal_details(
+    ui: &mut egui::Ui,
+    session: &SessionInfo<'_>,
+    mode: Option<&Mode>,
+    lang: Language,
+) {
+    let report = signal_report(session, mode, lang);
+    crate::ui::banner(ui, &report.status, !report.healthy);
+    if let Some(reason) = report.reason {
+        ui.add(egui::Label::new(egui::RichText::new(reason).weak()).wrap());
+    }
+    for (label, value) in &report.rows {
+        crate::ui::info_row(ui, label, value);
+    }
+    if let Some(audio) = &report.audio {
+        crate::ui::section(ui, lang.text("Audio", "Áudio"));
+        crate::ui::info_row(ui, lang.text("Status", "Estado"), audio);
+    }
+    if let Some(message) = &report.profile {
+        crate::ui::banner(ui, message, true);
+    }
+}
+
+/// Key and mouse bindings grouped by context, shared by both Shortcuts views.
+pub(crate) fn shortcut_groups(
+    alternate_audio: bool,
+    lang: Language,
+) -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
+    let menu = lang.text("Open or close the menu", "Abrir ou fechar o menu");
+    let mut audio = vec![(
         "M",
         lang.text("Mute or unmute", "Ativar ou desativar o mudo"),
-    );
+    )];
     if alternate_audio {
-        key_row(
-            ui,
+        audio.push((
             "O",
             lang.text("Switch audio output", "Trocar saída de áudio"),
-        );
+        ));
+    }
+    vec![
+        (
+            lang.text("Preview", "Prévia"),
+            vec![
+                ("Esc", menu),
+                (lang.text("Right click", "Clique direito"), menu),
+                (
+                    lang.text("Double click", "Clique duplo"),
+                    lang.text("Toggle fullscreen", "Alternar tela cheia"),
+                ),
+            ],
+        ),
+        (
+            lang.text(
+                "Audio · with monitoring on",
+                "Áudio · com monitoramento ligado",
+            ),
+            audio,
+        ),
+    ]
+}
+
+pub(crate) fn shortcuts(ui: &mut egui::Ui, alternate_audio: bool, lang: Language) {
+    for (group, keys) in shortcut_groups(alternate_audio, lang) {
+        crate::ui::section(ui, group);
+        for (key, label) in keys {
+            crate::ui::key_row(ui, key, label);
+        }
     }
 }
 

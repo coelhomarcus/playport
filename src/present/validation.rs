@@ -418,25 +418,30 @@ fn preview_controls_fit_inside_the_window_with_and_without_audio() {
             setup: None,
             mix: with_audio.then_some(&mut mix),
             go_home: &mut home,
+            overlay_enabled: true,
+            session_time: std::time::Duration::from_secs(754),
         };
         for size in [egui::vec2(1100.0, 690.0), egui::vec2(340.0, 240.0)] {
             let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
-            let mut panel = egui::Rect::NOTHING;
+            let mut drawn = Vec::new();
             for _ in 0..3 {
                 let input = egui::RawInput {
                     screen_rect: Some(window),
                     ..Default::default()
                 };
                 let mut output = ctx.run_ui(input, |root| {
-                    panel = preview_overlay(root, &mut controls, None);
+                    drawn = preview_overlay(root, &mut controls, None);
                 });
                 output.textures_delta.clear();
             }
-            assert!(
-                window.shrink(4.0).contains_rect(panel),
-                "with_audio={with_audio}: {window:?} {panel:?}"
-            );
-            assert!(panel.height() >= 150.0, "{panel:?}");
+            // The taskbar and the Display window, open by default.
+            assert_eq!(drawn.len(), 2, "{drawn:?}");
+            for rect in &drawn {
+                assert!(
+                    window.shrink(2.0).contains_rect(*rect),
+                    "with_audio={with_audio}: {window:?} {rect:?}"
+                );
+            }
             assert!(*controls.menu_open);
         }
     }

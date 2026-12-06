@@ -5,6 +5,7 @@ compile_error!("PlayPort currently targets Windows and macOS.");
 
 mod audio;
 mod capture;
+mod clock;
 #[cfg(target_os = "windows")]
 mod diagnostics;
 mod i18n;
@@ -19,6 +20,7 @@ mod diagnostics {
 #[cfg(target_os = "macos")]
 mod metal_video;
 mod metrics;
+mod overlay;
 #[cfg(target_os = "macos")]
 mod permission;
 mod present;
@@ -509,6 +511,8 @@ impl App {
                 setup: self.setup.as_mut(),
                 mix: mix.as_mut(),
                 go_home: &mut go_home,
+                overlay_enabled: self.preview_menu_enabled,
+                session_time: self.opened.elapsed(),
             },
         )?;
         if was_menu_open != self.menu_open {

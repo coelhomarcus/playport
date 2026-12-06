@@ -172,84 +172,57 @@ pub struct Controls<'a> {
     pub setup: Option<&'a mut crate::setup::Setup>,
     pub mix: Option<&'a mut crate::audio::Mix>,
     pub go_home: &'a mut bool,
+    /// Whether the pause overlay exists in this window (it is off for HDR).
+    pub overlay_enabled: bool,
+    /// How long the app has been open, shown in the pause overlay.
+    pub session_time: Duration,
 }
 
-fn preview_overlay(
-    root: &mut egui::Ui,
-    controls: &mut Controls<'_>,
-    mode: Option<&Mode>,
-) -> egui::Rect {
-    use ui::{Chip, Icon, Tone};
+/// The tool windows of the pause overlay, in taskbar order.
+const TOOLS: usize = 4;
+
+fn tool_name(index: usize, lang: crate::i18n::Language) -> (ui::Icon, &'static str) {
+    use ui::Icon;
+    match index {
+        0 => (Icon::Display, lang.text("Display", "Exibição")),
+        1 => (Icon::Audio, lang.text("Audio", "Áudio")),
+        2 => (Icon::Signal, lang.text("Signal", "Sinal")),
+        _ => (Icon::Keyboard, lang.text("Shortcuts", "Atalhos")),
+    }
+}
+
+fn tool_content(ui: &mut egui::Ui, index: usize, controls: &mut Controls<'_>, mode: Option<&Mode>) {
+    use crate::overlay::{dropdown, gap, key_row, note, row, section, toggle_row, volume};
     let lang = *controls.language;
-    let session = &controls.session;
-    let mut chips = Vec::new();
-    if let Some(source) = session.source {
-        chips.push(Chip {
-            label: source.to_owned(),
-            tone: Tone::Plain,
-        });
-    }
-    if let Some(mode) = mode {
-        chips.push(Chip {
-            label: format!(
-                "{} × {} · {}",
-                mode.width,
-                mode.height,
-                crate::setup::short_rate(mode.rate, lang)
-            ),
-            tone: Tone::Plain,
-        });
-        chips.push(Chip {
-            label: format!(
-                "{} · {}",
-                mode.packing,
-                if mode.packing == Packing::P010 {
-                    lang.text("10-bit", "10 bits")
-                } else {
-                    lang.text("8-bit", "8 bits")
-                }
-            ),
-            tone: Tone::Plain,
-        });
-    }
-    let (status, tone) = if session.recovering {
-        (
-            lang.text("Reconnecting…", "Reconectando…").into(),
-            Tone::Warn,
-        )
-    } else if session.signal == crate::signal::State::Live {
-        (
-            lang.text("Signal stable", "Sinal estável").into(),
-            Tone::Good,
-        )
-    } else {
-        (lang.status(session.signal.label()), Tone::Warn)
-    };
-    chips.push(Chip {
-        label: status.into_owned(),
-        tone,
-    });
-    let tabs = [
-        (Icon::Display, lang.text("Display", "Exibição")),
-        (Icon::Audio, lang.text("Audio", "Áudio")),
-        (Icon::Signal, lang.text("Signal", "Sinal")),
-        (Icon::Keyboard, lang.text("Shortcuts", "Atalhos")),
-    ];
-    let layout = ui::overlay(root, "PlayPort", &chips, &tabs);
-    if layout.close {
-        *controls.menu_open = false;
-    }
-    ui::overlay_content(root, layout.content, |ui| match layout.tab {
+    match index {
         0 => {
-            ui::section(ui, lang.text("Scale", "Escala"));
+            section(ui, lang.text("Scale", "Escala"));
             let modes = [Scaling::Fit, Scaling::Stretch, Scaling::Native];
-            if let Some(index) = ui::segmented(
+            if let Some(index) = dropdown(
                 ui,
                 "scale",
                 &[
-                    lang.text("Fit", "Ajustar"),
-                    lang.text("Stretch", "Esticar"),
-                    lang.text("1:1 pixels", "Pixels 1:1"),
+                    (
+                        lang.text("Fit", "Ajustar"),
+                        lang.text(
+                            "Fills the window and keeps the aspect ratio.",
+                            "Ocupa a janela mantendo a proporção.",
+                        ),
+                    ),
+                    (
+                        lang.text("Stretch", "Esticar"),
+                        lang.text(
+                            "Fills the whole window and ignores the aspect ratio.",
+                            "Ocupa a janela inteira e ignora a proporção.",
+                        ),
+                    ),
+                    (
+                        lang.text("1:1 pixels", "Pixels 1:1"),
+                        lang.text(
+                            "One source pixel per screen pixel. Large frames are cropped.",
+                            "Um pixel da fonte por pixel da tela. Quadros grandes são cortados.",
+                        ),
+                    ),
                 ],
                 modes
                     .iter()
@@ -258,89 +231,250 @@ fn preview_overlay(
             ) {
                 *controls.scaling = modes[index];
             }
-            ui.label(
-                ui::text(
-                    match *controls.scaling {
-                        Scaling::Fit => lang.text(
-                            "Fills the window and keeps the aspect ratio.",
-                            "Ocupa a janela mantendo a proporção.",
-                        ),
-                        Scaling::Stretch => lang.text(
-                            "Fills the whole window and ignores the aspect ratio.",
-                            "Ocupa a janela inteira e ignora a proporção.",
-                        ),
-                        Scaling::Native => lang.text(
-                            "One source pixel per screen pixel. Large frames are cropped.",
-                            "Um pixel da fonte por pixel da tela. Quadros grandes são cortados.",
-                        ),
-                    },
-                    13.0,
-                    400.0,
-                )
-                .color(ui::MUTED),
-            );
-            ui::section(ui, lang.text("Window", "Janela"));
-            ui::toggle_row(
+            gap(ui);
+            section(ui, lang.text("Window", "Janela"));
+            toggle_row(
                 ui,
                 controls.fullscreen,
                 lang.text("Fullscreen", "Tela cheia"),
                 Some(lang.text("Or double-click the preview", "Ou clique duplo na prévia")),
             );
         }
-        1 => match controls.mix.as_deref_mut() {
-            Some(mix) => ui::draw_mix(ui, mix, lang),
-            None => ui::banner(
-                ui,
-                lang.text(
-                    "Audio monitoring is off. Turn it on in Home screen › Audio.",
-                    "O monitoramento de áudio está desligado. Ative em Tela inicial › Áudio.",
+        1 => {
+            section(ui, lang.text("Monitor", "Monitor"));
+            match controls.mix.as_deref_mut() {
+                Some(mix) => {
+                    volume(ui, mix, lang.text("Volume", "Volume"));
+                    toggle_row(
+                        ui,
+                        &mut mix.muted,
+                        lang.text("Mute", "Mudo"),
+                        Some(lang.text(
+                            "Keeps the audio session open · M",
+                            "Mantém a sessão de áudio aberta · M",
+                        )),
+                    );
+                }
+                None => note(
+                    ui,
+                    lang.text(
+                        "Audio monitoring is off. Turn it on in Home screen › Audio.",
+                        "O monitoramento de áudio está desligado. Ative em Tela inicial › Áudio.",
+                    ),
+                    ui::SOFT,
                 ),
-                false,
-            ),
-        },
-        2 => crate::setup::signal_details(ui, &controls.session, mode, lang),
-        _ => crate::setup::shortcuts(ui, controls.session.alternate_audio, lang),
-    });
-    let compact = layout.compact;
-    ui::overlay_dock(root, layout.footer, |ui| {
-        let back = ui::primary(lang.text("Back to preview", "Voltar à prévia"));
-        let back = if compact {
-            back
-        } else {
-            ui::keyed(back, "Esc", true)
-        };
-        if ui.add(back).clicked() {
-            *controls.menu_open = false;
+            }
         }
-        let fullscreen = if *controls.fullscreen {
+        2 => {
+            let report = crate::setup::signal_report(&controls.session, mode, lang);
+            section(ui, lang.text("Input", "Entrada"));
+            row(ui, lang.text("Status", "Estado"), &report.status);
+            if let Some(reason) = report.reason {
+                note(ui, reason, ui::WARN);
+            }
+            for (label, value) in &report.rows {
+                row(ui, label, value);
+            }
+            if let Some(audio) = &report.audio {
+                gap(ui);
+                section(ui, lang.text("Audio", "Áudio"));
+                row(ui, lang.text("Status", "Estado"), audio);
+            }
+            if let Some(message) = &report.profile {
+                note(ui, message, ui::WARN);
+            }
+        }
+        _ => {
+            for (group, (name, keys)) in
+                crate::setup::shortcut_groups(controls.session.alternate_audio, lang)
+                    .into_iter()
+                    .enumerate()
+            {
+                if group > 0 {
+                    gap(ui);
+                }
+                section(ui, name);
+                for (key, label) in keys {
+                    key_row(ui, key, label);
+                }
+            }
+        }
+    }
+}
+
+/// UI zoom for the preview: 1.0 for a 1280 × 760 point window, scaled with
+/// the smaller side ratio and rounded so live resizing reuses font atlases.
+fn overlay_zoom(width: u32, height: u32, scale: f32) -> f32 {
+    let scale = scale.max(0.5);
+    let fit = (width as f32 / scale / 1280.0).min(height as f32 / scale / 760.0);
+    (fit.clamp(0.85, 1.75) * 50.0).round() / 50.0
+}
+
+/// Where a tool window opens the first time, as its top-left corner.
+fn default_position(index: usize, area: egui::Rect) -> egui::Pos2 {
+    let width = crate::overlay::WINDOW_WIDTH.min(area.width() - 8.0);
+    let top = area.top() + 8.0;
+    match index {
+        1 => egui::pos2(area.right() - width - 8.0, top),
+        2 => egui::pos2(area.left() + 8.0, top),
+        3 => egui::pos2(area.center().x - width / 2.0 + 36.0, top + 48.0),
+        _ => egui::pos2(area.center().x - width / 2.0, top),
+    }
+}
+
+fn window_layer(index: usize) -> egui::LayerId {
+    egui::LayerId::new(
+        egui::Order::Middle,
+        egui::Id::unique(("overlay window", index)),
+    )
+}
+
+/// The pause overlay. Returns the rectangles it drew: the taskbar and every
+/// open tool window.
+fn preview_overlay(
+    root: &mut egui::Ui,
+    controls: &mut Controls<'_>,
+    mode: Option<&Mode>,
+) -> Vec<egui::Rect> {
+    use crate::overlay;
+    let lang = *controls.language;
+    let ctx = root.ctx().clone();
+    overlay::backdrop(root);
+
+    let report = crate::setup::signal_report(&controls.session, mode, lang);
+    let details = mode.map_or_else(
+        || {
+            lang.text("Waiting for video", "Aguardando vídeo")
+                .to_owned()
+        },
+        |mode| {
+            format!(
+                "{} × {} · {} · {}",
+                mode.width,
+                mode.height,
+                crate::setup::short_rate(mode.rate, lang),
+                mode.packing,
+            )
+        },
+    );
+    let now = crate::clock::now();
+    let header = overlay::header(
+        root,
+        &overlay::Header {
+            time: now.as_ref().map(|now| now.time(lang)),
+            date: now.as_ref().map(|now| now.date(lang)),
+            session: crate::clock::session(controls.session_time, lang),
+            title: controls.session.source.unwrap_or("PlayPort"),
+            details,
+            status: report.status.into_owned(),
+            healthy: report.healthy,
+            back: lang.text("Back to preview", "Voltar à prévia"),
+            back_hint: "Esc",
+            home: lang.text("Home screen", "Tela inicial"),
+        },
+    );
+    if header.close {
+        *controls.menu_open = false;
+    }
+    if header.home {
+        *controls.go_home = true;
+        *controls.menu_open = false;
+    }
+
+    let mut windows = overlay::Windows::load(&ctx, TOOLS, 0);
+    let mut tools: Vec<_> = (0..TOOLS)
+        .map(|index| {
+            let (icon, label) = tool_name(index, lang);
+            overlay::Tool {
+                icon,
+                label,
+                active: windows.open[index],
+            }
+        })
+        .collect();
+    tools.push(overlay::Tool {
+        icon: ui::Icon::Fullscreen,
+        label: if *controls.fullscreen {
             lang.text("Exit fullscreen", "Sair da tela cheia")
         } else {
             lang.text("Fullscreen", "Tela cheia")
-        };
-        let home = lang.text("Home screen", "Tela inicial");
-        if compact {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui::icon_button(ui, Icon::Home, home).clicked() {
-                    *controls.go_home = true;
-                    *controls.menu_open = false;
-                }
-                if ui::icon_button(ui, Icon::Display, fullscreen).clicked() {
-                    *controls.fullscreen = !*controls.fullscreen;
-                }
-            });
-        } else {
-            if ui.add(ui::secondary(fullscreen)).clicked() {
-                *controls.fullscreen = !*controls.fullscreen;
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add(ui::secondary(home)).clicked() {
-                    *controls.go_home = true;
-                    *controls.menu_open = false;
-                }
-            });
-        }
+        },
+        active: *controls.fullscreen,
     });
-    layout.panel
+    let (clicked, taskbar) = overlay::taskbar(root, &tools);
+    match clicked {
+        Some(TOOLS) => *controls.fullscreen = !*controls.fullscreen,
+        Some(index) => {
+            windows.open[index] = !windows.open[index];
+            if windows.open[index] {
+                ctx.move_to_top(window_layer(index));
+            } else {
+                windows.pinned[index] = false;
+            }
+        }
+        None => {}
+    }
+
+    let screen = ctx.content_rect();
+    let mut area = egui::Rect::from_min_max(
+        egui::pos2(screen.left() + 8.0, header.bottom),
+        egui::pos2(screen.right() - 8.0, taskbar.top() - 12.0),
+    );
+    if area.height() < 220.0 {
+        // Small windows: let the tool windows cover the header.
+        area = egui::Rect::from_min_max(
+            screen.min + egui::vec2(4.0, 4.0),
+            egui::pos2(screen.right() - 4.0, taskbar.top() - 6.0),
+        );
+    }
+    let mut rects = vec![taskbar];
+    for index in 0..TOOLS {
+        if !windows.open[index] {
+            continue;
+        }
+        let (_, title) = tool_name(index, lang);
+        if let Some(rect) = overlay::window(
+            &ctx,
+            index,
+            title,
+            default_position(index, area),
+            area,
+            true,
+            &mut windows,
+            |ui| tool_content(ui, index, controls, mode),
+        ) {
+            rects.push(rect);
+        }
+    }
+    windows.store(&ctx);
+    rects
+}
+
+/// Pinned tool windows stay over the running preview, without taking input.
+fn pinned_windows(root: &mut egui::Ui, controls: &mut Controls<'_>, mode: Option<&Mode>) {
+    let ctx = root.ctx().clone();
+    let mut windows = crate::overlay::Windows::load(&ctx, TOOLS, 0);
+    if !windows.any_pinned() {
+        return;
+    }
+    let lang = *controls.language;
+    let area = ctx.content_rect().shrink(8.0);
+    for index in 0..TOOLS {
+        if !(windows.open[index] && windows.pinned[index]) {
+            continue;
+        }
+        let (_, title) = tool_name(index, lang);
+        crate::overlay::window(
+            &ctx,
+            index,
+            title,
+            default_position(index, area),
+            area,
+            false,
+            &mut windows,
+            |ui| tool_content(ui, index, controls, mode),
+        );
+    }
 }
 
 /// Quarter-size targets for the blurred backdrop behind the pause overlay.
@@ -677,8 +811,19 @@ impl Presenter {
         };
         metrics.acquire.record(acquire_start.elapsed());
         let view = target.texture.create_view(&Default::default());
-        let ui_input = self.ui.take_egui_input(&self.window);
         let showing_setup = controls.setup.is_some();
+        // The overlay grows and shrinks with the window, so it scales along with
+        // the picture instead of snapping when the window changes size, as in
+        // the macOS fullscreen animation.
+        let zoom = if showing_setup {
+            1.0
+        } else {
+            overlay_zoom(size.width, size.height, self.window.scale_factor() as f32)
+        };
+        if (self.context.zoom_factor() - zoom).abs() > f32::EPSILON {
+            self.context.set_zoom_factor(zoom);
+        }
+        let ui_input = self.ui.take_egui_input(&self.window);
         let mut output = self.context.run_ui(ui_input, |ui| {
             if let Some(setup) = controls.setup.as_deref_mut() {
                 let lang = *controls.language;
@@ -687,6 +832,8 @@ impl Presenter {
                 }
             } else if *controls.menu_open {
                 preview_overlay(ui, &mut controls, mode);
+            } else if controls.overlay_enabled {
+                pinned_windows(ui, &mut controls, mode);
             }
         });
         self.ui_repaint_at = output
