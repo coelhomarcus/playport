@@ -5,6 +5,12 @@ struct Video {
     sample_layout: vec4u,
     // Kr, Kb, automatic sRGB encoding, and HLG-to-PQ conversion.
     color: vec4f,
+    // Visible source region: left, top, width and height in source pixels.
+    crop: vec4f,
+    // Brightness offset, contrast, saturation and gamma; 0, 1, 1, 1 is none.
+    adjust: vec4f,
+    // Deinterlacing (0 off, 1 blend, 2 bob), the field bob shows, then unused.
+    field: vec4f,
 };
 @group(0) @binding(0) var plane0: texture_2d<f32>;
 @group(0) @binding(1) var plane1: texture_2d<f32>;
@@ -39,16 +45,10 @@ fn hlg_to_pq(hlg: vec3f) -> vec3f {
         (1.0 + 2392.0 / 128.0 * lm), vec3f(2523.0 / 32.0));
 }
 
-@fragment
-fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
-    let uv = (position.xy - video.rect.xy) / video.rect.zw;
-    if any(uv < vec2f(0.0)) || any(uv >= vec2f(1.0)) {
-        return vec4f(0.0, 0.0, 0.0, 1.0);
-    }
-    let pixel = vec2i(uv * vec2f(video.sample_layout.xy));
+// Gamma-encoded RGB of one source pixel, before the output transfer.
+fn sample(pixel: vec2i) -> vec3f {
     if video.sample_layout.z == 3u {
-        let rgb = textureLoad(plane0, pixel, 0).rgb;
-        return vec4f(select(rgb, inverse_srgb(rgb), video.color.z != 0.0), 1.0);
+        return textureLoad(plane0, pixel, 0).rgb;
     }
     var code: vec3f;
     var scale = 1.0;
@@ -77,8 +77,59 @@ fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let r = y + 2.0 * (1.0 - kr) * uv_centered.y;
     let b = y + 2.0 * (1.0 - kb) * uv_centered.x;
     let g = (y - kr * r - kb * b) / (1.0 - kr - kb);
+    return clamp(vec3f(r, g, b), vec3f(0.0), vec3f(1.0));
+}
+
+// The source pixel at a continuous position, deinterlaced when asked.
+fn deinterlaced(position: vec2f) -> vec3f {
+    let last = vec2i(video.sample_layout.xy) - 1;
+    let pixel = clamp(vec2i(floor(position)), vec2i(0), last);
+    let mode = u32(video.field.x);
+    if mode == 1u {
+        // Blend: this line and its partner from the other field.
+        let partner = vec2i(pixel.x, pixel.y ^ 1);
+        return (sample(pixel) + sample(clamp(partner, vec2i(0), last))) * 0.5;
+    }
+    if mode == 2u {
+        // Bob: rebuild the frame from one field, between its two nearest lines.
+        let field = f32(video.field.y);
+        // The field's first and last lines.
+        let first = min(i32(field), last.y);
+        let final_line = max(last.y - ((last.y - first) & 1), first);
+        // Above the field's first line, that line repeats.
+        let along = max((position.y - 0.5 - field) * 0.5, 0.0);
+        let line = floor(along);
+        let above = clamp(i32(line * 2.0 + field), first, final_line);
+        let below = min(above + 2, final_line);
+        let weight = clamp(along - line, 0.0, 1.0);
+        return mix(sample(vec2i(pixel.x, above)), sample(vec2i(pixel.x, below)), weight);
+    }
+    return sample(pixel);
+}
+
+fn adjusted(rgb: vec3f) -> vec3f {
+    let factors = video.adjust;
+    if all(factors == vec4f(0.0, 1.0, 1.0, 1.0)) {
+        return rgb;
+    }
+    var color = (rgb - 0.5) * factors.y + 0.5 + factors.x;
+    let luma = dot(color, vec3f(video.color.x, 1.0 - video.color.x - video.color.y, video.color.y));
+    color = mix(vec3f(luma), color, factors.z);
+    color = clamp(color, vec3f(0.0), vec3f(1.0));
+    return pow(color, vec3f(1.0 / factors.w));
+}
+
+@fragment
+fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    let uv = (position.xy - video.rect.xy) / video.rect.zw;
+    if any(uv < vec2f(0.0)) || any(uv >= vec2f(1.0)) {
+        return vec4f(0.0, 0.0, 0.0, 1.0);
+    }
+    var rgb = adjusted(deinterlaced(video.crop.xy + uv * video.crop.zw));
+    if video.sample_layout.z == 3u {
+        return vec4f(select(rgb, inverse_srgb(rgb), video.color.z != 0.0), 1.0);
+    }
     // Matching HDR surfaces consume encoded RGB directly.
-    let rgb = clamp(vec3f(r, g, b), vec3f(0.0), vec3f(1.0));
     if video.color.w != 0.0 {
         return vec4f(hlg_to_pq(rgb), 1.0);
     }

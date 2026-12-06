@@ -24,6 +24,7 @@ mod metrics;
 mod overlay;
 #[cfg(target_os = "macos")]
 mod permission;
+mod picture;
 mod present;
 mod preview_pointer;
 mod setup;
@@ -69,6 +70,8 @@ enum Event {
     },
     FrameReady,
     GpuReady,
+    /// Where a screenshot was saved, or why it was not.
+    ScreenshotSaved(Result<PathBuf, String>),
     Failed(String),
     VideoFailed(u64, anyhow::Error),
     AudioStatus(u64, String),
@@ -357,6 +360,14 @@ fn parse_args() -> Result<Command> {
     })
 }
 
+/// A short notice over the preview.
+struct Toast {
+    title: String,
+    detail: Option<String>,
+    ok: bool,
+    until: Instant,
+}
+
 struct App {
     language: i18n::Language,
     language_path: Option<PathBuf>,
@@ -406,6 +417,10 @@ struct App {
     failure: Option<String>,
     scaling: Scaling,
     crt: crt::Crt,
+    picture: picture::Picture,
+    /// Saves the next frame as a PNG.
+    screenshot_requested: bool,
+    toast: Option<Toast>,
     fullscreen: bool,
     preview_menu_enabled: bool,
     menu_open: bool,
@@ -498,6 +513,7 @@ impl App {
         let was_fullscreen = self.fullscreen;
         let was_menu_open = self.menu_open;
         let previous_crt = self.crt;
+        let previous_picture = self.picture;
         let previous_mix = self.audio.as_ref().map(audio::Monitor::mix);
         let mut mix = previous_mix;
         let mut go_home = false;
@@ -524,6 +540,7 @@ impl App {
                 },
                 scaling: &mut self.scaling,
                 crt: &mut self.crt,
+                picture: &mut self.picture,
                 fullscreen: &mut self.fullscreen,
                 menu_open: &mut self.menu_open,
                 show_picture: !matches!(
@@ -533,6 +550,11 @@ impl App {
                 setup: self.setup.as_mut(),
                 mix: mix.as_mut(),
                 go_home: &mut go_home,
+                screenshot: &mut self.screenshot_requested,
+                toast: self
+                    .toast
+                    .as_ref()
+                    .map(|toast| (toast.title.as_str(), toast.detail.as_deref(), toast.ok)),
                 overlay_enabled: self.preview_menu_enabled,
                 session_time: self.opened.elapsed(),
             },
@@ -571,9 +593,10 @@ impl App {
         {
             self.update_mix(mix);
         }
-        if self.crt != previous_crt {
+        if self.crt != previous_crt || self.picture != previous_picture {
             if let Some(profile) = &mut self.active_profile {
                 profile.crt = self.crt;
+                profile.picture = self.picture;
                 self.profile_dirty = true;
             }
             self.ui_dirty = true;
@@ -777,6 +800,7 @@ impl App {
             self.pending_video = Some(profile.clone());
         }
         self.crt = profile.crt;
+        self.picture = profile.picture;
         self.active_profile = Some(profile);
         self.profile_dirty = true;
         self.close_setup();
@@ -1212,6 +1236,32 @@ impl ApplicationHandler<Event> for App {
                     presenter.in_flight = false;
                 }
             }
+            Event::ScreenshotSaved(saved) => {
+                let lang = self.language;
+                self.toast = Some(match saved {
+                    Ok(path) => Toast {
+                        title: lang.text("Screenshot saved", "Print salvo").to_owned(),
+                        detail: Some(display_path(&path)),
+                        ok: true,
+                        until: Instant::now() + Duration::from_millis(2500),
+                    },
+                    Err(error) => {
+                        eprintln!("Screenshot failed: {error}");
+                        Toast {
+                            title: lang
+                                .text(
+                                    "Couldn't save the screenshot",
+                                    "Não foi possível salvar o print",
+                                )
+                                .to_owned(),
+                            detail: Some(error),
+                            ok: false,
+                            until: Instant::now() + Duration::from_secs(4),
+                        }
+                    }
+                });
+                self.ui_dirty = true;
+            }
             Event::Failed(error) => self.fail(event_loop, error),
             Event::VideoFailed(generation, error) if generation == self.video_generation => {
                 let profile_capture =
@@ -1340,6 +1390,11 @@ impl ApplicationHandler<Event> for App {
                         }
                         return;
                     }
+                    Key::Named(NamedKey::F12) => {
+                        self.screenshot_requested = true;
+                        presenter.window.request_redraw();
+                        return;
+                    }
                     Key::Character("o" | "O") => {
                         if let Some(audio) = &self.audio {
                             audio.switch_output();
@@ -1425,8 +1480,24 @@ impl ApplicationHandler<Event> for App {
                     }),
             )
             .min();
+        if let Some(toast) = &self.toast {
+            if toast.until <= now {
+                self.toast = None;
+                self.ui_dirty = true;
+            } else {
+                next_wake = Some(next_wake.map_or(toast.until, |at| at.min(toast.until)));
+            }
+        }
         if let Some(presenter) = &mut self.presenter {
             presenter.set_cursor_hidden(cursor_deadline.is_some_and(|at| at <= now));
+            if presenter.saving() && !presenter.in_flight {
+                if let Err(error) = presenter.poll() {
+                    self.fail(event_loop, error);
+                    return;
+                }
+                let poll_at = now + Duration::from_millis(4);
+                next_wake = Some(next_wake.map_or(poll_at, |at| at.min(poll_at)));
+            }
             if presenter.in_flight {
                 if let Err(error) = presenter.poll() {
                     self.fail(event_loop, error);
@@ -1442,10 +1513,16 @@ impl ApplicationHandler<Event> for App {
                     || self.ui_dirty
                     || presenter.ui_repaint_at.is_some_and(|at| at <= now)
                     || (self.setup.is_none() && !self.mailbox.is_empty())
+                    || presenter.wake_at().is_some_and(|at| at <= now)
                 {
                     presenter.window.request_redraw();
-                } else if let Some(repaint_at) = presenter.ui_repaint_at {
-                    next_wake = Some(next_wake.map_or(repaint_at, |at| at.min(repaint_at)));
+                } else if let Some(at) = presenter
+                    .wake_at()
+                    .into_iter()
+                    .chain(presenter.ui_repaint_at)
+                    .min()
+                {
+                    next_wake = Some(next_wake.map_or(at, |wake| wake.min(at)));
                 }
             }
         }
@@ -1653,6 +1730,9 @@ fn run() -> Result<()> {
         failure: None,
         scaling: Scaling::Fit,
         crt,
+        picture: picture::Picture::default(),
+        screenshot_requested: false,
+        toast: None,
         fullscreen: false,
         preview_menu_enabled,
         menu_open: false,
@@ -1707,4 +1787,13 @@ fn run() -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// A path with the home folder shortened to "~".
+fn display_path(path: &std::path::Path) -> String {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+    match home.and_then(|home| path.strip_prefix(home).ok().map(std::path::Path::to_owned)) {
+        Some(relative) => format!("~{}{}", std::path::MAIN_SEPARATOR, relative.display()),
+        None => path.display().to_string(),
+    }
 }

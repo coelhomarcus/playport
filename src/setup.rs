@@ -24,6 +24,8 @@ pub struct Profile {
     pub mix: audio::Mix,
     #[serde(default)]
     pub crt: crate::crt::Crt,
+    #[serde(default)]
+    pub picture: crate::picture::Picture,
     pub auto_open: bool,
 }
 
@@ -241,6 +243,7 @@ pub struct Setup {
     use_audio: bool,
     mix: audio::Mix,
     crt: crate::crt::Crt,
+    picture: crate::picture::Picture,
     auto_open: bool,
 }
 
@@ -265,6 +268,7 @@ impl Setup {
             use_audio: profile.is_some_and(|p| p.audio_input.is_some() || p.audio_output.is_some()),
             mix: profile.map(|p| p.mix).unwrap_or_default(),
             crt: profile.map(|p| p.crt).unwrap_or_default(),
+            picture: profile.map(|p| p.picture).unwrap_or_default(),
             auto_open: profile.is_none_or(|p| p.auto_open),
         }
     }
@@ -311,6 +315,7 @@ impl Setup {
                 audio_output: self.use_audio.then(|| self.output_id.clone()),
                 mix: self.mix,
                 crt: self.crt,
+                picture: self.picture,
                 auto_open: self.auto_open,
             },
             mode.packing == Packing::P010,
@@ -758,6 +763,10 @@ pub(crate) fn shortcut_groups(
                     lang.text("Double click", "Clique duplo"),
                     lang.text("Toggle fullscreen", "Alternar tela cheia"),
                 ),
+                (
+                    "F12",
+                    lang.text("Save a screenshot", "Salvar um print da tela"),
+                ),
             ],
         ),
         (
@@ -1093,6 +1102,11 @@ mod tests {
                 lines: crate::crt::Lines::L240,
                 signal: crate::crt::Signal::Composite,
                 scan: true,
+                plain_screenshots: false,
+            },
+            picture: crate::picture::Picture {
+                aspect: crate::picture::Aspect::R8x7,
+                ..crate::picture::Picture::default()
             },
             auto_open: true,
         };
@@ -1133,6 +1147,7 @@ mod tests {
             audio_output: Some("output".into()),
             mix: audio::Mix::default(),
             crt: crate::crt::Crt::default(),
+            picture: crate::picture::Picture::default(),
             auto_open: true,
         };
         let mut next = original.clone();
@@ -1194,6 +1209,7 @@ mod tests {
             audio_output: None,
             mix: audio::Mix::default(),
             crt: crate::crt::Crt::default(),
+            picture: crate::picture::Picture::default(),
             auto_open: true,
         };
         let catalog = || Catalog {

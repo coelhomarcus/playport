@@ -89,6 +89,7 @@ fn gpu_yuv_layout_and_range() -> Result<()> {
                     4,
                     2,
                     Scaling::Native,
+                    &Picture::default(),
                     target_format.is_srgb(),
                 );
                 queue.write_buffer(&uniform, 0, bytemuck::bytes_of(&settings));
@@ -102,6 +103,107 @@ fn gpu_yuv_layout_and_range() -> Result<()> {
                 )
                 .with_context(|| format!("{packing} {matrix:?} {range:?}"))?;
             }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a physical Metal or DX12 adapter"]
+fn gpu_picture_crop_adjust_and_deinterlace() -> Result<()> {
+    use crate::picture::{Adjust, Crop, Deinterlace};
+    let instance = Instance::new(InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&RequestAdapterOptions::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&DeviceDescriptor::default()))?;
+    let format = TextureFormat::Rgba8Unorm;
+    let pipeline = video_pipeline(&device, format);
+    let uniform = video_uniform_buffer(&device);
+    let mode = Mode {
+        width: 4,
+        height: 4,
+        packing: Packing::Nv12,
+        rate: Rate::new(60, 1)?,
+        color: SourceColor {
+            range: Range::Full,
+            matrix: Matrix::Bt601,
+            ..Default::default()
+        },
+        pixel_aspect: Some((1, 1)),
+    };
+    let textures = UploadTextures::new(&device, &pipeline, &uniform, &mode);
+    // Gray levels that tell every source pixel apart.
+    let level = |x: usize, y: usize| (y * 64 + x * 8) as f32;
+    let luma: Vec<u8> = (0..16).map(|i| level(i % 4, i / 4) as u8).collect();
+    textures.planes[0].upload(&queue, &luma);
+    textures.planes[1].upload(&queue, &[128; 8]);
+    // The 4 × 2 target samples source lines 1 and 3 without a crop.
+    let lines = |rows: [f32; 2]| rows.map(|row| [0, 1, 2, 3].map(|x| level(x, 0) + row));
+    let cases = [
+        (Picture::default(), 0.0, lines([64.0, 192.0])),
+        (
+            Picture {
+                crop: Crop {
+                    left: 1,
+                    top: 1,
+                    right: 1,
+                    bottom: 1,
+                },
+                ..Picture::default()
+            },
+            0.0,
+            [1, 2].map(|y| [1, 1, 2, 2].map(|x| level(x, y))),
+        ),
+        (
+            Picture {
+                adjust: Adjust {
+                    brightness: 10,
+                    ..Adjust::default()
+                },
+                ..Picture::default()
+            },
+            0.0,
+            lines([64.0 + 25.5, 192.0 + 25.5]),
+        ),
+        (
+            Picture {
+                deinterlace: Deinterlace::Blend,
+                ..Picture::default()
+            },
+            0.0,
+            lines([32.0, 160.0]),
+        ),
+        // Bob on the top field: lines 0 and 2 only.
+        (
+            Picture {
+                deinterlace: Deinterlace::Bob,
+                ..Picture::default()
+            },
+            0.0,
+            lines([32.0, 128.0]),
+        ),
+        // Bob on the bottom field: lines 1 and 3 only.
+        (
+            Picture {
+                deinterlace: Deinterlace::Bob,
+                ..Picture::default()
+            },
+            1.0,
+            lines([64.0, 160.0]),
+        ),
+    ];
+    for (picture, field, expected) in cases {
+        let mut settings = uniforms(&mode, &mode.color, 4, 2, Scaling::Stretch, &picture, false);
+        settings.field[1] = field;
+        queue.write_buffer(&uniform, 0, bytemuck::bytes_of(&settings));
+        let rows = read_pixels(&device, &queue, &pipeline, &textures.bind, format, ())?;
+        for (row, expected) in rows.iter().zip(expected) {
+            let red = [0, 4, 8, 12].map(|i| row[i]);
+            ensure!(
+                red.iter()
+                    .zip(expected)
+                    .all(|(&actual, target)| (f32::from(actual) - target).abs() <= 2.0),
+                "{picture:?} field {field}: got {red:?}, expected {expected:?}"
+            );
         }
     }
     Ok(())
@@ -162,7 +264,15 @@ fn gpu_p010_preserves_low_bits_and_converts_sdr_range() -> Result<()> {
         let luma = [black, white, 509, 510, 509, 510, 509, 510];
         textures.planes[0].upload(&queue, &p010_words(&luma));
         textures.planes[1].upload(&queue, &p010_words(&[512, 512, 448, 596]));
-        let settings = uniforms(&mode, &mode.color, 4, 2, Scaling::Native, false);
+        let settings = uniforms(
+            &mode,
+            &mode.color,
+            4,
+            2,
+            Scaling::Native,
+            &Picture::default(),
+            false,
+        );
         queue.write_buffer(&uniform, 0, bytemuck::bytes_of(&settings));
         let rows = read_pixels(&device, &queue, &pipeline, &textures.bind, target, ())?;
         let pixels = rgb10_pixels(rows);
@@ -271,7 +381,15 @@ fn check_hdr_p010(luma: [u16; 8], cases: &[(bool, [[u32; 3]; 8])]) -> Result<()>
     textures.planes[0].upload(&queue, &p010_words(&luma));
     textures.planes[1].upload(&queue, &p010_words(&[512, 512, 448, 740]));
     for &(hlg_to_pq, expected) in cases {
-        let mut settings = uniforms(&mode, &mode.color, 4, 2, Scaling::Native, false);
+        let mut settings = uniforms(
+            &mode,
+            &mode.color,
+            4,
+            2,
+            Scaling::Native,
+            &Picture::default(),
+            false,
+        );
         settings.color[3] = f32::from(hlg_to_pq);
         queue.write_buffer(&uniform, 0, bytemuck::bytes_of(&settings));
         let rows = read_pixels(&device, &queue, &pipeline, &textures.bind, target, ())?;
@@ -394,6 +512,8 @@ fn preview_controls_fit_inside_the_window_with_and_without_audio() {
     let mut fullscreen = false;
     let mut scale = Scaling::Fit;
     let mut crt = crate::crt::Crt::default();
+    let mut picture = Picture::default();
+    let mut screenshot = false;
     for (mut language, with_audio) in [
         (crate::i18n::Language::English, true),
         (crate::i18n::Language::English, false),
@@ -414,12 +534,15 @@ fn preview_controls_fit_inside_the_window_with_and_without_audio() {
             },
             scaling: &mut scale,
             crt: &mut crt,
+            picture: &mut picture,
             fullscreen: &mut fullscreen,
             menu_open: &mut open,
             show_picture: true,
             setup: None,
             mix: with_audio.then_some(&mut mix),
             go_home: &mut home,
+            screenshot: &mut screenshot,
+            toast: None,
             overlay_enabled: true,
             session_time: std::time::Duration::from_secs(754),
         };
@@ -432,7 +555,13 @@ fn preview_controls_fit_inside_the_window_with_and_without_audio() {
                     ..Default::default()
                 };
                 let mut output = ctx.run_ui(input, |root| {
-                    drawn = preview_overlay(root, &mut controls, None, Some(120_000));
+                    drawn = preview_overlay(
+                        root,
+                        &mut controls,
+                        None,
+                        Some(120_000),
+                        &super::performance::Summary::default(),
+                    );
                 });
                 output.textures_delta.clear();
             }

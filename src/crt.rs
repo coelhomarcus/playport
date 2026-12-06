@@ -187,6 +187,9 @@ pub struct Crt {
     /// Draws each frame as a rolling scan over several display refreshes.
     #[serde(default)]
     pub scan: bool,
+    /// Saves screenshots without the simulation.
+    #[serde(default)]
+    pub plain_screenshots: bool,
 }
 
 /// Display refreshes per video frame for the rolling scan, when the display
@@ -337,11 +340,12 @@ mod tests {
             lines: Lines::L240,
             signal: Signal::SVideo,
             scan: true,
+            plain_screenshots: true,
         };
         let json = serde_json::to_string(&crt).unwrap();
         assert_eq!(
             json,
-            r#"{"preset":"tube","lines":"240","signal":"s_video","scan":true}"#
+            r#"{"preset":"tube","lines":"240","signal":"s_video","scan":true,"plain_screenshots":true}"#
         );
         assert_eq!(serde_json::from_str::<Crt>(&json).unwrap(), crt);
         assert_eq!(serde_json::from_str::<Crt>("{}").unwrap(), Crt::default());

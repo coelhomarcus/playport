@@ -15,6 +15,7 @@ serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
 tempfile = "=3.27.0"
 zune-jpeg = "=0.5.15"
+png = { version = "=0.18.1", default-features = false }
 rubato = { version = "=5.1.0", default-features = false }
 egui = { version = "=0.38.0", default-features = false, features = ["default_fonts"] }
 egui-wgpu = { version = "=0.38.0", default-features = false }

@@ -98,6 +98,11 @@ impl CrtPasses {
         fresh
     }
 
+    /// Replaces the draw settings, as for a screenshot drawn at another size.
+    pub fn write_settings(&self, queue: &Queue, settings: &Uniforms) {
+        queue.write_buffer(&self.settings, 0, bytemuck::bytes_of(settings));
+    }
+
     /// Frees the textures while the simulation is off.
     pub fn release(&mut self) {
         self.targets = None;

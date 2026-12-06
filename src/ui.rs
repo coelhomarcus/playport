@@ -150,6 +150,8 @@ pub enum Icon {
     Fullscreen,
     Close,
     Pin,
+    Camera,
+    Gauge,
 }
 
 pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
@@ -271,6 +273,24 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
                 (10.0, 10.0),
             ]);
             line(&[(12.0, 14.0), (12.0, 21.0)]);
+        }
+        Icon::Camera => {
+            closed(&[
+                (3.0, 8.0),
+                (7.5, 8.0),
+                (9.0, 5.0),
+                (15.0, 5.0),
+                (16.5, 8.0),
+                (21.0, 8.0),
+                (21.0, 19.0),
+                (3.0, 19.0),
+            ]);
+            arc((12.0, 13.5), 3.6, 0.0, 360.0);
+        }
+        Icon::Gauge => {
+            arc((12.0, 16.0), 9.0, 160.0, 380.0);
+            line(&[(12.0, 16.0), (16.0, 10.5)]);
+            painter.circle_filled(at(12.0, 16.0), 1.6 * s, color);
         }
     }
 }

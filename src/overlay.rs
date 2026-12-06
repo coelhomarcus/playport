@@ -346,6 +346,7 @@ pub fn window(
     default_pos: egui::Pos2,
     area: Rect,
     interactive: bool,
+    width: f32,
     state: &mut Windows,
     content: impl FnOnce(&mut Ui),
 ) -> Option<Rect> {
@@ -370,7 +371,7 @@ pub fn window(
             spread: 0,
             color: Color32::from_black_alpha(120),
         });
-    let width = WINDOW_WIDTH.min(area.width() - 8.0).max(200.0);
+    let width = width.min(area.width() - 8.0).max(200.0);
     let mut open = state.open[index];
     let mut pinned = state.pinned[index];
     let shown = egui::Window::new(title)
@@ -475,6 +476,138 @@ pub fn section(ui: &mut Ui, label: &str) {
         galley,
         MUTED,
     );
+}
+
+/// A section label with a text action on the right, such as a reset. The
+/// action shows only when it would change something; returns true on click.
+pub fn section_action(ui: &mut Ui, label: &str, action: &str, available: bool) -> bool {
+    let top = ui.cursor().top();
+    section(ui, label);
+    if !available {
+        return false;
+    }
+    let galley = line_galley(ui, text(action, 12.5, 600.0).color(ACCENT), 160.0);
+    let right = ui.max_rect().right() - 10.0;
+    let rect = Rect::from_min_max(
+        pos2(right - galley.size().x - 8.0, top + 2.0),
+        pos2(right + 4.0, ui.cursor().top()),
+    );
+    let response = ui.interact(rect, Id::unique(("section action", label)), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, action));
+    if response.hovered() {
+        ui.painter().rect_filled(rect, RADIUS, TILE);
+    }
+    focus_ring(ui, &response, rect);
+    ui.painter().galley(
+        pos2(
+            rect.right() - 4.0 - galley.size().x,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        if response.hovered() { TEXT } else { ACCENT },
+    );
+    response.clicked()
+}
+
+/// A compact slider row: label, track and value on one line. Double-click
+/// the track to return to `default`.
+pub fn slider(
+    ui: &mut Ui,
+    value: &mut i32,
+    range: std::ops::RangeInclusive<i32>,
+    default: i32,
+    label: &str,
+    shown: impl Fn(i32) -> String,
+) -> bool {
+    let width = ui.available_width();
+    let label_width = 104.0;
+    let value_width = 52.0;
+    let mut changed = false;
+    ui.allocate_ui_with_layout(
+        vec2(width, 34.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.add_space(10.0);
+            let galley = line_galley(ui, text(label, 14.0, 500.0).color(TEXT), label_width);
+            let (rect, _) = ui.allocate_exact_size(vec2(label_width, 34.0), Sense::hover());
+            ui.painter().galley(
+                pos2(rect.left(), rect.center().y - galley.size().y / 2.0),
+                galley,
+                TEXT,
+            );
+            let track_width = (width - label_width - value_width - 28.0).max(40.0);
+            changed |= slider_track(ui, value, &range, default, track_width, label);
+            let galley = line_galley(
+                ui,
+                text(shown(*value), 13.5, 650.0).color(if *value == default {
+                    SOFT
+                } else {
+                    ACCENT
+                }),
+                value_width,
+            );
+            let (rect, _) = ui.allocate_exact_size(vec2(value_width, 34.0), Sense::hover());
+            ui.painter().galley(
+                pos2(
+                    rect.right() - galley.size().x,
+                    rect.center().y - galley.size().y / 2.0,
+                ),
+                galley,
+                TEXT,
+            );
+        },
+    );
+    changed
+}
+
+/// The draggable part of [`slider`]: a thin rail, an accent fill and a round
+/// knob. Arrow keys step it while it has focus.
+fn slider_track(
+    ui: &mut Ui,
+    value: &mut i32,
+    range: &std::ops::RangeInclusive<i32>,
+    default: i32,
+    width: f32,
+    label: &str,
+) -> bool {
+    let (min, max) = (*range.start(), *range.end());
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 34.0), Sense::click_and_drag());
+    let rail = rect.shrink2(vec2(8.0, 0.0));
+    let before = *value;
+    if response.double_clicked() {
+        *value = default;
+    } else if let Some(pointer) = response
+        .interact_pointer_pos()
+        .filter(|_| response.dragged() || response.clicked())
+    {
+        let t = ((pointer.x - rail.left()) / rail.width().max(1.0)).clamp(0.0, 1.0);
+        *value = min + (t * (max - min) as f32).round() as i32;
+    }
+    if response.has_focus() {
+        let step = ui.input(|input| {
+            i32::from(input.key_pressed(egui::Key::ArrowRight))
+                - i32::from(input.key_pressed(egui::Key::ArrowLeft))
+        });
+        *value = (*value + step).clamp(min, max);
+    }
+    response.widget_info(|| egui::WidgetInfo::slider(true, f64::from(*value), label));
+    let t = (*value - min) as f32 / (max - min).max(1) as f32;
+    let knob = pos2(rail.left() + t * rail.width(), rail.center().y);
+    let painter = ui.painter();
+    let bar = |from: f32, to: f32| {
+        Rect::from_min_max(
+            pos2(from, rail.center().y - 2.0),
+            pos2(to, rail.center().y + 2.0),
+        )
+    };
+    painter.rect_filled(bar(rail.left(), rail.right()), 2.0, TILE);
+    painter.rect_filled(bar(rail.left(), knob.x), 2.0, ACCENT);
+    let active = response.hovered() || response.dragged();
+    painter.circle_filled(knob, if active { 8.0 } else { 7.0 }, TEXT);
+    if response.has_focus() {
+        painter.circle_stroke(knob, 10.0, Stroke::new(2.0, ACCENT));
+    }
+    *value != before
 }
 
 /// Space between two sections.
@@ -772,4 +905,118 @@ pub fn volume(ui: &mut Ui, mix: &mut crate::audio::Mix, label: &str) {
     ui.add_space(10.0);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
     separator(ui, rect);
+}
+
+/// A short notice at the top of the window, such as a saved screenshot.
+pub fn toast(ctx: &egui::Context, title: &str, detail: Option<&str>, ok: bool) {
+    let area = ctx.content_rect();
+    egui::Area::new(Id::unique("overlay toast"))
+        .order(egui::Order::Tooltip)
+        .interactable(false)
+        .pivot(Align2::CENTER_TOP)
+        .fixed_pos(pos2(area.center().x, area.top() + 18.0))
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(BG)
+                .stroke(Stroke::new(1.0, ROW_LINE))
+                .corner_radius(CornerRadius::same(RADIUS))
+                .inner_margin(Margin::symmetric(14, 10))
+                .shadow(egui::Shadow {
+                    offset: [0, 8],
+                    blur: 24,
+                    spread: 0,
+                    color: Color32::from_black_alpha(110),
+                })
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = vec2(10.0, 2.0);
+                    ui.horizontal(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+                        paint_icon(
+                            ui.painter(),
+                            Icon::Camera,
+                            rect,
+                            if ok { ACCENT } else { WARN },
+                        );
+                        ui.vertical(|ui| {
+                            ui.label(text(title, 14.0, 650.0).color(TEXT));
+                            if let Some(detail) = detail {
+                                ui.add(
+                                    egui::Label::new(text(detail, 12.5, 400.0).color(MUTED))
+                                        .truncate(),
+                                );
+                            }
+                        });
+                    });
+                });
+        });
+}
+
+/// A bar graph of frame intervals in milliseconds, newest on the right, with
+/// a line at the expected interval. Late frames are drawn in the warning color.
+pub fn frame_graph(
+    ui: &mut Ui,
+    intervals: &[f32],
+    slots: usize,
+    expected: Option<f32>,
+    height: f32,
+) {
+    let width = ui.available_width();
+    let (outer, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let rect = outer.shrink2(vec2(10.0, 0.0));
+    let painter = ui.painter_at(outer);
+    painter.rect_filled(rect, RADIUS, Color32::from_white_alpha(6));
+    let worst = intervals.iter().copied().fold(0.0, f32::max);
+    let top = expected
+        .map_or(worst, |expected| (expected * 2.0).max(worst * 1.1))
+        .max(1.0);
+    let y = |ms: f32| rect.bottom() - (ms / top).min(1.0) * (rect.height() - 4.0);
+    let slot = rect.width() / slots.max(1) as f32;
+    let first = slots.saturating_sub(intervals.len());
+    for (index, &ms) in intervals.iter().enumerate() {
+        if ms <= 0.0 {
+            continue;
+        }
+        let left = rect.left() + (first + index) as f32 * slot;
+        let late = expected.is_some_and(|expected| ms > expected * 1.5);
+        let color = if late {
+            WARN
+        } else {
+            ACCENT.gamma_multiply(0.75)
+        };
+        painter.rect_filled(
+            Rect::from_min_max(
+                pos2(left, y(ms)),
+                pos2(left + (slot - 1.0).max(1.0), rect.bottom()),
+            ),
+            0.0,
+            color,
+        );
+    }
+    if let Some(expected) = expected {
+        let line = y(expected);
+        let mut x = rect.left();
+        while x < rect.right() {
+            painter.hline(
+                x..=(x + 4.0).min(rect.right()),
+                line,
+                Stroke::new(1.0, Color32::from_white_alpha(70)),
+            );
+            x += 8.0;
+        }
+        let label = painter.layout_no_wrap(
+            format!("{expected:.1} ms"),
+            FontId::proportional(10.5),
+            SOFT,
+        );
+        let at = pos2(
+            rect.left() + 4.0,
+            (line - label.size().y / 2.0).max(rect.top() + 2.0),
+        );
+        painter.rect_filled(
+            Rect::from_min_size(at, label.size()).expand2(vec2(3.0, 1.0)),
+            2.0,
+            BG.gamma_multiply(0.85),
+        );
+        painter.galley(at, label, SOFT);
+    }
 }

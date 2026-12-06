@@ -11,6 +11,7 @@ pub struct LocalTime {
     pub weekday: u32,
     pub hour: u32,
     pub minute: u32,
+    pub second: u32,
 }
 
 #[cfg(target_os = "macos")]
@@ -30,6 +31,7 @@ pub fn now() -> Option<LocalTime> {
             weekday: tm.tm_wday as u32,
             hour: tm.tm_hour as u32,
             minute: tm.tm_min as u32,
+            second: tm.tm_sec as u32,
         })
     }
 }
@@ -45,6 +47,7 @@ pub fn now() -> Option<LocalTime> {
         weekday: u32::from(time.wDayOfWeek),
         hour: u32::from(time.wHour),
         minute: u32::from(time.wMinute),
+        second: u32::from(time.wSecond),
     })
 }
 
@@ -139,6 +142,7 @@ mod tests {
             weekday: 6,
             hour: 0,
             minute: 7,
+            second: 9,
         };
         assert_eq!(time.time(Language::English), "12:07 am");
         assert_eq!(time.time(Language::Portuguese), "00:07");

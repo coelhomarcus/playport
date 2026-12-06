@@ -15,6 +15,7 @@ use crate::metal_video::{MetalImporter, RetainedPlanes};
 use crate::{
     Event,
     metrics::Metrics,
+    picture::Picture,
     ui,
     video::{
         self, Frame, FramePixels, HdrTransfer, Matrix, Mode, Packing, Range, SourceTime, VideoPath,
@@ -27,6 +28,9 @@ struct Uniforms {
     rect: [f32; 4],
     layout: [u32; 4],
     color: [f32; 4],
+    crop: [f32; 4],
+    adjust: [f32; 4],
+    field: [f32; 4],
 }
 
 struct TexturePlane {
@@ -99,9 +103,16 @@ pub struct Presenter {
     pub scanning: bool,
     /// The display's refresh rate and when it was last read.
     display_rate: Option<(Instant, Option<u32>)>,
+    /// The field bob shows: 0 for the first, 1 for the second.
+    field: u32,
+    /// When bob shows the second field of the current frame.
+    second_field_at: Option<Instant>,
     cursor_hidden: bool,
     renderer: Renderer,
     pub in_flight: bool,
+    /// A screenshot being read back from the GPU.
+    shot: Option<screenshot::PendingShot>,
+    performance: performance::Performance,
     last_video_submit: Option<Instant>,
     pub resize_pending: bool,
     pub retry_at: Option<Instant>,
@@ -174,12 +185,17 @@ pub struct Controls<'a> {
     pub session: crate::setup::SessionInfo<'a>,
     pub scaling: &'a mut Scaling,
     pub crt: &'a mut crate::crt::Crt,
+    pub picture: &'a mut Picture,
     pub fullscreen: &'a mut bool,
     pub menu_open: &'a mut bool,
     pub show_picture: bool,
     pub setup: Option<&'a mut crate::setup::Setup>,
     pub mix: Option<&'a mut crate::audio::Mix>,
     pub go_home: &'a mut bool,
+    /// Set to save the next frame as a PNG.
+    pub screenshot: &'a mut bool,
+    /// A notice over the picture: title, detail and whether it is good news.
+    pub toast: Option<(&'a str, Option<&'a str>, bool)>,
     /// Whether the pause overlay exists in this window (it is off for HDR).
     pub overlay_enabled: bool,
     /// How long the app has been open, shown in the pause overlay.
@@ -187,7 +203,10 @@ pub struct Controls<'a> {
 }
 
 /// The tool windows of the pause overlay, in taskbar order.
-const TOOLS: usize = 4;
+const TOOLS: usize = 5;
+
+/// The performance window is narrow while pinned, like a frame counter.
+const PINNED_PERFORMANCE_WIDTH: f32 = 250.0;
 
 fn tool_name(index: usize, lang: crate::i18n::Language) -> (ui::Icon, &'static str) {
     use ui::Icon;
@@ -195,7 +214,230 @@ fn tool_name(index: usize, lang: crate::i18n::Language) -> (ui::Icon, &'static s
         0 => (Icon::Display, lang.text("Display", "Exibição")),
         1 => (Icon::Audio, lang.text("Audio", "Áudio")),
         2 => (Icon::Signal, lang.text("Signal", "Sinal")),
-        _ => (Icon::Keyboard, lang.text("Shortcuts", "Atalhos")),
+        3 => (Icon::Keyboard, lang.text("Shortcuts", "Atalhos")),
+        _ => (Icon::Gauge, lang.text("Performance", "Desempenho")),
+    }
+}
+
+/// Frame rate, timing, lost frames and capture latency. Pinned, it shrinks to
+/// the rate and the graph, like a game's frame counter.
+fn performance_content(
+    ui: &mut egui::Ui,
+    perf: &performance::Summary,
+    mode: Option<&Mode>,
+    display_rate: Option<u32>,
+    lang: crate::i18n::Language,
+    pinned: bool,
+) {
+    use crate::overlay::{frame_graph, gap, note, row, section};
+    // The rate keeps updating when frames stop arriving.
+    ui.ctx().request_repaint_after(Duration::from_millis(250));
+    let expected =
+        mode.map(|mode| 1000.0 * mode.rate.denominator as f32 / mode.rate.numerator.max(1) as f32);
+    let target = expected.map(|ms| 1000.0 / ms);
+    ui.horizontal(|ui| {
+        ui.add_space(10.0);
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let healthy = target.is_none_or(|target| perf.fps >= target * 0.97);
+        ui.label(
+            ui::text(
+                format!("{:.0}", perf.fps),
+                if pinned { 26.0 } else { 34.0 },
+                700.0,
+            )
+            .color(if healthy { ui::TEXT } else { ui::WARN }),
+        );
+        ui.label(ui::text("fps", 14.0, 600.0).color(ui::MUTED));
+        if let Some(target) = target {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(10.0);
+                let label = match lang {
+                    crate::i18n::Language::Portuguese => format!("de {target:.0}"),
+                    crate::i18n::Language::English => format!("of {target:.0}"),
+                };
+                ui.label(ui::text(label, 13.0, 500.0).color(ui::MUTED));
+            });
+        }
+    });
+    ui.add_space(6.0);
+    frame_graph(
+        ui,
+        &perf.intervals,
+        performance::GRAPH,
+        expected,
+        if pinned { 44.0 } else { 72.0 },
+    );
+    if pinned {
+        return;
+    }
+    let ms = |value: Option<f32>| value.map_or_else(|| "–".to_owned(), |ms| format!("{ms:.1} ms"));
+    ui.add_space(10.0);
+    section(ui, lang.text("Last second", "Último segundo"));
+    row(
+        ui,
+        lang.text("Frame time", "Tempo entre quadros"),
+        &match perf.worst_ms {
+            Some(worst) => format!(
+                "{} · {} {worst:.1}",
+                ms(perf.average_ms),
+                lang.text("worst", "pior"),
+            ),
+            None => ms(None),
+        },
+    );
+    row(
+        ui,
+        lang.text("Capture latency", "Latência de captura"),
+        &ms(perf.latency_ms),
+    );
+    row(
+        ui,
+        lang.text("Lost frames", "Quadros perdidos"),
+        &format!(
+            "{} {} · {} {}",
+            perf.lost_recent,
+            lang.text("in 10 s", "em 10 s"),
+            perf.lost_total,
+            lang.text("total", "no total"),
+        ),
+    );
+    if let Some(display) = display_rate {
+        row(
+            ui,
+            lang.text("Display", "Tela"),
+            &format!("{:.0} Hz", display as f32 / 1000.0),
+        );
+    }
+    gap(ui);
+    note(
+        ui,
+        lang.text(
+            "Latency runs from a frame's arrival to its hand-off to the GPU. Lost frames were dropped by the capture or replaced by a newer one before being shown. Pin this window to keep it over the game.",
+            "A latência vai da chegada do quadro até o envio à GPU. Quadros perdidos foram descartados na captura ou trocados por um mais novo antes de aparecer. Fixe esta janela para mantê-la sobre o jogo.",
+        ),
+        ui::MUTED,
+    );
+}
+
+/// Aspect, crop, color and deinterlacing controls in the display window.
+fn picture_controls(
+    ui: &mut egui::Ui,
+    picture: &mut Picture,
+    mode: Option<&Mode>,
+    lang: crate::i18n::Language,
+) {
+    use crate::overlay::{dropdown, section, section_action, slider, toggle_row};
+    use crate::picture::{Adjust, Aspect, Crop, Deinterlace};
+
+    section(ui, lang.text("Aspect ratio", "Proporção"));
+    let options: Vec<_> = Aspect::ALL
+        .iter()
+        .map(|aspect| (aspect.label(lang), aspect.detail(lang)))
+        .collect();
+    let current = Aspect::ALL.iter().position(|a| *a == picture.aspect);
+    if let Some(index) = dropdown(ui, "aspect", &options, current.unwrap_or(0)) {
+        picture.aspect = Aspect::ALL[index];
+    }
+
+    crate::overlay::gap(ui);
+    if section_action(
+        ui,
+        lang.text("Overscan crop", "Recorte de bordas"),
+        lang.text("Reset", "Zerar"),
+        picture.crop != Crop::default(),
+    ) {
+        picture.crop = Crop::default();
+    }
+    let (width, height) = mode.map_or((720, 480), |mode| (mode.width, mode.height));
+    let pixels = |value: i32| format!("{value} px");
+    for (side, label, length) in [
+        (&mut picture.crop.left, lang.text("Left", "Esquerda"), width),
+        (
+            &mut picture.crop.right,
+            lang.text("Right", "Direita"),
+            width,
+        ),
+        (&mut picture.crop.top, lang.text("Top", "Topo"), height),
+        (
+            &mut picture.crop.bottom,
+            lang.text("Bottom", "Base"),
+            height,
+        ),
+    ] {
+        let limit = Crop::limit(length) as i32;
+        let mut value = (*side as i32).min(limit);
+        if slider(ui, &mut value, 0..=limit, 0, label, pixels) {
+            *side = value as u32;
+        }
+    }
+
+    crate::overlay::gap(ui);
+    if section_action(
+        ui,
+        lang.text("Picture", "Imagem"),
+        lang.text("Restore defaults", "Restaurar padrão"),
+        picture.adjust != Adjust::default(),
+    ) {
+        picture.adjust = Adjust::default();
+    }
+    let defaults = Adjust::default();
+    let adjust = &mut picture.adjust;
+    slider(
+        ui,
+        &mut adjust.brightness,
+        Adjust::BRIGHTNESS,
+        defaults.brightness,
+        lang.text("Brightness", "Brilho"),
+        |value| format!("{value:+}"),
+    );
+    slider(
+        ui,
+        &mut adjust.contrast,
+        Adjust::CONTRAST,
+        defaults.contrast,
+        lang.text("Contrast", "Contraste"),
+        |value| format!("{value}%"),
+    );
+    slider(
+        ui,
+        &mut adjust.saturation,
+        Adjust::SATURATION,
+        defaults.saturation,
+        lang.text("Saturation", "Saturação"),
+        |value| format!("{value}%"),
+    );
+    slider(
+        ui,
+        &mut adjust.gamma,
+        Adjust::GAMMA,
+        defaults.gamma,
+        lang.text("Gamma", "Gama"),
+        |value| format!("{:.2}", value as f32 / 100.0),
+    );
+
+    crate::overlay::gap(ui);
+    section(ui, lang.text("Deinterlacing", "Desentrelaçamento"));
+    let options: Vec<_> = Deinterlace::ALL
+        .iter()
+        .map(|mode| (mode.label(lang), mode.detail(lang)))
+        .collect();
+    let current = Deinterlace::ALL
+        .iter()
+        .position(|d| *d == picture.deinterlace);
+    if let Some(index) = dropdown(ui, "deinterlace", &options, current.unwrap_or(0)) {
+        picture.deinterlace = Deinterlace::ALL[index];
+    }
+    if picture.deinterlace == Deinterlace::Bob {
+        ui.add_space(6.0);
+        toggle_row(
+            ui,
+            &mut picture.bottom_field_first,
+            lang.text("Bottom field first", "Campo inferior primeiro"),
+            Some(lang.text(
+                "Switch it if the picture shakes",
+                "Troque se a imagem tremer",
+            )),
+        );
     }
 }
 
@@ -205,6 +447,8 @@ fn tool_content(
     controls: &mut Controls<'_>,
     mode: Option<&Mode>,
     display_rate: Option<u32>,
+    perf: &performance::Summary,
+    pinned: bool,
 ) {
     use crate::overlay::{dropdown, gap, key_row, note, row, section, toggle_row, volume};
     let lang = *controls.language;
@@ -245,6 +489,8 @@ fn tool_content(
             ) {
                 *controls.scaling = modes[index];
             }
+            gap(ui);
+            picture_controls(ui, controls.picture, mode, lang);
             gap(ui);
             section(ui, "CRT");
             let presets = crate::crt::Preset::ALL;
@@ -302,6 +548,17 @@ fn tool_content(
                     lang.text("Rolling scan", "Varredura de feixe"),
                     Some(&hint),
                 );
+                let mut in_screenshots = !controls.crt.plain_screenshots;
+                toggle_row(
+                    ui,
+                    &mut in_screenshots,
+                    lang.text("Apply to screenshots", "Aplicar nos prints"),
+                    Some(lang.text(
+                        "Off saves the clean source picture",
+                        "Desligado, o print sai limpo como a fonte",
+                    )),
+                );
+                controls.crt.plain_screenshots = !in_screenshots;
             }
             gap(ui);
             section(ui, lang.text("Window", "Janela"));
@@ -356,6 +613,7 @@ fn tool_content(
                 note(ui, message, ui::WARN);
             }
         }
+        4 => performance_content(ui, perf, mode, display_rate, lang, pinned),
         _ => {
             for (group, (name, keys)) in
                 crate::setup::shortcut_groups(controls.session.alternate_audio, lang)
@@ -390,6 +648,8 @@ fn default_position(index: usize, area: egui::Rect) -> egui::Pos2 {
         1 => egui::pos2(area.right() - width - 8.0, top),
         2 => egui::pos2(area.left() + 8.0, top),
         3 => egui::pos2(area.center().x - width / 2.0 + 36.0, top + 48.0),
+        // Pinned, it sits in the corner like a frame counter.
+        4 => egui::pos2(area.right() - PINNED_PERFORMANCE_WIDTH - 8.0, top),
         _ => egui::pos2(area.center().x - width / 2.0, top),
     }
 }
@@ -408,6 +668,7 @@ fn preview_overlay(
     controls: &mut Controls<'_>,
     mode: Option<&Mode>,
     display_rate: Option<u32>,
+    perf: &performance::Summary,
 ) -> Vec<egui::Rect> {
     use crate::overlay;
     let lang = *controls.language;
@@ -466,6 +727,11 @@ fn preview_overlay(
         })
         .collect();
     tools.push(overlay::Tool {
+        icon: ui::Icon::Camera,
+        label: lang.text("Screenshot (F12)", "Print da tela (F12)"),
+        active: false,
+    });
+    tools.push(overlay::Tool {
         icon: ui::Icon::Fullscreen,
         label: if *controls.fullscreen {
             lang.text("Exit fullscreen", "Sair da tela cheia")
@@ -476,7 +742,8 @@ fn preview_overlay(
     });
     let (clicked, taskbar) = overlay::taskbar(root, &tools);
     match clicked {
-        Some(TOOLS) => *controls.fullscreen = !*controls.fullscreen,
+        Some(TOOLS) => *controls.screenshot = true,
+        Some(index) if index == TOOLS + 1 => *controls.fullscreen = !*controls.fullscreen,
         Some(index) => {
             windows.open[index] = !windows.open[index];
             if windows.open[index] {
@@ -513,8 +780,9 @@ fn preview_overlay(
             default_position(index, area),
             area,
             true,
+            crate::overlay::WINDOW_WIDTH,
             &mut windows,
-            |ui| tool_content(ui, index, controls, mode, display_rate),
+            |ui| tool_content(ui, index, controls, mode, display_rate, perf, false),
         ) {
             rects.push(rect);
         }
@@ -529,6 +797,7 @@ fn pinned_windows(
     controls: &mut Controls<'_>,
     mode: Option<&Mode>,
     display_rate: Option<u32>,
+    perf: &performance::Summary,
 ) {
     let ctx = root.ctx().clone();
     let mut windows = crate::overlay::Windows::load(&ctx, TOOLS, 0);
@@ -549,8 +818,13 @@ fn pinned_windows(
             default_position(index, area),
             area,
             false,
+            if index == 4 {
+                PINNED_PERFORMANCE_WIDTH
+            } else {
+                crate::overlay::WINDOW_WIDTH
+            },
             &mut windows,
-            |ui| tool_content(ui, index, controls, mode, display_rate),
+            |ui| tool_content(ui, index, controls, mode, display_rate, perf, true),
         );
     }
 }
@@ -760,9 +1034,13 @@ impl Presenter {
             scan_refresh: 0,
             scanning: false,
             display_rate: None,
+            field: 0,
+            second_field_at: None,
             cursor_hidden: false,
             renderer,
             in_flight: false,
+            shot: None,
+            performance: Default::default(),
             last_video_submit: None,
             resize_pending: false,
             retry_at: None,
@@ -774,6 +1052,11 @@ impl Presenter {
         self.hdr_adapter
             .as_ref()
             .map(|adapter| self.surface.display_hdr_info(adapter))
+    }
+
+    /// When the presenter must draw again without a new frame.
+    pub fn wake_at(&self) -> Option<Instant> {
+        self.second_field_at
     }
 
     /// The current display's refresh rate, read at most once a second.
@@ -807,8 +1090,108 @@ impl Presenter {
         }
     }
 
-    pub fn poll(&self) -> Result<()> {
+    pub fn poll(&mut self) -> Result<()> {
         self.device.poll(PollType::Poll)?;
+        if let Some(shot) = self.shot.take() {
+            self.shot = shot.finish(&self.proxy);
+        }
+        Ok(())
+    }
+
+    /// Whether a screenshot is still being read back.
+    pub fn saving(&self) -> bool {
+        self.shot.is_some()
+    }
+
+    /// Draws the picture again without the overlay and starts reading it
+    /// back. `window` is the picture's rectangle in the window, which sets
+    /// the size of a screenshot with the CRT simulation.
+    fn take_screenshot(
+        &mut self,
+        mode: &Mode,
+        color: &video::Color,
+        picture: &Picture,
+        field: f32,
+        crt: Option<crate::crt::Crt>,
+        window: [f32; 4],
+    ) -> Result<()> {
+        if self.shot.is_some() {
+            bail!("the previous screenshot is still being saved");
+        }
+        if self.output.hdr_input().is_some() {
+            bail!("screenshots are not available for HDR video");
+        }
+        let format = self.config.format;
+        if !screenshot::readable(format) {
+            bail!("screenshots cannot read the {format:?} surface");
+        }
+        let Some(bind) = self.video.as_ref().and_then(VideoTextures::bind_group) else {
+            bail!("there is no picture to save");
+        };
+        let [_, _, visible_width, visible_height] = picture.region(mode);
+        let mut encoder = self
+            .device
+            .create_command_encoder(&CommandEncoderDescriptor {
+                label: Some("screenshot"),
+            });
+        let crt = crt
+            .filter(|crt| !crt.plain_screenshots)
+            .zip(self.crt.draw());
+        let texture = match crt {
+            Some((crt, (pipeline, inputs))) => {
+                let width = window[2].round().max(1.0) as u32;
+                let height = window[3].round().max(1.0) as u32;
+                let settings = crate::crt::Uniforms::new(
+                    crt,
+                    visible_width,
+                    visible_height,
+                    [0.0, 0.0, width as f32, height as f32],
+                    self.window.scale_factor() as f32,
+                    !format.is_srgb(),
+                );
+                self.crt.write_settings(&self.queue, &settings);
+                let texture = screenshot::target(&self.device, format, width, height);
+                let view = texture.create_view(&Default::default());
+                offscreen(&mut encoder, &view, pipeline, inputs);
+                texture
+            }
+            None => {
+                let (width, height) = screenshot::plain_size(visible_height, picture.shape(mode))?;
+                let mut settings = uniforms(
+                    mode,
+                    color,
+                    width,
+                    height,
+                    Scaling::Stretch,
+                    picture,
+                    format.is_srgb(),
+                );
+                settings.field[1] = field;
+                self.queue
+                    .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&settings));
+                let texture = screenshot::target(&self.device, format, width, height);
+                let view = texture.create_view(&Default::default());
+                offscreen(&mut encoder, &view, &self.pipeline, bind);
+                texture
+            }
+        };
+        #[cfg(target_os = "macos")]
+        let references = match &self.video {
+            Some(VideoTextures::Iosurface {
+                current: Some(frame),
+                ..
+            }) => Some(Box::new(frame.references.clone()) as Box<dyn std::any::Any>),
+            _ => None,
+        };
+        #[cfg(not(target_os = "macos"))]
+        let references = None;
+        self.shot = Some(screenshot::PendingShot::submit(
+            &self.device,
+            &self.queue,
+            encoder,
+            &texture,
+            references,
+        ));
         Ok(())
     }
 
@@ -923,6 +1306,7 @@ impl Presenter {
         if (self.context.zoom_factor() - zoom).abs() > f32::EPSILON {
             self.context.set_zoom_factor(zoom);
         }
+        let perf = self.performance.summary(Instant::now(), metrics);
         let ui_input = self.ui.take_egui_input(&self.window);
         let mut output = self.context.run_ui(ui_input, |ui| {
             if let Some(setup) = controls.setup.as_deref_mut() {
@@ -931,9 +1315,12 @@ impl Presenter {
                     *controls.language = lang.other();
                 }
             } else if *controls.menu_open {
-                preview_overlay(ui, &mut controls, mode, display_rate);
+                preview_overlay(ui, &mut controls, mode, display_rate, &perf);
             } else if controls.overlay_enabled {
-                pinned_windows(ui, &mut controls, mode, display_rate);
+                pinned_windows(ui, &mut controls, mode, display_rate, &perf);
+            }
+            if let Some((title, detail, ok)) = controls.toast.filter(|_| !showing_setup) {
+                crate::overlay::toast(ui.ctx(), title, detail, ok);
             }
         });
         self.ui_repaint_at = output
@@ -1018,6 +1405,37 @@ impl Presenter {
         if crt_settings.is_none() {
             self.crt.release();
         }
+        let mut picture = *controls.picture;
+        if self.output.hdr_input().is_some() {
+            picture.adjust = crate::picture::Adjust::default();
+        }
+        // Bob shows the second field of each frame half a frame later.
+        let mut field_changed = false;
+        match mode
+            .filter(|_| picture.deinterlace == crate::picture::Deinterlace::Bob && !showing_setup)
+        {
+            Some(mode) => {
+                let now = Instant::now();
+                if observation.is_some() {
+                    self.field = 0;
+                    let period = f64::from(mode.rate.denominator) / f64::from(mode.rate.numerator);
+                    self.second_field_at = Some(now + Duration::from_secs_f64(period / 2.0));
+                } else if self
+                    .second_field_at
+                    .is_some_and(|at| now + Duration::from_millis(1) >= at)
+                {
+                    self.field = 1;
+                    self.second_field_at = None;
+                    field_changed = true;
+                }
+            }
+            None => {
+                self.field = 0;
+                self.second_field_at = None;
+            }
+        }
+        let field = (self.field ^ u32::from(picture.bottom_field_first)) as f32;
+        let mut shot_input = None;
         if let (Some(mode), Some(_)) = (mode, video_bind) {
             let color = self.observed_color.as_deref().unwrap_or(&mode.color);
             let mut uniforms = uniforms(
@@ -1026,9 +1444,13 @@ impl Presenter {
                 size.width,
                 size.height,
                 *controls.scaling,
+                &picture,
                 self.config.format.is_srgb(),
             );
             uniforms.color[3] = f32::from(matches!(self.output, DisplayOutput::HlgAsPq));
+            uniforms.field[1] = field;
+            shot_input = Some((mode, color.clone(), uniforms.rect));
+            let [_, _, visible_width, visible_height] = picture.region(mode);
             if let Some(backdrop) = backdrop {
                 let x = backdrop.size.0 as f32 / size.width as f32;
                 let y = backdrop.size.1 as f32 / size.height as f32;
@@ -1039,8 +1461,8 @@ impl Presenter {
             if let Some((crt, mode)) = crt {
                 let mut settings = crate::crt::Uniforms::new(
                     crt,
-                    mode.width,
-                    mode.height,
+                    visible_width,
+                    visible_height,
                     uniforms.rect,
                     self.window.scale_factor() as f32,
                     !self.config.format.is_srgb(),
@@ -1056,18 +1478,27 @@ impl Presenter {
                     &self.device,
                     &self.queue,
                     crt,
-                    (mode.width, mode.height),
+                    (visible_width, visible_height),
                     &settings,
                 );
-                // The decode pass fills the source-sized texture in linear light.
-                uniforms =
-                    self::uniforms(mode, color, mode.width, mode.height, Scaling::Stretch, true);
+                // The decode pass fills a texture the size of the visible
+                // region, in linear light.
+                uniforms = self::uniforms(
+                    mode,
+                    color,
+                    visible_width,
+                    visible_height,
+                    Scaling::Stretch,
+                    &picture,
+                    true,
+                );
+                uniforms.field[1] = field;
             }
             self.queue
                 .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
         }
         if let (Some(_), Some(bind)) = (crt, video_bind)
-            && (new_frame || fresh_crt)
+            && (new_frame || fresh_crt || field_changed)
         {
             self.crt.encode(&mut encoder, bind);
         }
@@ -1130,6 +1561,7 @@ impl Presenter {
         let submitted = Instant::now();
         let arrival = observation.as_ref().map(|frame| frame.arrival);
         if let Some(arrival) = arrival {
+            self.performance.record(submitted, arrival, metrics);
             metrics.submitted.fetch_add(1, Relaxed);
             metrics.submit_age.record(submitted.duration_since(arrival));
             if let Some(previous) = self.last_video_submit.replace(submitted) {
@@ -1173,6 +1605,19 @@ impl Presenter {
         self.window.pre_present_notify();
         self.queue.present(target);
         metrics.surface_presents.fetch_add(1, Relaxed);
+        if std::mem::take(controls.screenshot) && !showing_setup {
+            let taken = match shot_input {
+                Some((mode, color, window)) => {
+                    self.take_screenshot(mode, &color, &picture, field, crt_settings, window)
+                }
+                None => Err(anyhow!("there is no picture to save")),
+            };
+            if let Err(error) = taken {
+                let _ = self
+                    .proxy
+                    .send_event(Event::ScreenshotSaved(Err(format!("{error:#}"))));
+            }
+        }
         for id in textures_to_free {
             self.renderer.free_texture(&id);
         }
@@ -1249,12 +1694,13 @@ fn uniforms(
     width: u32,
     height: u32,
     scaling: Scaling,
+    settings: &Picture,
     srgb_target: bool,
 ) -> Uniforms {
     let area = [width as f32, height as f32];
-    let source = [mode.width as f32, mode.height as f32];
-    let (horizontal, vertical) = mode.pixel_aspect.unwrap_or((1, 1));
-    let picture = [source[0] * horizontal as f32 / vertical as f32, source[1]];
+    let region = settings.region(mode).map(|value| value as f32);
+    let source = [region[2], region[3]];
+    let picture = settings.shape(mode);
     let fit = (area[0] / picture[0]).min(area[1] / picture[1]);
     let size = match scaling {
         Scaling::Native => source,
@@ -1293,6 +1739,9 @@ fn uniforms(
             u32::from(color.range == Range::Full),
         ],
         color: [kr, kb, f32::from(srgb_target), 0.0],
+        crop: region,
+        adjust: settings.adjust.factors(),
+        field: [settings.deinterlace.shader_mode(), 0.0, 0.0, 0.0],
     }
 }
 
@@ -1472,6 +1921,8 @@ fn video_bind_group(
 }
 
 mod crt_pass;
+mod performance;
+mod screenshot;
 
 #[cfg(test)]
 mod validation;
