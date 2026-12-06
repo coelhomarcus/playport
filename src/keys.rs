@@ -56,7 +56,7 @@ impl Action {
             Self::ToggleRecording => egui::Key::F8,
         };
         Binding {
-            key,
+            input: Input::Key(key),
             modifiers: Mods::default(),
         }
     }
@@ -68,6 +68,20 @@ pub struct Mods {
     pub ctrl: bool,
     pub shift: bool,
     pub alt: bool,
+}
+
+impl Mods {
+    pub fn is_empty(self) -> bool {
+        self == Self::default()
+    }
+
+    fn union(self, other: Self) -> Self {
+        Self {
+            ctrl: self.ctrl || other.ctrl,
+            shift: self.shift || other.shift,
+            alt: self.alt || other.alt,
+        }
+    }
 }
 
 impl From<egui::Modifiers> for Mods {
@@ -90,49 +104,137 @@ impl From<winit::keyboard::ModifiersState> for Mods {
     }
 }
 
-/// A key with its modifiers, written as text such as `Ctrl+Shift+F9`.
+/// The mouse buttons a shortcut can use: left clicks belong to the
+/// interface and right clicks to the menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mouse {
+    Middle,
+    Back,
+    Forward,
+}
+
+impl Mouse {
+    const ALL: [(Self, &'static str); 3] = [
+        (Self::Middle, "Mouse3"),
+        (Self::Back, "Mouse4"),
+        (Self::Forward, "Mouse5"),
+    ];
+
+    fn name(self) -> &'static str {
+        Self::ALL
+            .iter()
+            .find(|(b, _)| *b == self)
+            .map_or("", |(_, n)| n)
+    }
+
+    pub fn from_winit(button: winit::event::MouseButton) -> Option<Self> {
+        use winit::event::MouseButton;
+        match button {
+            MouseButton::Middle => Some(Self::Middle),
+            MouseButton::Back => Some(Self::Back),
+            MouseButton::Forward => Some(Self::Forward),
+            _ => None,
+        }
+    }
+}
+
+/// What, besides the modifiers, triggers a shortcut.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Input {
+    Key(egui::Key),
+    Mouse(Mouse),
+    /// The modifiers alone, pressed and released without anything else.
+    Alone,
+}
+
+/// A key, mouse button or modifiers alone, written as text such as
+/// `Ctrl+Shift+F9`, `Mouse4` or `Shift`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Binding {
-    pub key: egui::Key,
+    pub input: Input,
     pub modifiers: Mods,
 }
 
 impl Binding {
     pub fn text(self) -> String {
-        let mut text = String::new();
+        let mut parts = Vec::new();
         if self.modifiers.ctrl {
-            text.push_str("Ctrl+");
+            parts.push("Ctrl");
         }
         if self.modifiers.shift {
-            text.push_str("Shift+");
+            parts.push("Shift");
         }
         if self.modifiers.alt {
-            text.push_str("Alt+");
+            parts.push("Alt");
         }
-        text.push_str(self.key.name());
-        text
+        match self.input {
+            Input::Key(key) => parts.push(key.name()),
+            Input::Mouse(button) => parts.push(button.name()),
+            Input::Alone => {}
+        }
+        parts.join("+")
     }
 
     pub fn parse(text: &str) -> Option<Self> {
         let mut modifiers = Mods::default();
-        let mut rest = text.trim();
-        loop {
-            if let Some(after) = rest.strip_prefix("Ctrl+") {
-                modifiers.ctrl = true;
-                rest = after;
-            } else if let Some(after) = rest.strip_prefix("Shift+") {
-                modifiers.shift = true;
-                rest = after;
-            } else if let Some(after) = rest.strip_prefix("Alt+") {
-                modifiers.alt = true;
-                rest = after;
-            } else {
-                break;
+        let mut input = Input::Alone;
+        for (index, part) in text.trim().split('+').enumerate() {
+            if input != Input::Alone {
+                return None;
+            }
+            match part {
+                "Ctrl" => modifiers.ctrl = true,
+                "Shift" => modifiers.shift = true,
+                "Alt" => modifiers.alt = true,
+                // `Plus` is the key's name, so an empty part is malformed.
+                "" if index > 0 => return None,
+                name => {
+                    input = if let Some((button, _)) = Mouse::ALL.iter().find(|(_, n)| *n == name) {
+                        Input::Mouse(*button)
+                    } else {
+                        let key = egui::Key::from_name(name)?;
+                        // Esc belongs to the menu.
+                        if key == egui::Key::Escape || is_modifier(key) {
+                            return None;
+                        }
+                        Input::Key(key)
+                    };
+                }
             }
         }
-        let key = egui::Key::from_name(rest)?;
-        // Esc belongs to the menu.
-        (key != egui::Key::Escape && !is_modifier(key)).then_some(Self { key, modifiers })
+        (input != Input::Alone || !modifiers.is_empty()).then_some(Self { input, modifiers })
+    }
+}
+
+/// Follows the modifiers so that one pressed and released alone, with no
+/// key or button in between, counts as a shortcut of its own.
+#[derive(Default)]
+pub struct ModifierTap {
+    held: Mods,
+    peak: Mods,
+    spoiled: bool,
+}
+
+impl ModifierTap {
+    /// The modifiers changed; returns those tapped once all are released.
+    pub fn changed(&mut self, now: Mods) -> Option<Mods> {
+        let tapped =
+            (now.is_empty() && !self.held.is_empty() && !self.spoiled).then_some(self.peak);
+        if now.is_empty() {
+            self.peak = Mods::default();
+            self.spoiled = false;
+        } else {
+            self.peak = self.peak.union(now);
+        }
+        self.held = now;
+        tapped
+    }
+
+    /// A key or button was pressed: held modifiers are part of a combination.
+    pub fn other_input(&mut self) {
+        if !self.held.is_empty() {
+            self.spoiled = true;
+        }
     }
 }
 
@@ -197,9 +299,9 @@ impl Keymap {
         *self == Self::default()
     }
 
-    /// The action bound to `key` with exactly these modifiers.
-    pub fn action(&self, key: egui::Key, modifiers: Mods) -> Option<Action> {
-        let pressed = Some(Binding { key, modifiers });
+    /// The action bound to `input` with exactly these modifiers.
+    pub fn action(&self, input: Input, modifiers: Mods) -> Option<Action> {
+        let pressed = Some(Binding { input, modifiers });
         self.bindings
             .iter()
             .find(|(_, binding)| **binding == pressed)
@@ -365,7 +467,7 @@ pub fn capture_input(ctx: &egui::Context) {
         key => map.set(
             action,
             Some(Binding {
-                key,
+                input: Input::Key(key),
                 modifiers: mods,
             }),
         ),
@@ -375,6 +477,19 @@ pub fn capture_input(ctx: &egui::Context) {
     ctx.request_repaint();
 }
 
+/// Binds a mouse button or modifiers alone, which the window reports, to the
+/// action listening for one. Returns whether one was listening.
+pub fn capture_other(binding: Binding) -> bool {
+    let Some(action) = capturing() else {
+        return false;
+    };
+    let mut map = current();
+    map.set(action, Some(binding));
+    set(map);
+    set_capturing(None);
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -382,7 +497,7 @@ mod tests {
     #[test]
     fn binding_text_round_trips() {
         let binding = Binding {
-            key: egui::Key::F9,
+            input: Input::Key(egui::Key::F9),
             modifiers: Mods {
                 ctrl: true,
                 shift: true,
@@ -393,6 +508,14 @@ mod tests {
         assert_eq!(Binding::parse("Ctrl+Shift+F9"), Some(binding));
         assert_eq!(Binding::parse("Escape"), None);
         assert_eq!(Binding::parse("Ctrl+ControlLeft"), None);
+        for text in ["Shift", "Ctrl+Alt", "Mouse4", "Ctrl+Mouse5", "Plus"] {
+            assert_eq!(
+                Binding::parse(text).map(Binding::text).as_deref(),
+                Some(text)
+            );
+        }
+        assert_eq!(Binding::parse(""), None);
+        assert_eq!(Binding::parse("M+Shift"), None);
     }
 
     #[test]
@@ -402,9 +525,25 @@ mod tests {
         map.set(Action::Screenshot, m);
         assert_eq!(map.get(Action::Mute), None);
         assert_eq!(
-            map.action(egui::Key::M, Mods::default()),
+            map.action(Input::Key(egui::Key::M), Mods::default()),
             Some(Action::Screenshot)
         );
+    }
+
+    #[test]
+    fn a_modifier_alone_counts_only_without_other_input() {
+        let shift = Mods {
+            shift: true,
+            ..Mods::default()
+        };
+        let mut tap = ModifierTap::default();
+        assert_eq!(tap.changed(shift), None);
+        assert_eq!(tap.changed(Mods::default()), Some(shift));
+        tap.changed(shift);
+        tap.other_input();
+        assert_eq!(tap.changed(Mods::default()), None);
+        assert_eq!(tap.changed(shift), None);
+        assert_eq!(tap.changed(Mods::default()), Some(shift));
     }
 
     #[test]

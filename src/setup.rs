@@ -954,8 +954,8 @@ fn home_shortcuts(ui: &mut egui::Ui, lang: Language) {
 
 fn shortcuts_hint(lang: Language) -> &'static str {
     lang.text(
-        "Click a shortcut and press the new key, with Ctrl, Shift or Alt if you like. Esc cancels; Backspace leaves it without a key.",
-        "Clique em um atalho e pressione a nova tecla, com Ctrl, Shift ou Alt se quiser. Esc cancela; Backspace deixa sem tecla.",
+        "Click a shortcut and press the new key or a side or middle mouse button, with Ctrl, Shift or Alt if you like, or tap Ctrl, Shift or Alt alone. Esc cancels; Backspace leaves it without a key.",
+        "Clique em um atalho e pressione a nova tecla ou um botão lateral ou do meio do mouse, com Ctrl, Shift ou Alt se quiser, ou toque só Ctrl, Shift ou Alt. Esc cancela; Backspace deixa sem tecla.",
     )
 }
 

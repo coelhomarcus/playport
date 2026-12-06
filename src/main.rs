@@ -497,6 +497,8 @@ struct App {
     keys_path: Option<PathBuf>,
     /// Ctrl, Shift and Alt as the window last reported them.
     modifiers: winit::keyboard::ModifiersState,
+    /// Tells a modifier pressed and released alone from one used in a combination.
+    tap: keys::ModifierTap,
     theme_path: Option<PathBuf>,
     /// The pause menu's tool windows, and the copy last written to disk.
     layout: layout::Layout,
@@ -795,6 +797,37 @@ impl App {
                 },
         });
         self.ui_dirty = true;
+    }
+
+    /// Runs the action of a keyboard or mouse shortcut.
+    fn run_shortcut(&mut self, action: keys::Action) {
+        match action {
+            keys::Action::Mute => {
+                if let Some(audio) = &self.audio {
+                    let mut mix = audio.mix();
+                    mix.muted = !mix.muted;
+                    self.update_mix(mix);
+                }
+            }
+            keys::Action::Screenshot => {
+                self.screenshot_requested = true;
+                if let Some(presenter) = &self.presenter {
+                    presenter.window.request_redraw();
+                }
+            }
+            keys::Action::SaveReplay if self.setup.is_none() => {
+                self.run_record_request(record::Request::SaveReplay);
+            }
+            keys::Action::ToggleRecording if self.setup.is_none() => {
+                self.run_record_request(record::Request::ToggleRecording);
+            }
+            keys::Action::SwitchOutput => {
+                if let Some(audio) = &self.audio {
+                    audio.switch_output();
+                }
+            }
+            keys::Action::SaveReplay | keys::Action::ToggleRecording => {}
+        }
     }
 
     /// Says why a replay or recording could not start.
@@ -2074,6 +2107,30 @@ impl ApplicationHandler<Event> for App {
                 .pointer
                 .position()
                 .is_some_and(|at| at.y < f64::from(titlebar::HEIGHT));
+        // A key or button pressed while a modifier is held makes a
+        // combination, so releasing the modifier is not a shortcut of its own.
+        match &event {
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == ElementState::Pressed
+                    && !matches!(
+                        event.logical_key,
+                        Key::Named(
+                            NamedKey::Shift
+                                | NamedKey::Control
+                                | NamedKey::Alt
+                                | NamedKey::AltGraph
+                                | NamedKey::Super
+                        )
+                    ) =>
+            {
+                self.tap.other_input();
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                ..
+            } => self.tap.other_input(),
+            _ => {}
+        }
         if self.setup.is_none()
             && self.preview_menu_enabled
             && !on_title_bar
@@ -2091,7 +2148,42 @@ impl ApplicationHandler<Event> for App {
         self.ui_dirty |= presenter.window_event(&event);
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
+            WindowEvent::ModifiersChanged(modifiers) => {
+                self.modifiers = modifiers.state();
+                if let Some(mods) = self.tap.changed(self.modifiers.into()) {
+                    let binding = keys::Binding {
+                        input: keys::Input::Alone,
+                        modifiers: mods,
+                    };
+                    if keys::capture_other(binding) {
+                        self.ui_dirty = true;
+                    } else if !presenter.editing_text()
+                        && let Some(action) = keys::current().action(binding.input, mods)
+                    {
+                        self.run_shortcut(action);
+                    }
+                }
+            }
+            WindowEvent::MouseInput {
+                button: button @ (MouseButton::Middle | MouseButton::Back | MouseButton::Forward),
+                state: ElementState::Pressed,
+                ..
+            } => {
+                let Some(mouse) = keys::Mouse::from_winit(button) else {
+                    return;
+                };
+                let binding = keys::Binding {
+                    input: keys::Input::Mouse(mouse),
+                    modifiers: self.modifiers.into(),
+                };
+                if keys::capture_other(binding) {
+                    self.ui_dirty = true;
+                } else if let Some(action) =
+                    keys::current().action(binding.input, binding.modifiers)
+                {
+                    self.run_shortcut(action);
+                }
+            }
             WindowEvent::CursorMoved { position, .. } => self.pointer.moved(
                 position.to_logical(presenter.window.scale_factor()),
                 Instant::now(),
@@ -2140,35 +2232,10 @@ impl ApplicationHandler<Event> for App {
                     }
                     self.fullscreen = false;
                 } else {
-                    let Some(action) = keys::from_winit(&event.logical_key)
-                        .and_then(|key| keys::current().action(key, self.modifiers.into()))
-                    else {
-                        return;
-                    };
-                    match action {
-                        keys::Action::Mute => {
-                            if let Some(audio) = &self.audio {
-                                let mut mix = audio.mix();
-                                mix.muted = !mix.muted;
-                                self.update_mix(mix);
-                            }
-                        }
-                        keys::Action::Screenshot => {
-                            self.screenshot_requested = true;
-                            presenter.window.request_redraw();
-                        }
-                        keys::Action::SaveReplay if self.setup.is_none() => {
-                            self.run_record_request(record::Request::SaveReplay);
-                        }
-                        keys::Action::ToggleRecording if self.setup.is_none() => {
-                            self.run_record_request(record::Request::ToggleRecording);
-                        }
-                        keys::Action::SwitchOutput => {
-                            if let Some(audio) = &self.audio {
-                                audio.switch_output();
-                            }
-                        }
-                        keys::Action::SaveReplay | keys::Action::ToggleRecording => {}
+                    if let Some(action) = keys::from_winit(&event.logical_key).and_then(|key| {
+                        keys::current().action(keys::Input::Key(key), self.modifiers.into())
+                    }) {
+                        self.run_shortcut(action);
                     }
                     return;
                 }
@@ -2593,6 +2660,7 @@ fn run() -> Result<()> {
         theme_path,
         keys_path,
         modifiers: winit::keyboard::ModifiersState::empty(),
+        tap: keys::ModifierTap::default(),
         saved_layout: layout.clone(),
         layout,
         layout_save_at: None,
