@@ -85,8 +85,10 @@ fn phosphors(position: vec2f) -> vec3f {
         return vec3f(1.0);
     }
     let cell = vec2u(position / crt.mask.w);
-    var mask = vec3f(crt.mask.y);
-    mask[cell.x % 3u] = crt.mask.z;
+    // The lit stripe of the triad. A select instead of writing mask[index],
+    // which Direct3D's shader compiler rejects for a dynamic index.
+    let lit = vec3u(cell.x % 3u) == vec3u(0u, 1u, 2u);
+    var mask = select(vec3f(crt.mask.y), vec3f(crt.mask.z), lit);
     if kind == 2u {
         // Slot mask: each triad breaks every fourth row, staggered by half
         // a slot between neighbouring triads.
