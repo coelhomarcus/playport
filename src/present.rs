@@ -2202,7 +2202,7 @@ impl Presenter {
                 .recording
                 .filter(|_| !showing_setup && !*controls.menu_open)
             {
-                crate::overlay::recording_badge(ui.ctx(), elapsed, *controls.language);
+                crate::overlay::recording_badge(ui.ctx(), elapsed);
             }
             if title_bar {
                 close = crate::titlebar::bar(ui.ctx(), &self.window, "PlayPort", chrome_scale);

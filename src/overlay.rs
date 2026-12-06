@@ -1327,11 +1327,7 @@ pub fn toast(ctx: &egui::Context, title: &str, detail: Option<&str>, ok: bool) {
 
 /// The recording indicator in the preview's top-left corner: a red dot that
 /// pulses and the time recorded so far, under the title bar.
-pub fn recording_badge(
-    ctx: &egui::Context,
-    elapsed: std::time::Duration,
-    lang: crate::i18n::Language,
-) {
+pub fn recording_badge(ctx: &egui::Context, elapsed: std::time::Duration) {
     const RED: Color32 = Color32::from_rgb(232, 64, 64);
     let area = ctx.content_rect();
     let seconds = elapsed.as_secs();
@@ -1345,7 +1341,6 @@ pub fn recording_badge(
     } else {
         format!("{:02}:{:02}", seconds / 60, seconds % 60)
     };
-    let label = format!("{} {time}", lang.text("REC", "GRAV"));
     // Redraw at each second and for the pulse.
     ctx.request_repaint_after(std::time::Duration::from_millis(250));
     let lit = elapsed.subsec_millis() < 750;
@@ -1370,7 +1365,7 @@ pub fn recording_badge(
                             RED.gamma_multiply(0.3)
                         };
                         ui.painter().circle_filled(rect.center(), 3.0, color);
-                        ui.label(text(label, 10.5, 600.0).color(TEXT.gamma_multiply(0.6)));
+                        ui.label(text(time, 10.5, 600.0).color(TEXT.gamma_multiply(0.6)));
                     });
                 });
         });
