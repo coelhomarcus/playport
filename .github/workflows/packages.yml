@@ -89,7 +89,10 @@ jobs:
         with:
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Run Windows tests
-        run: cargo test --locked --target x86_64-pc-windows-msvc
+        # The GPU tests run on the WARP adapter and compile every shader with
+        # Direct3D's compiler, which is stricter than Metal's. WARP can crash
+        # when several tests create devices at once, so they run in turn.
+        run: cargo test --locked --target x86_64-pc-windows-msvc -- --include-ignored --test-threads=1
       - name: Build the portable executable
         run: python packaging/windows/package.py
       - name: Smoke-test the packaged executable
@@ -139,6 +142,12 @@ jobs:
             throw 'The packaged executable did not honor the saved diagnostics opt-out.'
           }
           Write-Output 'Verified the saved diagnostics opt-out.'
+          $stderr = Join-Path $env:RUNNER_TEMP playport-preview-errors.txt
+          $process = Start-Process -FilePath $executable -WorkingDirectory $env:RUNNER_TEMP -ArgumentList '--synthetic yuy2 --seconds 3' -Wait -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+          if ($process.ExitCode -ne 0) {
+            throw "The packaged executable could not show a preview.`n$(Get-Content -LiteralPath $stderr -Raw)"
+          }
+          Write-Output 'Verified a synthetic preview opens and closes cleanly.'
       - name: Upload the Windows executable
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
