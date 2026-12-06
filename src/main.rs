@@ -1407,8 +1407,17 @@ impl ApplicationHandler<Event> for App {
         let Some(presenter) = &mut self.presenter else {
             return;
         };
+        // The title bar handles its own clicks: moving, maximizing and the
+        // window menu, not the preview's fullscreen and pause menu.
+        let on_title_bar = matches!(event, WindowEvent::MouseInput { .. })
+            && presenter.title_bar_shown()
+            && self
+                .pointer
+                .position()
+                .is_some_and(|at| at.y < f64::from(titlebar::HEIGHT));
         if self.setup.is_none()
             && self.preview_menu_enabled
+            && !on_title_bar
             && let Some(toggle) = preview_pointer::menu_toggle(&event)
         {
             if toggle {
@@ -1433,7 +1442,7 @@ impl ApplicationHandler<Event> for App {
                 button: MouseButton::Left,
                 state,
                 ..
-            } if self.setup.is_none() && !self.menu_open => {
+            } if self.setup.is_none() && !self.menu_open && !on_title_bar => {
                 if self.pointer.button(state, Instant::now()) {
                     self.fullscreen = !self.fullscreen;
                     presenter
@@ -1606,7 +1615,14 @@ impl ApplicationHandler<Event> for App {
             }
         }
         if let Some(presenter) = &mut self.presenter {
-            presenter.set_cursor_hidden(cursor_deadline.is_some_and(|at| at <= now));
+            // The pointer stays visible over the title bar.
+            let on_title_bar = presenter.title_bar_shown()
+                && self
+                    .pointer
+                    .position()
+                    .is_some_and(|at| at.y < f64::from(titlebar::HEIGHT));
+            presenter
+                .set_cursor_hidden(cursor_deadline.is_some_and(|at| at <= now) && !on_title_bar);
             if presenter.saving() && !presenter.in_flight {
                 if let Err(error) = presenter.poll() {
                     self.fail(event_loop, error);

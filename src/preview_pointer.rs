@@ -66,6 +66,11 @@ impl Pointer {
         self.previous = None;
     }
 
+    /// Where the pointer is, in logical pixels from the window's corner.
+    pub fn position(&self) -> Option<Position> {
+        self.position
+    }
+
     pub fn deadline(&self) -> Option<Instant> {
         self.last_motion.map(|at| at + CURSOR_IDLE)
     }

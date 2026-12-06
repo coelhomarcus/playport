@@ -1322,6 +1322,20 @@ impl Presenter {
         self.ui.on_window_event(&self.window, event).repaint
     }
 
+    /// Whether PlayPort's own title bar runs across the top of the window.
+    pub fn title_bar_shown(&self) -> bool {
+        !self.window.is_decorated() && self.window.fullscreen().is_none()
+    }
+
+    /// The title bar's height in physical pixels, or 0 without it.
+    fn title_bar_pixels(&self) -> u32 {
+        if self.title_bar_shown() {
+            (crate::titlebar::HEIGHT * self.window.scale_factor() as f32).round() as u32
+        } else {
+            0
+        }
+    }
+
     pub fn set_cursor_hidden(&mut self, hidden: bool) {
         if self.cursor_hidden != hidden {
             self.cursor_hidden = hidden;
@@ -1532,10 +1546,9 @@ impl Presenter {
         }
         let perf = self.performance.summary(Instant::now(), metrics);
         let mut ui_input = self.ui.take_egui_input(&self.window);
-        // Without the Windows caption, PlayPort draws its own title bar over
-        // the home screen and the menu, and keeps the borders resizable.
-        let chrome = !self.window.is_decorated() && self.window.fullscreen().is_none();
-        let title_bar = chrome && (showing_setup || *controls.menu_open);
+        // Without the Windows caption, PlayPort draws its own title bar above
+        // the home screen and the preview, except in fullscreen.
+        let title_bar = self.title_bar_shown();
         let chrome_scale = 1.0 / zoom;
         ui_input.safe_area_insets = Some(egui::SafeAreaInsets(egui::epaint::MarginF32 {
             top: if title_bar {
@@ -1673,15 +1686,18 @@ impl Presenter {
         let mut shot_input = None;
         if let (Some(mode), Some(_)) = (mode, video_bind) {
             let color = self.observed_color.as_deref().unwrap_or(&mode.color);
+            // The picture fits the window below the title bar.
+            let top = self.title_bar_pixels().min(size.height.saturating_sub(1));
             let mut uniforms = uniforms(
                 mode,
                 color,
                 size.width,
-                size.height,
+                size.height - top,
                 *controls.scaling,
                 &picture,
                 self.config.format.is_srgb(),
             );
+            uniforms.rect[1] += top as f32;
             uniforms.color[3] = f32::from(matches!(self.output, DisplayOutput::HlgAsPq));
             uniforms.field[1] = field;
             uniforms.field[2] = sharpen;
