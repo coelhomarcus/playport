@@ -1572,11 +1572,85 @@ fn attach_diagnostic_console() {
     }
 }
 
+/// Without a console, a Windows GUI app that fails at startup just vanishes.
+/// These errors and panics are shown in a message box instead.
+#[cfg(target_os = "windows")]
+mod fatal_error {
+    use std::sync::Mutex;
+
+    use anyhow::Result;
+    use windows::{
+        Win32::{
+            System::Console::{GetStdHandle, STD_ERROR_HANDLE},
+            UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW},
+        },
+        core::HSTRING,
+    };
+
+    static PANIC: Mutex<Option<String>> = Mutex::new(None);
+
+    /// Whether stderr reaches a console or a file, so errors can be printed.
+    fn has_stderr() -> bool {
+        // SAFETY: GetStdHandle only reads the process's standard handles.
+        unsafe { GetStdHandle(STD_ERROR_HANDLE) }
+            .ok()
+            .is_some_and(|handle| !handle.is_invalid())
+    }
+
+    fn show(message: &str) {
+        let text = HSTRING::from(format!(
+            "PlayPort stopped because of an error:\n\n{message}\n\n\
+             Turn on Record diagnostics log on the Startup page for more details."
+        ));
+        // SAFETY: both strings are valid, null-terminated UTF-16 for the call.
+        unsafe {
+            MessageBoxW(
+                None,
+                &text,
+                &HSTRING::from("PlayPort"),
+                MB_OK | MB_ICONERROR | MB_SETFOREGROUND,
+            );
+        }
+    }
+
+    pub fn run_reporting(run: fn() -> Result<()>) -> Result<()> {
+        if has_stderr() {
+            return run();
+        }
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if let Ok(mut panic) = PANIC.lock() {
+                panic.get_or_insert_with(|| info.to_string());
+            }
+            previous(info);
+        }));
+        match std::panic::catch_unwind(run) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) => {
+                show(&format!("{error:#}"));
+                Err(error)
+            }
+            Err(payload) => {
+                let message = PANIC
+                    .lock()
+                    .ok()
+                    .and_then(|mut panic| panic.take())
+                    .unwrap_or_else(|| "unknown panic".into());
+                show(&message);
+                std::panic::resume_unwind(payload)
+            }
+        }
+    }
+}
+
 fn main() -> Result<()> {
     #[cfg(target_os = "windows")]
     attach_diagnostic_console();
     #[cfg(target_os = "windows")]
     let _diagnostics = diagnostics::Session::start();
+    #[cfg(target_os = "windows")]
+    let result = fatal_error::run_reporting(run);
+    #[cfg(not(target_os = "windows"))]
     let result = run();
     match &result {
         Ok(()) => diagnostics::event(
