@@ -623,6 +623,25 @@ pub fn window(
             },
         );
         ui.add_space(8.0);
+        // The scroll bar takes its own lane, clear of the controls.
+        // A thin, light bar that widens under the pointer and stays visible
+        // while the content scrolls.
+        ui.spacing_mut().scroll = egui::style::ScrollStyle {
+            floating: true,
+            floating_allocated_width: 16.0,
+            floating_width: 4.0,
+            bar_width: 7.0,
+            bar_inner_margin: 0.0,
+            bar_outer_margin: 0.0,
+            foreground_color: true,
+            dormant_background_opacity: 0.0,
+            active_background_opacity: 0.2,
+            interact_background_opacity: 0.3,
+            dormant_handle_opacity: 0.35,
+            active_handle_opacity: 0.55,
+            interact_handle_opacity: 0.8,
+            ..egui::style::ScrollStyle::floating()
+        };
         let body = egui::ScrollArea::vertical()
             .id_salt(id.with("body"))
             .auto_shrink([false, true])
@@ -1206,28 +1225,12 @@ pub fn note(ui: &mut Ui, message: &str, color: Color32) {
 }
 
 pub fn volume(ui: &mut Ui, mix: &mut crate::audio::Mix, label: &str) {
-    ui.add_space(10.0);
-    ui.horizontal(|ui| {
-        ui.add_space(10.0);
-        ui.label(text(label, 14.0, 500.0).color(TEXT));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add_space(10.0);
-            ui.label(text(format!("{}%", mix.volume), 14.0, 650.0).color(ACCENT));
-        });
-    });
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        ui.add_space(10.0);
-        ui.spacing_mut().slider_width = ui.available_width() - 10.0;
-        ui.add(
-            egui::Slider::new(&mut mix.volume, 0..=100)
-                .show_value(false)
-                .trailing_fill(true),
-        );
-    });
-    ui.add_space(10.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-    separator(ui, rect);
+    let mut value = i32::from(mix.volume);
+    if slider(ui, &mut value, 0..=100, 100, label, |value| {
+        format!("{value}%")
+    }) {
+        mix.volume = value.clamp(0, 100) as u8;
+    }
 }
 
 /// A short notice at the top of the window, such as a saved screenshot.
