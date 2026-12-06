@@ -33,55 +33,6 @@ impl KeepAwake {
     }
 }
 
-#[cfg(target_os = "macos")]
-mod platform {
-    use anyhow::{Result, ensure};
-    use objc2_core_foundation::CFString;
-
-    #[link(name = "IOKit", kind = "framework")]
-    unsafe extern "C" {
-        fn IOPMAssertionCreateWithName(
-            assertion_type: &CFString,
-            level: u32,
-            name: &CFString,
-            id: *mut u32,
-        ) -> i32;
-        fn IOPMAssertionRelease(id: u32) -> i32;
-    }
-
-    const LEVEL_ON: u32 = 255;
-
-    /// An IOKit power assertion against idle display sleep.
-    pub struct Guard(u32);
-
-    impl Guard {
-        pub fn new() -> Result<Self> {
-            let kind = CFString::from_static_str("PreventUserIdleDisplaySleep");
-            let name = CFString::from_static_str("PlayPort preview");
-            let mut id = 0;
-            // SAFETY: both strings are valid CFStrings for the call, and `id`
-            // is a valid place for IOKit to write the assertion id.
-            let status = unsafe { IOPMAssertionCreateWithName(&kind, LEVEL_ON, &name, &mut id) };
-            ensure!(
-                status == 0,
-                "IOPMAssertionCreateWithName returned {status:#x}"
-            );
-            Ok(Self(id))
-        }
-    }
-
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            // SAFETY: the id came from a successful IOPMAssertionCreateWithName
-            // and is released once.
-            unsafe {
-                IOPMAssertionRelease(self.0);
-            }
-        }
-    }
-}
-
-#[cfg(target_os = "windows")]
 mod platform {
     use anyhow::{Result, ensure};
     use windows::Win32::System::Power::{

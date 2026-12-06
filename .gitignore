@@ -1,6 +1,5 @@
 /target/
 /dist/
-.DS_Store
 Thumbs.db
 __pycache__/
 *.py[cod]
@@ -14,8 +13,6 @@ __pycache__/
 *.key
 *.p12
 *.pfx
-*.p8
-*.mobileprovision
 id_ed25519
 id_rsa
 

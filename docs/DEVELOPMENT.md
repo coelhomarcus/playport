@@ -4,13 +4,17 @@ How to build PlayPort, run its diagnostics, and package a release. For using the
 
 ## Build and run
 
-Install Rust through `rustup`. The repository pins the toolchain and includes `Cargo.lock`. On macOS, install the SDK through Xcode or the Command Line Tools. On Windows x64, use Rust MSVC with the Windows SDK and the C++ build tools.
+PlayPort builds only for Windows x64. Install these once, for example with `winget`:
 
-```sh
+- Rust through `rustup` (`winget install Rustlang.Rustup`). The repository pins the toolchain in `rust-toolchain.toml` and includes `Cargo.lock`, so the first `cargo` command installs the right version.
+- The Visual Studio Build Tools with the **Desktop development with C++** workload, which brings the MSVC compiler and the Windows SDK (`winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"`).
+- Python 3, only to build the release package (`winget install Python.Python.3.13`).
+
+```powershell
 cargo run --release --locked
 ```
 
-```sh
+```powershell
 cargo build --release --locked
 cargo run --release --locked -- --list
 cargo run --release --locked -- --synthetic nv12 --seconds 20 --report synthetic.txt
@@ -19,28 +23,20 @@ cargo run --release --locked -- --synthetic reconnect --seconds 9 --report recon
 
 To open a physical source, use the device and mode indices from `--list`. Entries marked unavailable are outside the current capture support.
 
-```sh
+```powershell
 cargo run --release --locked -- --capture 0 0 --seconds 20 --report capture.txt
 ```
 
-On macOS, native NV12 capture with IOSurface buffers can also use the experimental Metal import path.
-
-```sh
-cargo run --release --locked -- --capture 0 0 --video-path iosurface --seconds 20 --report capture-metal.txt
-```
-
-`--video-path upload` selects the default copy-and-upload path. The `iosurface` path requires a native NV12 mode and IOSurface buffers on macOS. Import failures appear in the diagnostics.
-
-macOS may ask for camera permission when opening the input. To check shader output and IOSurface import on a Mac with Metal, run `cargo test --locked -- --include-ignored`. The synthetic mode accepts `nv12`, `yuy2`, `uyvy`, `mjpeg`, and `p010`. Use `--hide-controls` to disable the preview menu during measurements. The window stays open until closed when `--seconds` is omitted.
+To check shader output on a Direct3D 12 adapter, run `cargo test --locked -- --include-ignored --test-threads=1`. The synthetic mode accepts `nv12`, `yuy2`, `uyvy`, `mjpeg`, and `p010`. Use `--hide-controls` to disable the preview menu during measurements. The window stays open until closed when `--seconds` is omitted.
 
 ## Audio from the command line
 
-```sh
+```powershell
 cargo run --release --locked -- --list-audio
 cargo run --release --locked -- --capture 0 0 --audio-input default --audio-output default
 ```
 
-Audio starts disabled. Specify an input or output to enable monitoring. Use the IDs from `--list-audio` to select specific devices, or use `default` for the system default. macOS may request microphone permission. The monitor accepts mono or stereo PCM, can duplicate mono to stereo, and resamples between native rates from 8 to 192 kHz.
+Audio starts disabled. Specify an input or output to enable monitoring. Use the IDs from `--list-audio` to select specific devices, or use `default` for the system default. The monitor accepts mono or stereo PCM, can duplicate mono to stereo, and resamples between native rates from 8 to 192 kHz.
 
 Audio uses adaptive resampling to follow the output clock. `--audio-bypass` disables resampling and rate correction and requires matching native rates. To calibrate A/V alignment, measure a synchronized flash and click at the display and audio output. If the sound arrives 30 ms before the image, set **Delay** in the menu's **Audio** window to 30 ms, or start with `--audio-delay-ms 30`, and measure again. The delay can range from 0 to 200 ms within the available queue capacity for the device pair. Audio restarts briefly half a second after the slider stops, and the profile remembers the delay. **Restore defaults** sets it back to 0.
 
@@ -54,7 +50,7 @@ PlayPort checks resolution, format, and sample layout. A raw layout change stops
 
 `--preview-p010` enables experimental P010 upload capture. The mode must specify BT.709 primaries and matrix, the nominal range, and an SDR transfer function. The window uses an 8-bit SDR surface by default. `--sdr-surface-10bit` requires an RGB10A2 sRGB surface and reports an error if the combination is unavailable. Physical P010 capture validation is pending.
 
-```sh
+```powershell
 cargo run --release --locked -- --synthetic p010 --sdr-surface-10bit --seconds 10 --report p010.txt
 ```
 
@@ -62,7 +58,7 @@ cargo run --release --locked -- --synthetic p010 --sdr-surface-10bit --seconds 1
 
 On a backend with a PQ surface, `--hlg-to-pq` converts an HLG source to PQ using the BT.2100 reference display at 1,000 cd/m² peak luminance, 0 cd/m² black, and gamma 1.2. Request the conversion explicitly. [ITU-R BT.2100 recommendation](https://www.itu.int/rec/R-REC-BT.2100)
 
-```sh
+```powershell
 cargo run --release --locked -- --synthetic hdr-pq --seconds 12 --report hdr-pq.txt
 cargo run --release --locked -- --synthetic hdr-hlg --seconds 10 --report hdr-hlg.txt
 cargo run --release --locked -- --synthetic hdr-hlg --hlg-to-pq --seconds 10 --report hlg-to-pq.txt
@@ -70,32 +66,15 @@ cargo run --release --locked -- --synthetic hdr-hlg --hlg-to-pq --seconds 10 --r
 
 For capture, `--capture-hdr pq` and `--capture-hdr hlg` enable experimental preview of limited-range P010 modes with BT.2020 primaries, a BT.2020 NCL matrix, and the matching transfer function. Use `--list` to find an HDR mode. To receive HLG and display PQ, combine `--capture-hdr hlg --hlg-to-pq`. HDR capture uses upload and awaits validation with HDMI capture hardware. Static mastering metadata and panel luminance also need validation.
 
-The report records the requested and negotiated modes, the first submitted sample's timestamp and strides, frame counts, drops, copied bytes, window occlusion, and stage percentiles. IOSurface reports also include import and retention times and peak retained images. Queue completion callbacks record GPU completion. Physical scanout and end-to-end latency require external measurement.
+The report records the requested and negotiated modes, the first submitted sample's timestamp and strides, frame counts, drops, copied bytes, window occlusion, and stage percentiles. Queue completion callbacks record GPU completion. Physical scanout and end-to-end latency require external measurement.
 
 After two seconds without frames, the preview displays **No video signal**. If samples arrive without producing valid frames, it displays **No recent valid frames** and the first recorded rejection reason when available. The report records that reason as `first_invalid_frame`. The preview also flags repeated timestamps and, on upload paths, an unchanged image. A static scene can cause the unchanged-image notice. State changes appear in the report and window title.
 
-```sh
+```powershell
 cargo run --release --locked -- --synthetic signal --seconds 17 --report signal.txt
 ```
 
 With audio running, the report includes both native rates, clock drift and correction in ppm, ring occupancy, configured delay, discontinuities, and recoveries. For a long run, use `--seconds 3600 --report clocks.txt`. The report samples occupancy after an output callback at roughly one-minute intervals.
-
-## macOS package
-
-On a Mac with the Xcode command-line tools installed, install both Rust targets and build the universal disk image.
-
-```sh
-rustup target add aarch64-apple-darwin x86_64-apple-darwin
-sh packaging/macos/package.sh
-```
-
-Open `target/dist/playport-v<version>-macos-universal.dmg` and drag `PlayPort.app` to Applications. The bundle supports Apple Silicon and Intel. macOS requests camera and microphone permission when the corresponding input is opened. Run this command after copying the bundle to Applications to check synthetic video.
-
-```sh
-open -n -W /Applications/PlayPort.app --args --synthetic nv12 --seconds 5 --report "$PWD/playport.txt"
-```
-
-The macOS bundle uses an ad hoc signature. Developer ID signing and notarization are pending. [Distributing software on macOS](https://developer.apple.com/macos/distribution/)
 
 ## Windows x64 package
 
@@ -116,11 +95,11 @@ Start-Process -FilePath '.\playport-v<version>-windows-x64.exe' -ArgumentList '-
 
 ## Releases
 
-The **Build and release** workflow validates the version, builds both packages, runs native tests, and uploads the packages as CI artifacts. Push an annotated tag matching the package version to publish the Windows executable, macOS disk image, and `SHA256SUMS`. The tag annotation supplies the release notes. Use Conventional Commits in English.
+The **Build and release** workflow validates the version, checks formatting, runs the tests on Windows, builds the portable executable, and uploads it as a CI artifact. Push an annotated tag matching the package version to publish the Windows executable and `SHA256SUMS`. The tag annotation supplies the release notes. Use Conventional Commits in English.
 
 ## Plans and research
 
-The [original technical plan](plans/playport-original-technical-plan.md) defines the project phases, and the [validation log](validation.md) records the tested configurations and results.
+The [original technical plan](plans/playport-original-technical-plan.md) defines the project phases, and the [compatibility matrix](compatibility.md) records what still needs testing on hardware.
 
 - [OBS research](research/obs.md) and [Veyra research](research/veyra.md)
 - [Backend comparison](research/comparison.md) and [architecture decisions](architecture/decisions.md)

@@ -2,7 +2,7 @@
   <img src="assets/playport-logo.png" alt="PlayPort" width="96">
 </p>
 <h1 align="center">PlayPort</h1>
-<p align="center"><b>Play your consoles through a capture card, on Windows and macOS</b></p>
+<p align="center"><b>Play your consoles through a capture card, on Windows</b></p>
 
 <p align="center">
   <a href="#-features"><b>Features</b></a> •
@@ -25,11 +25,11 @@ PlayPort is an open-source player for capture cards. It shows a console, or any 
 
 ## ⚡ Installation
 
-1. Download the disk image for macOS or the portable executable for Windows from [Releases](https://github.com/coelhomarcus/playport/releases).
-2. On macOS, open `playport-v<version>-macos-universal.dmg` and drag `PlayPort.app` to Applications. On Windows, run `playport-v<version>-windows-x64.exe` directly.
+1. Download the portable executable from [Releases](https://github.com/coelhomarcus/playport/releases).
+2. Run `playport-v<version>-windows-x64.exe` directly. There is nothing to install.
 3. Connect the capture card, choose the device and its mode on the home screen, and click **Open preview**.
 
-The macOS app runs on Apple Silicon and Intel and asks for camera and microphone permission when it opens an input. Its ad hoc signature is not yet notarized. The Windows executable targets Windows 11 x64, is unsigned, and needs the [Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist) if the MSVC runtime is missing.
+The executable targets Windows 11 x64, is unsigned, and needs the [Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist) if the MSVC runtime is missing.
 
 ## 🎮 Usage
 
@@ -44,16 +44,16 @@ The [usage guide](docs/USAGE.md) covers the home screen, profiles, every window 
 
 ## 🧰 Development
 
-Install Rust through `rustup`. The repository pins the toolchain. The [development guide](docs/DEVELOPMENT.md) covers the platform SDKs, the diagnostics commands, packaging and releases.
+Install Rust through `rustup`. The repository pins the toolchain. The [development guide](docs/DEVELOPMENT.md) covers the Windows SDK, the diagnostics commands, packaging and releases.
 
-```bash
+```powershell
 cargo run --release --locked                  # open the app
 cargo test --locked                           # run the tests
 cargo run --release --locked -- --list        # list capture devices and modes
 cargo run --release --locked -- --synthetic nv12 --seconds 20 --report synthetic.txt
 ```
 
-**Built with:** Rust, wgpu, egui, winit and cpal, on AVFoundation and Metal on macOS and Media Foundation and Direct3D 12 on Windows.
+**Built with:** Rust, wgpu, egui, winit and cpal, on Media Foundation and Direct3D 12.
 
 ## 🤝 Contributing and credits
 

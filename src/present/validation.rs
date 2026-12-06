@@ -29,7 +29,7 @@ fn stretch_fills_the_surface_for_wide_and_tall_windows() -> Result<()> {
 }
 
 #[test]
-#[ignore = "requires a physical Metal or DX12 adapter"]
+#[ignore = "requires a physical DX12 adapter"]
 fn gpu_yuv_layout_and_range() -> Result<()> {
     let instance = Instance::new(InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&RequestAdapterOptions::default()))?;
@@ -134,7 +134,7 @@ fn gpu_yuv_layout_and_range() -> Result<()> {
 }
 
 #[test]
-#[ignore = "requires a physical Metal or DX12 adapter"]
+#[ignore = "requires a physical DX12 adapter"]
 fn gpu_picture_crop_adjust_and_deinterlace() -> Result<()> {
     use crate::picture::{Adjust, Crop, Deinterlace};
     let instance = Instance::new(InstanceDescriptor::new_without_display_handle());
@@ -235,7 +235,7 @@ fn gpu_picture_crop_adjust_and_deinterlace() -> Result<()> {
 }
 
 #[test]
-#[ignore = "requires a physical Metal or DX12 adapter"]
+#[ignore = "requires a physical DX12 adapter"]
 fn gpu_sharpen_steepens_soft_edges_without_halos() -> Result<()> {
     let instance = Instance::new(InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&RequestAdapterOptions::default()))?;
@@ -320,7 +320,7 @@ fn validate_pixels(
 }
 
 #[test]
-#[ignore = "requires a physical Metal or DX12 adapter"]
+#[ignore = "requires a physical DX12 adapter"]
 fn gpu_p010_preserves_low_bits_and_converts_sdr_range() -> Result<()> {
     let instance = Instance::new(InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&RequestAdapterOptions::default()))?;
@@ -386,7 +386,7 @@ fn gpu_p010_preserves_low_bits_and_converts_sdr_range() -> Result<()> {
 }
 
 #[test]
-#[ignore = "requires a physical Metal or DX12 adapter"]
+#[ignore = "requires a physical DX12 adapter"]
 fn gpu_p010_pq_converts_bt2020_ncl_without_changing_pq_encoding() -> Result<()> {
     check_hdr_p010(
         [509, 723, 181, 181, 64, 573, 181, 181],
@@ -407,7 +407,7 @@ fn gpu_p010_pq_converts_bt2020_ncl_without_changing_pq_encoding() -> Result<()> 
 }
 
 #[test]
-#[ignore = "requires a physical Metal or DX12 adapter"]
+#[ignore = "requires a physical DX12 adapter"]
 fn gpu_p010_hlg_preserves_encoding_or_converts_to_reference_pq() -> Result<()> {
     check_hdr_p010(
         [502, 940, 181, 181, 64, 283, 181, 181],
@@ -582,9 +582,6 @@ fn read_pixels(
     let bytes = slice.get_mapped_range()?;
     Ok([0, stride as usize].map(|start| bytes[start..][..16].try_into().unwrap()))
 }
-
-#[cfg(target_os = "macos")]
-mod metal;
 
 #[test]
 fn preview_controls_fit_inside_the_window_with_and_without_audio() {
@@ -955,7 +952,7 @@ fn half_float(value: f32) -> u16 {
 }
 
 #[test]
-#[ignore = "requires a physical Metal or DX12 adapter"]
+#[ignore = "requires a physical DX12 adapter"]
 fn gpu_crt_draws_scanlines_and_curved_corners() -> Result<()> {
     use crate::crt::{Crt, Lines, Preset, Uniforms};
     let instance = Instance::new(InstanceDescriptor::new_without_display_handle());
@@ -1002,7 +999,7 @@ fn gpu_crt_draws_scanlines_and_curved_corners() -> Result<()> {
 }
 
 #[test]
-#[ignore = "requires a physical Metal or DX12 adapter"]
+#[ignore = "requires a physical DX12 adapter"]
 fn gpu_crt_rolling_scan_keeps_brightness_across_the_cycle() -> Result<()> {
     use crate::crt::{Crt, Lines, Preset, Uniforms};
     let instance = Instance::new(InstanceDescriptor::new_without_display_handle());

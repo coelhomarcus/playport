@@ -13,32 +13,8 @@ use winit::event_loop::EventLoopProxy;
 
 use crate::{Event, metrics::Metrics};
 
-#[derive(Clone, Copy)]
-pub enum VideoPath {
-    Upload,
-    #[cfg(target_os = "macos")]
-    Iosurface,
-}
-
-impl VideoPath {
-    pub fn cpu_pool_capacity(self) -> usize {
-        match self {
-            Self::Upload => 3,
-            #[cfg(target_os = "macos")]
-            Self::Iosurface => 0,
-        }
-    }
-}
-
-impl fmt::Display for VideoPath {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Upload => "upload",
-            #[cfg(target_os = "macos")]
-            Self::Iosurface => "iosurface",
-        })
-    }
-}
+/// Frame buffers each capture generation keeps for copying samples into.
+pub const CPU_POOL_CAPACITY: usize = 3;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Packing {
@@ -317,7 +293,6 @@ impl<'a> Plane<'a> {
         }
     }
 
-    #[cfg(target_os = "windows")]
     pub const fn bottom_up(bytes: &'a [u8], stride: usize) -> Self {
         Self {
             bytes,
@@ -367,13 +342,7 @@ pub struct Frame {
     pub color: Option<Arc<Color>>,
     pub arrival: Instant,
     pub source_strides: [usize; 2],
-    pub pixels: FramePixels,
-}
-
-pub enum FramePixels {
-    Cpu(CpuFrame),
-    #[cfg(target_os = "macos")]
-    Iosurface(crate::metal_video::CapturedNv12),
+    pub pixels: CpuFrame,
 }
 
 pub struct CpuFrame {
@@ -393,7 +362,7 @@ pub struct Publisher {
     proxy: EventLoopProxy<Event>,
     generation: u64,
     sequence: AtomicU64,
-    pool: Option<Arc<ArrayQueue<[Vec<u8>; 2]>>>,
+    pool: Arc<ArrayQueue<[Vec<u8>; 2]>>,
     mailbox: Arc<ArrayQueue<Frame>>,
 }
 
@@ -408,20 +377,15 @@ impl Publisher {
         proxy: EventLoopProxy<Event>,
         generation: u64,
         mailbox: Arc<ArrayQueue<Frame>>,
-        video_path: VideoPath,
     ) -> Result<Self> {
         mode.check()?;
-        let capacity = video_path.cpu_pool_capacity();
-        let pool = (capacity > 0).then(|| {
-            let pool = Arc::new(ArrayQueue::new(capacity));
-            for _ in 0..capacity {
-                let _ = pool.push(
-                    mode.plane_sizes()
-                        .map(|(row_bytes, rows)| vec![0; row_bytes * rows]),
-                );
-            }
-            pool
-        });
+        let pool = Arc::new(ArrayQueue::new(CPU_POOL_CAPACITY));
+        for _ in 0..CPU_POOL_CAPACITY {
+            let _ = pool.push(
+                mode.plane_sizes()
+                    .map(|(row_bytes, rows)| vec![0; row_bytes * rows]),
+            );
+        }
         Ok(Self {
             mode,
             metrics,
@@ -435,9 +399,6 @@ impl Publisher {
 
     pub fn publish(&self, sample: Sample<'_>) -> Result<()> {
         let sequence = self.sequence.fetch_add(1, Relaxed) + 1;
-        let Some(pool) = &self.pool else {
-            bail!("CPU sample delivered to the IOSurface path");
-        };
         let sizes = self.mode.plane_sizes();
         for (plane, (row_bytes, rows)) in sample.planes.iter().zip(sizes) {
             match (plane, rows) {
@@ -446,7 +407,7 @@ impl Publisher {
                 _ => bail!("unexpected number of sample planes"),
             }
         }
-        let Some(mut buffers) = pool.pop() else {
+        let Some(mut buffers) = self.pool.pop() else {
             self.metrics.pool_drops.fetch_add(1, Relaxed);
             return Ok(());
         };
@@ -475,24 +436,23 @@ impl Publisher {
             color: sample.color,
             arrival: sample.arrival,
             source_strides,
-            pixels: FramePixels::Cpu(CpuFrame {
+            pixels: CpuFrame {
                 planes: buffers,
-                pool: Arc::clone(pool),
-            }),
+                pool: Arc::clone(&self.pool),
+            },
         });
         Ok(())
     }
 
     pub fn publish_jpeg(&self, bytes: &[u8], timestamp: Option<SourceTime>, arrival: Instant) {
         let sequence = self.sequence.fetch_add(1, Relaxed) + 1;
-        let pool = self.pool.as_ref().expect("MJPEG requires upload");
-        let Some(planes) = pool.pop() else {
+        let Some(planes) = self.pool.pop() else {
             self.metrics.pool_drops.fetch_add(1, Relaxed);
             return;
         };
         let mut frame = CpuFrame {
             planes,
-            pool: Arc::clone(pool),
+            pool: Arc::clone(&self.pool),
         };
         let start = Instant::now();
         let decoded = decode_jpeg(&self.mode, bytes, &mut frame.planes[0]);
@@ -510,41 +470,17 @@ impl Publisher {
             arrival,
             color: None,
             source_strides: [0; 2],
-            pixels: FramePixels::Cpu(frame),
-        });
-    }
-
-    #[cfg(target_os = "macos")]
-    pub fn publish_iosurface(
-        &self,
-        image: crate::metal_video::CapturedNv12,
-        source_strides: [usize; 2],
-        timestamp: Option<SourceTime>,
-        color: Arc<Color>,
-        arrival: Instant,
-    ) {
-        self.enqueue(Frame {
-            sequence: self.sequence.fetch_add(1, Relaxed) + 1,
-            generation: self.generation,
-            timestamp,
-            color: Some(color),
-            arrival,
-            source_strides,
-            pixels: FramePixels::Iosurface(image),
+            pixels: frame,
         });
     }
 
     fn enqueue(&self, frame: Frame) {
         let arrival = frame.arrival;
         let started = Instant::now();
-        let fingerprint = match &frame.pixels {
-            FramePixels::Cpu(cpu) => Some(crate::signal::fingerprint(
-                &cpu.planes,
-                self.mode.plane_sizes(),
-            )),
-            #[cfg(target_os = "macos")]
-            FramePixels::Iosurface(_) => None,
-        };
+        let fingerprint = Some(crate::signal::fingerprint(
+            &frame.pixels.planes,
+            self.mode.plane_sizes(),
+        ));
         self.metrics
             .signal
             .validated(arrival, frame.timestamp, fingerprint);

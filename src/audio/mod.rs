@@ -422,15 +422,6 @@ fn open(
         "unsupported audio sample rates ({rate} vs {output_rate} Hz)"
     );
 
-    #[cfg(target_os = "macos")]
-    ensure!(
-        crate::permission::authorize(
-            unsafe { objc2_av_foundation::AVMediaTypeAudio },
-            "microphone",
-            cancelled
-        )?,
-        "audio opening cancelled"
-    );
     ensure!(!cancelled(), "audio opening cancelled");
 
     let clock_epoch = Instant::now();

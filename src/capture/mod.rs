@@ -16,17 +16,11 @@ use crate::{
     metrics::Metrics,
     video::{
         Color, Frame, HdrTransfer, Matrix, Mode, Packing, Plane, Publisher, Range, Rate, Sample,
-        SourceTime, VideoPath, period,
+        SourceTime, period,
     },
 };
 
-#[cfg(target_os = "macos")]
-mod macos;
-#[cfg(target_os = "macos")]
-pub use macos::{catalog, list, run as run_native};
-#[cfg(target_os = "windows")]
 mod windows;
-#[cfg(target_os = "windows")]
 pub use windows::{catalog, list, run as run_native};
 
 pub const JPEG_PATTERN: &[u8] = include_bytes!("../../assets/sdr-bars.jpg");
@@ -74,7 +68,6 @@ pub struct Context {
     pub proxy: EventLoopProxy<Event>,
     pub stop: Arc<AtomicBool>,
     pub generation: u64,
-    pub video_path: VideoPath,
     pub preview_p010: bool,
     pub hdr_input: Option<HdrTransfer>,
 }
@@ -91,7 +84,6 @@ impl Context {
             self.proxy.clone(),
             self.generation,
             self.mailbox.clone(),
-            self.video_path,
         )
     }
 

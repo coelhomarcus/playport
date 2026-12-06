@@ -9,7 +9,7 @@ The [OBS](obs.md) and [Veyra](veyra.md) reports identify the source revisions fo
 | Format selection by processing cost | Require exact selection and report differences in negotiation. | Compare the requested, negotiated, and delivered format for each opening. |
 | Decode by format | Permit drops of independent MJPEG images. Use dependency recovery for interframe codecs. | Inject overload and discontinuities and measure latency from the original packet. |
 | Reduction in chroma or decode depth | Keep source chroma and precision in the fidelity profile. | Validate chroma patterns and precision steps for all advertised modes. |
-| Native upload and IOSurface | Evaluate native import against CPU-to-GPU upload. | Measure copies, driver retention, queue depth, and latency on each GPU. |
+| Native GPU import | Evaluate native import, such as DXGI shared buffers, against CPU-to-GPU upload. | Measure copies, driver retention, queue depth, and latency on each GPU. |
 | Video queueing and pacing | Start without timestamp-based holding. Make any cadence smoothing an explicit option after comparison. | Measure cadence and optical latency on displays with matching and different refresh rates. |
 | Event-driven WASAPI and recovery | Evaluate the Windows path and compare direct APIs with library backends on each platform. | Measure period, occupancy, underruns, and recovery. |
 | Clock correction and A/V alignment | Estimate drift against the output clock and calibrate A/V offset separately. | Simulate ppm differences, jitter, and discontinuities, then run 60-minute sessions with physical devices. |

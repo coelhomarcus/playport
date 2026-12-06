@@ -8,7 +8,7 @@ The home screen is laid out like the pause menu. The header shows the chosen inp
 
 Use the **PT**/**EN** switch at the top left to switch between Brazilian Portuguese and English. PlayPort remembers the language across launches.
 
-Use `--setup` to open device selection even when a profile is set to reopen automatically. To keep different profiles, configure with `--setup --profile profile.json` and launch with `--profile profile.json`. The default profile is `~/Library/Application Support/PlayPort/profile.json` on macOS and `%LOCALAPPDATA%\PlayPort\profile.json` on Windows. The diagnostics commands also accept device and mode indices.
+Use `--setup` to open device selection even when a profile is set to reopen automatically. To keep different profiles, configure with `--setup --profile profile.json` and launch with `--profile profile.json`. The default profile is `%LOCALAPPDATA%\PlayPort\profile.json`. The diagnostics commands also accept device and mode indices.
 
 In a profile preview, press **Esc** and choose **Home screen** to change the selection in the same window. PlayPort checks for connected inputs again when the home screen opens, and **Refresh devices** lists an input connected while it is open. **Back to preview** discards the edits. **Apply changes** reopens each stream whose route changed.
 

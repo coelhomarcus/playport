@@ -1,32 +1,19 @@
-#![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
+#![cfg_attr(not(test), windows_subsystem = "windows")]
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-compile_error!("PlayPort currently targets Windows and macOS.");
+#[cfg(not(target_os = "windows"))]
+compile_error!("PlayPort targets Windows only.");
 
 mod audio;
 mod awake;
 mod capture;
 mod clock;
 mod crt;
-#[cfg(target_os = "windows")]
 mod diagnostics;
 mod filter;
 mod i18n;
 mod layout;
-#[cfg(target_os = "macos")]
-mod diagnostics {
-    pub fn enabled() -> bool {
-        false
-    }
-
-    pub fn event(_: &str, _: std::fmt::Arguments<'_>) {}
-}
-#[cfg(target_os = "macos")]
-mod metal_video;
 mod metrics;
 mod overlay;
-#[cfg(target_os = "macos")]
-mod permission;
 mod picture;
 mod present;
 mod preview_pointer;
@@ -59,7 +46,7 @@ use winit::{
 use crate::{
     metrics::Metrics,
     present::{Controls, DisplayOutput, FrameObservation, Presenter, Scaling},
-    video::{Frame, HdrTransfer, Mode, Packing, VideoPath},
+    video::{Frame, HdrTransfer, Mode, Packing},
 };
 
 #[derive(Debug)]
@@ -101,7 +88,6 @@ enum Command {
     },
     Preview {
         source: Source,
-        video_path: VideoPath,
         preview_p010: bool,
         display_output: DisplayOutput,
         duration: Option<Duration>,
@@ -117,7 +103,7 @@ const HELP: &str = "PlayPort — video diagnostics
   playport [--setup] [--profile file]
   playport --list
   playport --list-audio
-  playport --capture <device> <mode> [--video-path upload|iosurface] [--preview-p010|--capture-hdr pq|hlg] [--seconds N] [--report file] [--hide-controls] [--crt arcade|tube|pvm] [--crt-signal rgb|s-video|composite] [--crt-scan] [--sharpen 0-100]
+  playport --capture <device> <mode> [--preview-p010|--capture-hdr pq|hlg] [--seconds N] [--report file] [--hide-controls] [--crt arcade|tube|pvm] [--crt-signal rgb|s-video|composite] [--crt-scan] [--sharpen 0-100]
   playport --synthetic [nv12|yuy2|uyvy|mjpeg|p010|hdr-pq|hdr-hlg|signal|reconnect] [--seconds N] [--report file] [--hide-controls] [--crt arcade|tube|pvm] [--crt-signal rgb|s-video|composite] [--crt-scan] [--sharpen 0-100]
 
 Optional preview audio
@@ -128,7 +114,6 @@ Optional preview audio
 
 --sdr-surface-10bit selects RGB10A2 sRGB output when available
 --hlg-to-pq converts an HLG source for a PQ surface
-iosurface requires native NV12 capture on macOS
 Esc or right-click toggles preview controls
 Double-click toggles fullscreen";
 
@@ -197,7 +182,6 @@ fn parse_args() -> Result<Command> {
     let mut preview_menu_enabled = true;
     let mut crt = crt::Crt::default();
     let mut sharpen = None;
-    let mut video_path = VideoPath::Upload;
     let mut preview_p010 = false;
     let mut sdr_surface_10bit = false;
     let mut capture_hdr = None;
@@ -258,22 +242,6 @@ fn parse_args() -> Result<Command> {
                     _ => bail!("--capture-hdr requires pq or hlg"),
                 });
             }
-            "--video-path" => {
-                video_path = match args.next().context("missing video path")?.as_str() {
-                    "upload" => VideoPath::Upload,
-                    #[cfg(target_os = "macos")]
-                    "iosurface" => {
-                        ensure!(
-                            matches!(source, Source::Device(..)),
-                            "iosurface requires native capture"
-                        );
-                        VideoPath::Iosurface
-                    }
-                    #[cfg(target_os = "windows")]
-                    "iosurface" => bail!("iosurface requires macOS"),
-                    other => bail!("unknown video path: {other}"),
-                };
-            }
             "--audio-input" => {
                 audio_in = Some(audio::Endpoint::parse(
                     &args.next().context("missing audio input")?,
@@ -329,11 +297,6 @@ fn parse_args() -> Result<Command> {
         hdr.is_none() || !(sdr_surface_10bit || preview_p010),
         "HDR requires an HDR surface and its own input mode"
     );
-    #[cfg(target_os = "macos")]
-    ensure!(
-        hdr.is_none() || matches!(video_path, VideoPath::Upload),
-        "HDR requires --video-path upload"
-    );
     let display_output = match hdr {
         Some(HdrTransfer::Hlg) if hlg_to_pq => DisplayOutput::HlgAsPq,
         Some(transfer) => DisplayOutput::Hdr(transfer),
@@ -376,7 +339,6 @@ fn parse_args() -> Result<Command> {
     };
     Ok(Command::Preview {
         source,
-        video_path,
         preview_p010,
         display_output,
         duration,
@@ -405,7 +367,6 @@ struct App {
     /// not write on every frame.
     layout_save_at: Option<Instant>,
     source: Source,
-    video_path: VideoPath,
     preview_p010: bool,
     display_output: DisplayOutput,
     setup: Option<setup::Setup>,
@@ -722,7 +683,6 @@ impl App {
             proxy: self.proxy.clone(),
             stop: self.stop.clone(),
             generation: self.video_generation,
-            video_path: self.video_path,
             preview_p010: self.preview_p010,
             hdr_input: self.display_output.hdr_input(),
         };
@@ -865,7 +825,6 @@ impl App {
             }
             if !matches!(self.source, Source::Setup) {
                 self.source = Source::Setup;
-                self.video_path = VideoPath::Upload;
             }
             self.preview_p010 = p010;
             self.pending_video = Some(profile.clone());
@@ -1191,9 +1150,8 @@ impl App {
             occluded.as_secs_f64()
         ));
         report.push_str(&format!(
-            "video_path={}\nmailbox_capacity=1\ncpu_pool_capacity={}\napplication_gpu_submissions_in_flight_limit=1\n",
-            self.video_path,
-            self.video_path.cpu_pool_capacity()
+            "mailbox_capacity=1\ncpu_pool_capacity={}\napplication_gpu_submissions_in_flight_limit=1\n",
+            video::CPU_POOL_CAPACITY
         ));
         report.push_str(&self.metrics.report(elapsed));
         for (elapsed, state) in &self.video_signal_marks {
@@ -1210,39 +1168,18 @@ impl App {
     }
 }
 
-#[cfg(target_os = "macos")]
-fn set_dock_icon() {
-    use objc2::{AnyThread, MainThreadMarker};
-    use objc2_app_kit::{NSApplication, NSImage};
-    use objc2_foundation::NSData;
-
-    // A standalone executable has no bundle Resources directory for the Dock to read.
-    let main_thread = MainThreadMarker::new().expect("window creation runs on the main thread");
-    let data = NSData::with_bytes(include_bytes!("../packaging/macos/PlayPort.icns"));
-    if let Some(icon) = NSImage::initWithData(NSImage::alloc(), &data) {
-        let application = NSApplication::sharedApplication(main_thread);
-        // AppKit receives a valid, non-null NSImage on its main thread.
-        unsafe { application.setApplicationIconImage(Some(&icon)) };
-    }
-}
-
 impl ApplicationHandler<Event> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.presenter.is_some() {
             return;
         }
-        #[cfg(target_os = "macos")]
-        set_dock_icon();
+        use winit::{platform::windows::IconExtWindows, window::Icon};
+
         let attributes = Window::default_attributes()
             .with_title(self.window_title())
             .with_inner_size(LogicalSize::new(1100, 690))
-            .with_min_inner_size(LogicalSize::new(340, 240));
-        #[cfg(target_os = "windows")]
-        let attributes = {
-            use winit::{platform::windows::IconExtWindows, window::Icon};
-
-            attributes.with_window_icon(Icon::from_resource(1, None).ok())
-        };
+            .with_min_inner_size(LogicalSize::new(340, 240))
+            .with_window_icon(Icon::from_resource(1, None).ok());
         let result = event_loop
             .create_window(attributes)
             .map(Arc::new)
@@ -1316,7 +1253,7 @@ impl ApplicationHandler<Event> for App {
                     ),
                 );
                 if let Some(presenter) = &mut self.presenter
-                    && let Err(error) = presenter.set_mode(&effective, self.video_path)
+                    && let Err(error) = presenter.set_mode(&effective)
                 {
                     self.fail(event_loop, format!("{error:#}"));
                     return;
@@ -1657,7 +1594,6 @@ impl ApplicationHandler<Event> for App {
     }
 }
 
-#[cfg(target_os = "windows")]
 fn attach_diagnostic_console() {
     use windows::Win32::System::Console::{
         ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
@@ -1691,7 +1627,6 @@ fn attach_diagnostic_console() {
 
 /// Without a console, a Windows GUI app that fails at startup just vanishes.
 /// These errors and panics are shown in a message box instead.
-#[cfg(target_os = "windows")]
 mod fatal_error {
     use std::sync::Mutex;
 
@@ -1761,14 +1696,9 @@ mod fatal_error {
 }
 
 fn main() -> Result<()> {
-    #[cfg(target_os = "windows")]
     attach_diagnostic_console();
-    #[cfg(target_os = "windows")]
     let _diagnostics = diagnostics::Session::start();
-    #[cfg(target_os = "windows")]
     let result = fatal_error::run_reporting(run);
-    #[cfg(not(target_os = "windows"))]
-    let result = run();
     match &result {
         Ok(()) => diagnostics::event(
             "application",
@@ -1784,7 +1714,6 @@ fn main() -> Result<()> {
 fn run() -> Result<()> {
     let (
         source,
-        video_path,
         preview_p010,
         display_output,
         duration,
@@ -1802,7 +1731,6 @@ fn run() -> Result<()> {
         Command::ListAudio => return audio::list(),
         Command::Setup { force, path } => (
             Source::Setup,
-            VideoPath::Upload,
             false,
             DisplayOutput::Sdr8,
             None,
@@ -1814,7 +1742,6 @@ fn run() -> Result<()> {
         ),
         Command::Preview {
             source,
-            video_path,
             preview_p010,
             display_output,
             duration,
@@ -1824,7 +1751,6 @@ fn run() -> Result<()> {
             audio,
         } => (
             source,
-            video_path,
             preview_p010,
             display_output,
             duration,
@@ -1884,7 +1810,6 @@ fn run() -> Result<()> {
         layout,
         layout_save_at: None,
         source,
-        video_path,
         preview_p010,
         display_output,
         setup,

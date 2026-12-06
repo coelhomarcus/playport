@@ -20,8 +20,6 @@ pub struct PendingShot {
     stride: u32,
     bgra: bool,
     mapped: mpsc::Receiver<Result<(), BufferAsyncError>>,
-    /// Keeps the captured frame's planes alive until the copy finishes.
-    _references: Option<Box<dyn std::any::Any>>,
 }
 
 /// Whether screenshots can read a target of this format.
@@ -61,7 +59,6 @@ impl PendingShot {
         queue: &Queue,
         mut encoder: CommandEncoder,
         texture: &Texture,
-        references: Option<Box<dyn std::any::Any>>,
     ) -> Self {
         let width = texture.width();
         let height = texture.height();
@@ -99,7 +96,6 @@ impl PendingShot {
                 TextureFormat::Bgra8Unorm | TextureFormat::Bgra8UnormSrgb
             ),
             mapped,
-            _references: references,
         }
     }
 

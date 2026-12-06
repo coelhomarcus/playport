@@ -10,16 +10,12 @@ use egui_wgpu::{Renderer, RendererOptions, ScreenDescriptor};
 use wgpu::*;
 use winit::{event::WindowEvent, event_loop::EventLoopProxy, window::Window};
 
-#[cfg(target_os = "macos")]
-use crate::metal_video::{MetalImporter, RetainedPlanes};
 use crate::{
     Event,
     metrics::Metrics,
     picture::Picture,
     ui,
-    video::{
-        self, Frame, FramePixels, HdrTransfer, Matrix, Mode, Packing, Range, SourceTime, VideoPath,
-    },
+    video::{self, Frame, HdrTransfer, Matrix, Mode, Packing, Range, SourceTime},
 };
 
 #[repr(C)]
@@ -90,7 +86,7 @@ pub struct Presenter {
     proxy: EventLoopProxy<Event>,
     pipeline: RenderPipeline,
     uniforms: Buffer,
-    video: Option<VideoTextures>,
+    video: Option<UploadTextures>,
     observed_color: Option<Arc<video::Color>>,
     context: egui::Context,
     ui: egui_winit::State,
@@ -135,35 +131,10 @@ impl DisplayOutput {
     }
 }
 
-enum VideoTextures {
-    Upload(UploadTextures),
-    #[cfg(target_os = "macos")]
-    Iosurface {
-        importer: MetalImporter,
-        current: Option<RenderedIosurface>,
-    },
-}
-
-impl VideoTextures {
-    fn bind_group(&self) -> Option<&BindGroup> {
-        match self {
-            Self::Upload(upload) => upload.ready.then_some(&upload.bind),
-            #[cfg(target_os = "macos")]
-            Self::Iosurface { current, .. } => current.as_ref().map(|frame| &frame.bind),
-        }
-    }
-}
-
 struct UploadTextures {
     planes: [TexturePlane; 2],
     bind: BindGroup,
     ready: bool,
-}
-
-#[cfg(target_os = "macos")]
-struct RenderedIosurface {
-    bind: BindGroup,
-    references: RetainedPlanes,
 }
 
 /// How the picture fills the window.
@@ -1390,7 +1361,7 @@ impl Presenter {
         if !screenshot::readable(format) {
             bail!("screenshots cannot read the {format:?} surface");
         }
-        let Some(bind) = self.video.as_ref().and_then(VideoTextures::bind_group) else {
+        let Some(bind) = self.video.as_ref().and_then(UploadTextures::bind_group) else {
             bail!("there is no picture to save");
         };
         let [_, _, visible_width, visible_height] = picture.region(mode);
@@ -1444,45 +1415,27 @@ impl Presenter {
                 texture
             }
         };
-        #[cfg(target_os = "macos")]
-        let references = match &self.video {
-            Some(VideoTextures::Iosurface {
-                current: Some(frame),
-                ..
-            }) => Some(Box::new(frame.references.clone()) as Box<dyn std::any::Any>),
-            _ => None,
-        };
-        #[cfg(not(target_os = "macos"))]
-        let references = None;
         self.shot = Some(screenshot::PendingShot::submit(
             &self.device,
             &self.queue,
             encoder,
             &texture,
-            references,
         ));
         Ok(())
     }
 
-    pub fn set_mode(&mut self, mode: &Mode, path: VideoPath) -> Result<()> {
+    pub fn set_mode(&mut self, mode: &Mode) -> Result<()> {
         let required = self.output.hdr_input();
         anyhow::ensure!(
             mode.color.hdr_transfer() == required,
             "video color encoding differs from surface input {required:?}"
         );
-        self.video = Some(match path {
-            VideoPath::Upload => VideoTextures::Upload(UploadTextures::new(
-                &self.device,
-                &self.pipeline,
-                &self.uniforms,
-                mode,
-            )),
-            #[cfg(target_os = "macos")]
-            VideoPath::Iosurface => VideoTextures::Iosurface {
-                importer: MetalImporter::new(&self.device)?,
-                current: None,
-            },
-        });
+        self.video = Some(UploadTextures::new(
+            &self.device,
+            &self.pipeline,
+            &self.uniforms,
+            mode,
+        ));
         self.observed_color = None;
         Ok(())
     }
@@ -1565,8 +1518,7 @@ impl Presenter {
         let showing_setup = controls.setup.is_some();
         let display_rate = self.display_millihertz();
         // The overlay grows and shrinks with the window, so it scales along with
-        // the picture instead of snapping when the window changes size, as in
-        // the macOS fullscreen animation.
+        // the picture instead of snapping when the window changes size.
         let zoom = if showing_setup {
             1.0
         } else {
@@ -1650,7 +1602,7 @@ impl Presenter {
             None
         };
         let video_bind = if !showing_setup && (controls.show_picture || observation.is_some()) {
-            self.video.as_ref().and_then(VideoTextures::bind_group)
+            self.video.as_ref().and_then(UploadTextures::bind_group)
         } else {
             None
         };
@@ -1798,19 +1750,7 @@ impl Presenter {
         self.in_flight = true;
         let proxy = self.proxy.clone();
         let gpu_metrics = Arc::clone(metrics);
-        #[cfg(target_os = "macos")]
-        let references = match &self.video {
-            Some(VideoTextures::Iosurface {
-                current: Some(frame),
-                ..
-            }) => Some(frame.references.clone()),
-            _ => None,
-        };
         self.queue.on_submitted_work_done(move || {
-            // An older frame may be replaced or the window may close before
-            // the command buffer finishes. Its Core Video references stay here.
-            #[cfg(target_os = "macos")]
-            drop(references);
             if let Some(arrival) = arrival {
                 let now = Instant::now();
                 gpu_metrics.gpu_completed.fetch_add(1, Relaxed);
@@ -1849,39 +1789,17 @@ impl Presenter {
 
     fn update_video(&mut self, frame: Frame, metrics: &Metrics) -> Result<FrameObservation> {
         let start = Instant::now();
-        match (&mut self.video, frame.pixels) {
-            (Some(VideoTextures::Upload(upload)), FramePixels::Cpu(frame)) => {
-                for (plane, bytes) in upload.planes.iter().zip(&frame.planes) {
-                    if !bytes.is_empty() {
-                        plane.upload(&self.queue, bytes);
-                        metrics.upload_bytes.fetch_add(bytes.len() as u64, Relaxed);
-                    }
-                }
-                metrics.upload.record(start.elapsed());
-                upload.ready = true;
+        let Some(upload) = &mut self.video else {
+            bail!("a capture frame arrived before the video mode was set");
+        };
+        for (plane, bytes) in upload.planes.iter().zip(&frame.pixels.planes) {
+            if !bytes.is_empty() {
+                plane.upload(&self.queue, bytes);
+                metrics.upload_bytes.fetch_add(bytes.len() as u64, Relaxed);
             }
-            #[cfg(target_os = "macos")]
-            (
-                Some(VideoTextures::Iosurface { importer, current }),
-                FramePixels::Iosurface(image),
-            ) => {
-                let imported = importer
-                    .import(image)
-                    .context("import NV12 IOSurface; use --video-path upload for CPU upload")?;
-                let views = imported
-                    .textures
-                    .each_ref()
-                    .map(|texture| texture.create_view(&Default::default()));
-                let bind = video_bind_group(&self.device, &self.pipeline, &self.uniforms, &views);
-                *current = Some(RenderedIosurface {
-                    bind,
-                    references: imported.references,
-                });
-                metrics.iosurface_imports.fetch_add(1, Relaxed);
-                metrics.iosurface_import.record(start.elapsed());
-            }
-            _ => bail!("capture frame does not match the configured video path"),
         }
+        metrics.upload.record(start.elapsed());
+        upload.ready = true;
         self.observed_color = frame.color.clone();
         Ok(FrameObservation {
             arrival: frame.arrival,
@@ -2084,6 +2002,10 @@ fn video_uniform_buffer(device: &Device) -> Buffer {
 }
 
 impl UploadTextures {
+    fn bind_group(&self) -> Option<&BindGroup> {
+        self.ready.then_some(&self.bind)
+    }
+
     fn new(device: &Device, pipeline: &RenderPipeline, uniforms: &Buffer, mode: &Mode) -> Self {
         let (width, height) = (mode.width, mode.height);
         let planes = match mode.packing {

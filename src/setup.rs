@@ -55,11 +55,6 @@ impl Profile {
     }
 
     pub fn path() -> Result<PathBuf> {
-        #[cfg(target_os = "macos")]
-        let directory = env::home_dir()
-            .context("home directory is unavailable")?
-            .join("Library/Application Support");
-        #[cfg(target_os = "windows")]
         let directory =
             PathBuf::from(env::var_os("LOCALAPPDATA").context("LOCALAPPDATA is unavailable")?);
         Ok(directory.join("PlayPort/profile.json"))
@@ -571,7 +566,6 @@ impl Setup {
                                 "Usa o perfil salvo. Inicie com --setup para pular.",
                             )),
                         );
-                        #[cfg(target_os = "windows")]
                         {
                             overlay::gap(ui);
                             overlay::section(ui, lang.text("Diagnostics", "Diagnóstico"));

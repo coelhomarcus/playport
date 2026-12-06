@@ -14,29 +14,6 @@ pub struct LocalTime {
     pub second: u32,
 }
 
-#[cfg(target_os = "macos")]
-pub fn now() -> Option<LocalTime> {
-    // SAFETY: `time` accepts a null pointer, and `localtime_r` writes only to
-    // the provided `tm`, so it is safe to call from any thread.
-    unsafe {
-        let seconds = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        if libc::localtime_r(&seconds, &mut tm).is_null() {
-            return None;
-        }
-        Some(LocalTime {
-            year: tm.tm_year + 1900,
-            month: (tm.tm_mon + 1) as u32,
-            day: tm.tm_mday as u32,
-            weekday: tm.tm_wday as u32,
-            hour: tm.tm_hour as u32,
-            minute: tm.tm_min as u32,
-            second: tm.tm_sec as u32,
-        })
-    }
-}
-
-#[cfg(target_os = "windows")]
 pub fn now() -> Option<LocalTime> {
     // SAFETY: GetLocalTime has no preconditions and only returns a value.
     let time = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
@@ -49,11 +26,6 @@ pub fn now() -> Option<LocalTime> {
         minute: u32::from(time.wMinute),
         second: u32::from(time.wSecond),
     })
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub fn now() -> Option<LocalTime> {
-    None
 }
 
 impl LocalTime {

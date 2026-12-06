@@ -45,34 +45,6 @@ jobs:
               print(f'version={version}', file=output)
           PY
 
-  macos:
-    name: macOS universal
-    needs: metadata
-    runs-on: macos-15
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - name: Install Rust targets
-        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
-        with:
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - name: Check Rust formatting
-        run: cargo fmt --check
-      - name: Run macOS tests
-        run: cargo test --locked
-      - name: Build the universal disk image
-        run: sh packaging/macos/package.sh
-      - name: Upload the macOS disk image
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: package-macos-universal
-          path: target/dist/playport-v${{ needs.metadata.outputs.version }}-macos-universal.dmg
-          if-no-files-found: error
-
   windows:
     name: Windows x64
     needs: metadata
@@ -88,10 +60,12 @@ jobs:
         uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Check Rust formatting
+        run: cargo fmt --check
       - name: Run Windows tests
         # The GPU tests run on the WARP adapter and compile every shader with
-        # Direct3D's compiler, which is stricter than Metal's. WARP can crash
-        # when several tests create devices at once, so they run in turn.
+        # Direct3D's compiler. WARP can crash when several tests create
+        # devices at once, so they run in turn.
         run: cargo test --locked --target x86_64-pc-windows-msvc -- --include-ignored --test-threads=1
       - name: Build the portable executable
         run: python packaging/windows/package.py
@@ -158,13 +132,13 @@ jobs:
   release:
     name: Publish GitHub release
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [metadata, macos, windows]
+    needs: [metadata, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
-      - name: Download platform packages
+      - name: Download the Windows package
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: package-*
@@ -173,9 +147,7 @@ jobs:
       - name: Prepare release assets
         working-directory: packages
         run: |
-          macos="playport-$GITHUB_REF_NAME-macos-universal.dmg"
-          windows="playport-$GITHUB_REF_NAME-windows-x64.exe"
-          sha256sum "$macos" "$windows" > SHA256SUMS
+          sha256sum "playport-$GITHUB_REF_NAME-windows-x64.exe" > SHA256SUMS
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -190,6 +162,6 @@ jobs:
           fi
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --latest --notes-file release-notes.md --title "PlayPort $GITHUB_REF_NAME" \
-            "playport-$GITHUB_REF_NAME-macos-universal.dmg" \
+\
             "playport-$GITHUB_REF_NAME-windows-x64.exe" \
             SHA256SUMS

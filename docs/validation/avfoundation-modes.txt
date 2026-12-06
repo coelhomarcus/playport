@@ -1,3 +1,0 @@
-0  FaceTime HD Camera
-  0  1280×720 · 30/1 fps · NV12 · 8-bit · Limited · Unknown
-  1  640×480 · 30/1 fps · NV12 · 8-bit · Limited · Unknown
