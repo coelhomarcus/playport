@@ -264,7 +264,7 @@ fn button(
     let painter = ui.painter();
     if primary && enabled {
         // A gradient theme fills the main action with it, lighter on hover.
-        crate::theme::paint_gradient(painter, rect, 4.0, pal().accent_fill, false, fill);
+        crate::theme::paint_flowing_gradient(painter, rect, 4.0, pal().accent_fill, fill);
         if response.hovered() && !pal().accent_fill.is_empty() {
             painter.rect_filled(rect, 4.0, Color32::from_white_alpha(36));
         }
@@ -385,12 +385,12 @@ pub fn card(
 fn row(ui: &mut Ui, label: &str, info: Option<&str>) -> Rect {
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(width, ROW), Sense::hover());
-    let (left, right) = if width >= 720.0 {
-        (rect.left() + width * 0.51, rect.left() + width * 0.84)
-    } else {
-        (rect.left() + width * 0.45, rect.right() - 8.0)
-    };
-    let cell = Rect::from_min_max(pos2(left, rect.top()), pos2(right, rect.bottom()));
+    // The value runs from about the middle to the row's right edge.
+    let left = rect.left() + width * if width >= 720.0 { 0.51 } else { 0.45 };
+    let cell = Rect::from_min_max(
+        pos2(left, rect.top()),
+        pos2(rect.right() - 8.0, rect.bottom()),
+    );
     if ui.rect_contains_pointer(rect) {
         ui.painter().rect_filled(rect, 0.0, pal().row_hover);
     }

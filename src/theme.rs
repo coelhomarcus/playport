@@ -86,8 +86,6 @@ pub struct Palette {
     pub accent_fill: &'static [Color32],
     /// Stops from top to bottom of the sidebar's mark for the open page.
     pub mark: &'static [Color32],
-    /// A line under the title bar, left to right.
-    pub bar_line: &'static [Color32],
 
     /// The window behind everything: sidebar, title bar and page.
     pub bg: Color32,
@@ -138,13 +136,6 @@ static VICE: Palette = Palette {
     on_accent: hex(0x2A0838),
     accent_fill: &[hex(0xCD3DC1), hex(0xF84FA2), hex(0xFF746C), hex(0xFF8B49)],
     mark: &SUNSET,
-    bar_line: &[
-        hex(0x335FCF),
-        hex(0x9E59D0),
-        hex(0xF84FA2),
-        hex(0xFF8B49),
-        hex(0xFFC560),
-    ],
 
     bg: hex(0x150D21),
     header: hex(0x26173B),
@@ -174,7 +165,6 @@ static CLASSIC: Palette = Palette {
     on_accent: hex(0x10140C),
     accent_fill: &[],
     mark: &[],
-    bar_line: &[],
 
     bg: hex(0x191919),
     header: hex(0x292929),
@@ -236,7 +226,7 @@ pub fn paint_gradient(
         painter.add(mesh);
         return;
     }
-    let texture = gradient_texture(painter.ctx(), stops, vertical);
+    let texture = gradient_texture(painter.ctx(), stops, vertical, false);
     painter.add(
         egui::epaint::RectShape::filled(rect, radius, Color32::WHITE).with_texture(
             texture,
@@ -245,9 +235,44 @@ pub fn paint_gradient(
     );
 }
 
-/// A strip of the gradient, made once per set of stops and kept.
-fn gradient_texture(ctx: &egui::Context, stops: &[Color32], vertical: bool) -> TextureId {
-    let id = egui::Id::unique(("gradient", stops, vertical));
+/// How long the flowing gradient takes to slide by its own width.
+const FLOW_SECONDS: f64 = 3.0;
+
+/// Fills `rect` with `stops` sliding sideways, there and back, or with
+/// `fallback` when there are none. Keeps the screen redrawing meanwhile.
+pub fn paint_flowing_gradient(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    radius: f32,
+    stops: &[Color32],
+    fallback: Color32,
+) {
+    if stops.len() < 2 {
+        painter.rect_filled(rect, radius, fallback);
+        return;
+    }
+    let ctx = painter.ctx();
+    // The texture mirrors past its ends, so every two widths repeat.
+    let phase = (ctx.input(|input| input.time) / FLOW_SECONDS).rem_euclid(2.0) as f32;
+    let texture = gradient_texture(ctx, stops, false, true);
+    painter.add(
+        egui::epaint::RectShape::filled(rect, radius, Color32::WHITE).with_texture(
+            texture,
+            egui::Rect::from_min_max(egui::pos2(phase, 0.0), egui::pos2(phase + 1.0, 1.0)),
+        ),
+    );
+    ctx.request_repaint_after(std::time::Duration::from_millis(33));
+}
+
+/// A strip of the gradient, made once per set of stops and kept. A
+/// mirrored one repeats back and forth past its ends.
+fn gradient_texture(
+    ctx: &egui::Context,
+    stops: &[Color32],
+    vertical: bool,
+    mirrored: bool,
+) -> TextureId {
+    let id = egui::Id::unique(("gradient", stops, vertical, mirrored));
     if let Some(texture) = ctx.data(|data| data.get_temp::<TextureHandle>(id)) {
         return texture.id();
     }
@@ -264,7 +289,11 @@ fn gradient_texture(ctx: &egui::Context, stops: &[Color32], vertical: bool) -> T
     let texture = ctx.load_texture(
         "gradient",
         egui::ColorImage::new(size, pixels),
-        egui::TextureOptions::LINEAR,
+        if mirrored {
+            egui::TextureOptions::LINEAR_MIRRORED_REPEAT
+        } else {
+            egui::TextureOptions::LINEAR
+        },
     );
     let handle = texture.id();
     ctx.data_mut(|data| data.insert_temp(id, texture));

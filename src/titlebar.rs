@@ -40,21 +40,6 @@ pub fn bar(ctx: &egui::Context, window: &Window, title: &str, scale: f32) -> boo
             let (_, drag) = ui.allocate_exact_size(rect.size(), Sense::click_and_drag());
             let painter = ui.painter().clone();
             painter.rect_filled(rect, 0.0, palette.bar);
-            // A gradient theme draws a thin line along the bar's bottom.
-            if !palette.bar_line.is_empty() {
-                let line = Rect::from_min_max(
-                    pos2(rect.left(), rect.bottom() - 2.0 * scale),
-                    rect.right_bottom(),
-                );
-                crate::theme::paint_gradient(
-                    &painter,
-                    line,
-                    0.0,
-                    palette.bar_line,
-                    false,
-                    palette.bar,
-                );
-            }
 
             let logo = Rect::from_center_size(
                 pos2(rect.left() + 18.0 * scale, rect.center().y),
