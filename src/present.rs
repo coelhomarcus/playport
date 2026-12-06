@@ -110,6 +110,8 @@ pub struct Presenter {
     pub in_flight: bool,
     /// A screenshot being read back from the GPU.
     shot: Option<screenshot::PendingShot>,
+    /// Where screenshots are saved; PlayPort in the Pictures folder when unset.
+    pub screenshot_folder: Option<std::path::PathBuf>,
     performance: performance::Performance,
     last_video_submit: Option<Instant>,
     pub resize_pending: bool,
@@ -1834,6 +1836,7 @@ impl Presenter {
             renderer,
             in_flight: false,
             shot: None,
+            screenshot_folder: None,
             performance: Default::default(),
             last_video_submit: None,
             resize_pending: false,
@@ -2055,6 +2058,7 @@ impl Presenter {
             &self.queue,
             encoder,
             &texture,
+            self.screenshot_folder.clone(),
         ));
         Ok(())
     }

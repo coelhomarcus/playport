@@ -40,8 +40,8 @@ The executable targets Windows 11 x64, is unsigned, and needs the [Visual C++ Re
 | --- | --- |
 | **Esc** or right click | Open or close the pause menu |
 | Double click | Toggle fullscreen |
-| **F12** | Save a screenshot to `PlayPort` in your Pictures folder |
-| **F9** | Save the last 30 or 60 seconds to `PlayPort` in your Videos folder |
+| **F12** | Save a screenshot, by default to `PlayPort` in your Pictures folder |
+| **F9** | Save the last 30 or 60 seconds, by default to `PlayPort` in your Videos folder |
 | **F8** | Start or stop a recording |
 | **M** | Mute or unmute the monitored audio |
 

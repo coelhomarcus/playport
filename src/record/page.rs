@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use crate::{home, i18n::Language};
 
-use super::{FrameRate, Quality, Settings};
+use super::{Folder, FrameRate, Quality, Settings};
 
 /// What the page edits and shows. The app copies its settings in before
 /// each frame and takes the edits back after.
@@ -16,8 +16,8 @@ pub struct Page {
     /// How much replay is held, while the buffer runs.
     pub held: Option<Duration>,
     pub recording: bool,
-    /// Set when the folder row was clicked.
-    pub choose_folder: bool,
+    /// Set to the folder row that was clicked.
+    pub choose_folder: Option<Folder>,
 }
 
 /// Draws the page. `inputs` are the audio inputs, once listed.
@@ -240,28 +240,48 @@ pub fn draw(
             settings.microphone,
         );
     });
-    let custom = settings.folder.is_some();
+    let custom = Folder::ALL
+        .iter()
+        .any(|kind| settings.chosen(*kind).is_some());
     let reset = home::card(
         ui,
         lang.text("Files", "Arquivos"),
-        custom.then(|| (lang.text("Use the default", "Usar o padrão"), true)),
+        custom.then(|| (lang.text("Use the defaults", "Usar os padrões"), true)),
         |ui| {
-            let folder = settings
-                .folder()
-                .map(|folder| crate::display_path(&folder))
-                .unwrap_or_else(|_| lang.text("Unavailable", "Indisponível").to_owned());
-            if home::link(
-                ui,
-                "folder",
-                lang.text("Folder", "Pasta"),
-                Some(lang.text(
-                    "Replays and recordings are saved here. By default, PlayPort in your Videos folder.",
-                    "Replays e gravações são salvos aqui. Por padrão, PlayPort na sua pasta Vídeos.",
-                )),
-                &folder,
-                false,
-            ) {
-                page.choose_folder = true;
+            for kind in Folder::ALL {
+                let (id, label, hint) = match kind {
+                    Folder::Replay => (
+                        "replay folder",
+                        lang.text("Replays", "Replays"),
+                        lang.text(
+                            "Where F9 saves. By default, PlayPort in your Videos folder.",
+                            "Onde o F9 salva. Por padrão, PlayPort na sua pasta Vídeos.",
+                        ),
+                    ),
+                    Folder::Recording => (
+                        "recording folder",
+                        lang.text("Recordings", "Gravações"),
+                        lang.text(
+                            "Where F8 saves. By default, PlayPort in your Videos folder.",
+                            "Onde o F8 salva. Por padrão, PlayPort na sua pasta Vídeos.",
+                        ),
+                    ),
+                    Folder::Screenshot => (
+                        "screenshot folder",
+                        lang.text("Screenshots", "Prints"),
+                        lang.text(
+                            "Where F12 saves. By default, PlayPort in your Pictures folder.",
+                            "Onde o F12 salva. Por padrão, PlayPort na sua pasta Imagens.",
+                        ),
+                    ),
+                };
+                let folder = settings
+                    .folder(kind)
+                    .map(|folder| crate::display_path(&folder))
+                    .unwrap_or_else(|_| lang.text("Unavailable", "Indisponível").to_owned());
+                if home::link(ui, id, label, Some(hint), &folder, false) {
+                    page.choose_folder = Some(kind);
+                }
             }
             home::key(ui, lang.text("Save the replay", "Salvar o replay"), "F9");
             home::key(
@@ -272,7 +292,9 @@ pub fn draw(
         },
     );
     if reset {
-        page.settings.folder = None;
+        for kind in Folder::ALL {
+            *page.settings.chosen_mut(kind) = None;
+        }
     }
 }
 

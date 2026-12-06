@@ -158,8 +158,13 @@ pub struct Settings {
     pub replay_seconds: u32,
     pub quality: Quality,
     pub frame_rate: FrameRate,
-    /// Where files go; the Videos folder's PlayPort folder when unset.
-    pub folder: Option<PathBuf>,
+    /// Where replays go; PlayPort in the Videos folder when unset.
+    pub replay_folder: Option<PathBuf>,
+    /// Where recordings go; PlayPort in the Videos folder when unset.
+    #[serde(alias = "folder")]
+    pub recording_folder: Option<PathBuf>,
+    /// Where screenshots go; PlayPort in the Pictures folder when unset.
+    pub screenshot_folder: Option<PathBuf>,
     pub game_audio: bool,
     pub game_volume: u8,
     pub microphone: bool,
@@ -175,7 +180,9 @@ impl Default for Settings {
             replay_seconds: 30,
             quality: Quality::default(),
             frame_rate: FrameRate::default(),
-            folder: None,
+            replay_folder: None,
+            recording_folder: None,
+            screenshot_folder: None,
             game_audio: true,
             game_volume: 100,
             microphone: false,
@@ -197,11 +204,28 @@ impl Settings {
         Duration::from_secs(if self.replay_seconds >= 60 { 60 } else { 30 })
     }
 
-    /// Where files are saved.
-    pub fn folder(&self) -> Result<PathBuf> {
-        match &self.folder {
+    /// Where files of this kind are saved.
+    pub fn folder(&self, kind: Folder) -> Result<PathBuf> {
+        match self.chosen(kind) {
             Some(folder) => Ok(folder.clone()),
-            None => default_folder(),
+            None => default_folder(kind),
+        }
+    }
+
+    /// The folder picked for this kind, if any.
+    pub fn chosen(&self, kind: Folder) -> &Option<PathBuf> {
+        match kind {
+            Folder::Replay => &self.replay_folder,
+            Folder::Recording => &self.recording_folder,
+            Folder::Screenshot => &self.screenshot_folder,
+        }
+    }
+
+    pub fn chosen_mut(&mut self, kind: Folder) -> &mut Option<PathBuf> {
+        match kind {
+            Folder::Replay => &mut self.replay_folder,
+            Folder::Recording => &mut self.recording_folder,
+            Folder::Screenshot => &mut self.screenshot_folder,
         }
     }
 
@@ -216,21 +240,40 @@ impl Settings {
     }
 }
 
-/// PlayPort inside the user's Videos folder, wherever Windows keeps it.
-pub fn default_folder() -> Result<PathBuf> {
+/// The kinds of file PlayPort saves, each with its own folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Folder {
+    Replay,
+    Recording,
+    Screenshot,
+}
+
+impl Folder {
+    pub const ALL: [Self; 3] = [Self::Replay, Self::Recording, Self::Screenshot];
+}
+
+/// PlayPort inside the user's Videos folder, or Pictures for screenshots,
+/// wherever Windows keeps it: OneDrive can move either away from the
+/// user's profile.
+pub fn default_folder(kind: Folder) -> Result<PathBuf> {
     use windows::Win32::{
         System::Com::CoTaskMemFree,
-        UI::Shell::{FOLDERID_Videos, KF_FLAG_DEFAULT, SHGetKnownFolderPath},
+        UI::Shell::{FOLDERID_Pictures, FOLDERID_Videos, KF_FLAG_DEFAULT, SHGetKnownFolderPath},
+    };
+    let id = if kind == Folder::Screenshot {
+        &FOLDERID_Pictures
+    } else {
+        &FOLDERID_Videos
     };
     // SAFETY: the returned string is allocated by the shell, read once and
     // freed with CoTaskMemFree.
-    let videos = unsafe {
-        let raw = SHGetKnownFolderPath(&FOLDERID_Videos, KF_FLAG_DEFAULT, None)?;
+    let known = unsafe {
+        let raw = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None)?;
         let path = raw.to_string();
         CoTaskMemFree(Some(raw.0.cast()));
         path?
     };
-    Ok(Path::new(&videos).join("PlayPort"))
+    Ok(Path::new(&known).join("PlayPort"))
 }
 
 /// What happened to a file, for a notice over the preview.
@@ -599,7 +642,8 @@ impl Recorder {
         let mut settings = self.settings.clone();
         settings.replay |= self.cli.save_replay;
         if let Some(folder) = &self.cli.folder {
-            settings.folder = Some(folder.clone());
+            settings.replay_folder = Some(folder.clone());
+            settings.recording_folder = Some(folder.clone());
         }
         settings
     }
@@ -755,7 +799,7 @@ impl Recorder {
         if packets.is_empty() {
             return Err(Refusal::NotReady);
         }
-        let folder = settings.folder();
+        let folder = settings.folder(Folder::Replay);
         let proxy = self.proxy.clone();
         let log = self.log.clone();
         let writer = thread::Builder::new()
@@ -795,7 +839,10 @@ impl Recorder {
             );
         }
         let session = self.session.as_ref().expect("a running session");
-        let folder = self.effective().folder().map_err(|_| Refusal::NotReady)?;
+        let folder = self
+            .effective()
+            .folder(Folder::Recording)
+            .map_err(|_| Refusal::NotReady)?;
         let (sender, receiver) = mpsc::sync_channel(4096);
         let audio = session.shared.outputs().audio.clone();
         let proxy = self.proxy.clone();
@@ -1486,13 +1533,29 @@ mod tests {
         assert_eq!(Settings::load(&path), changed);
         std::fs::write(&path, br#"{"replay": true}"#)?;
         assert_eq!(Settings::load(&path).replay_seconds, 30);
+        // The single folder of the first version becomes the recordings'.
+        std::fs::write(&path, br#"{"folder": "D:\\Clips"}"#)?;
+        let loaded = Settings::load(&path);
+        assert_eq!(loaded.recording_folder, Some(PathBuf::from("D:\\Clips")));
+        assert_eq!(loaded.replay_folder, None);
         Ok(())
     }
 
     #[test]
-    fn videos_folder_is_the_default() -> Result<()> {
-        let folder = Settings::default().folder()?;
-        assert!(folder.ends_with("PlayPort"));
+    fn each_kind_has_its_own_folder() -> Result<()> {
+        let mut settings = Settings::default();
+        let videos = settings.folder(Folder::Replay)?;
+        assert!(videos.ends_with("PlayPort"));
+        assert_eq!(settings.folder(Folder::Recording)?, videos);
+        let pictures = settings.folder(Folder::Screenshot)?;
+        assert!(pictures.ends_with("PlayPort"));
+        assert_ne!(pictures, videos);
+        *settings.chosen_mut(Folder::Replay) = Some(PathBuf::from("D:\\Replays"));
+        assert_eq!(
+            settings.folder(Folder::Replay)?,
+            PathBuf::from("D:\\Replays")
+        );
+        assert_eq!(settings.folder(Folder::Recording)?, videos);
         Ok(())
     }
 }

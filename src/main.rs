@@ -107,7 +107,7 @@ enum Event {
     /// A saved replay or recording, or a problem with them.
     Record(record::Notice),
     /// The folder picked for replays and recordings, if any.
-    RecordFolder(Result<Option<PathBuf>, String>),
+    RecordFolder(record::Folder, Result<Option<PathBuf>, String>),
     /// The title bar's close button was clicked.
     Close,
 }
@@ -740,8 +740,8 @@ impl App {
         }
     }
 
-    /// Shows the folder dialog for replays and recordings, on its own thread.
-    fn ask_for_folder(&mut self) {
+    /// Shows the folder dialog for one kind of file, on its own thread.
+    fn ask_for_folder(&mut self, kind: record::Folder) {
         let Some(owner) = self
             .presenter
             .as_ref()
@@ -752,10 +752,17 @@ impl App {
         if std::mem::replace(&mut self.file_dialog_open, true) {
             return;
         }
-        let title = self.language.text(
-            "Folder for replays and recordings",
-            "Pasta para replays e gravações",
-        );
+        let title = match kind {
+            record::Folder::Replay => self
+                .language
+                .text("Folder for replays", "Pasta para os replays"),
+            record::Folder::Recording => self
+                .language
+                .text("Folder for recordings", "Pasta para as gravações"),
+            record::Folder::Screenshot => self
+                .language
+                .text("Folder for screenshots", "Pasta para os prints"),
+        };
         let owner = owner.0 as isize;
         let proxy = self.proxy.clone();
         let spawned = thread::Builder::new()
@@ -763,7 +770,7 @@ impl App {
             .spawn(move || {
                 let picked =
                     record::page::choose_folder(owner, title).map_err(|error| format!("{error:#}"));
-                let _ = proxy.send_event(Event::RecordFolder(picked));
+                let _ = proxy.send_event(Event::RecordFolder(kind, picked));
             });
         if spawned.is_err() {
             self.file_dialog_open = false;
@@ -1061,7 +1068,7 @@ impl App {
             page.recording = self.recorder.recording().is_some();
         }
         let recording = self.recorder.recording().map(|started| started.elapsed());
-        let mut choose_folder = false;
+        let mut choose_folder = None;
         let previous_language = self.language;
         let previous_theme = theme::current();
         let was_logging = diagnostics::enabled();
@@ -1187,8 +1194,8 @@ impl App {
         if std::mem::take(&mut self.lut_import) {
             self.ask_for_lut();
         }
-        if choose_folder {
-            self.ask_for_folder();
+        if let Some(kind) = choose_folder {
+            self.ask_for_folder(kind);
         }
         if let Some(request) = self.record_request.take() {
             self.run_record_request(request);
@@ -1895,10 +1902,10 @@ impl ApplicationHandler<Event> for App {
             Event::ProfileFile(request, picked) => self.finish_file(request, picked),
             Event::LutFile(picked) => self.finish_lut(picked),
             Event::Record(notice) => self.record_notice(notice),
-            Event::RecordFolder(picked) => {
+            Event::RecordFolder(kind, picked) => {
                 self.file_dialog_open = false;
                 match picked {
-                    Ok(Some(folder)) => self.recorder.settings.folder = Some(folder),
+                    Ok(Some(folder)) => *self.recorder.settings.chosen_mut(kind) = Some(folder),
                     Ok(None) => {}
                     Err(error) => eprintln!("Folder dialog failed: {error}"),
                 }
@@ -2256,6 +2263,13 @@ impl ApplicationHandler<Event> for App {
             }
         }
         self.recorder.update(self.mode.as_ref());
+        if let Some(presenter) = &mut self.presenter
+            && presenter.screenshot_folder != self.recorder.settings.screenshot_folder
+        {
+            presenter
+                .screenshot_folder
+                .clone_from(&self.recorder.settings.screenshot_folder);
+        }
         if let Some(at) = self.recorder.wake_at() {
             next_wake = Some(next_wake.map_or(at, |wake| wake.min(at)));
         }

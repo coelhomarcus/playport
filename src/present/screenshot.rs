@@ -20,6 +20,8 @@ pub struct PendingShot {
     stride: u32,
     bgra: bool,
     mapped: mpsc::Receiver<Result<(), BufferAsyncError>>,
+    /// Where it is saved; PlayPort in the Pictures folder when unset.
+    folder: Option<PathBuf>,
 }
 
 /// Whether screenshots can read a target of this format.
@@ -59,6 +61,7 @@ impl PendingShot {
         queue: &Queue,
         mut encoder: CommandEncoder,
         texture: &Texture,
+        folder: Option<PathBuf>,
     ) -> Self {
         let width = texture.width();
         let height = texture.height();
@@ -96,6 +99,7 @@ impl PendingShot {
                 TextureFormat::Bgra8Unorm | TextureFormat::Bgra8UnormSrgb
             ),
             mapped,
+            folder,
         }
     }
 
@@ -114,12 +118,12 @@ impl PendingShot {
         });
         self.buffer.unmap();
         let proxy = proxy.clone();
-        let (width, height) = (self.width, self.height);
+        let (width, height, folder) = (self.width, self.height, self.folder);
         std::thread::Builder::new()
             .name("PlayPort screenshot".into())
             .spawn(move || {
                 let saved = pixels
-                    .and_then(|pixels| save(&pixels, width, height))
+                    .and_then(|pixels| save(&pixels, width, height, folder))
                     .map_err(|error| format!("{error:#}"));
                 let _ = proxy.send_event(Event::ScreenshotSaved(saved));
             })
@@ -143,8 +147,12 @@ fn rgb(bytes: &[u8], width: u32, height: u32, stride: u32, bgra: bool) -> Vec<u8
     pixels
 }
 
-fn save(pixels: &[u8], width: u32, height: u32) -> Result<PathBuf> {
-    let folder = folder().context("find the Pictures folder")?;
+fn save(pixels: &[u8], width: u32, height: u32, folder: Option<PathBuf>) -> Result<PathBuf> {
+    let folder = match folder {
+        Some(folder) => folder,
+        None => crate::record::default_folder(crate::record::Folder::Screenshot)
+            .context("find the Pictures folder")?,
+    };
     std::fs::create_dir_all(&folder).with_context(|| format!("create {}", folder.display()))?;
     let path = free_name(&folder, &file_stem());
     let file =
@@ -157,25 +165,6 @@ fn save(pixels: &[u8], width: u32, height: u32) -> Result<PathBuf> {
     writer.write_image_data(pixels)?;
     writer.finish()?;
     Ok(path)
-}
-
-/// PlayPort inside the user's Pictures folder, wherever Windows keeps it: the
-/// folder can be moved or synced by OneDrive away from %USERPROFILE%\Pictures.
-fn folder() -> Result<PathBuf> {
-    use windows::Win32::{
-        System::Com::CoTaskMemFree,
-        UI::Shell::{FOLDERID_Pictures, KF_FLAG_DEFAULT, SHGetKnownFolderPath},
-    };
-
-    // SAFETY: the returned string is allocated by the shell, read once and
-    // freed with CoTaskMemFree.
-    let pictures = unsafe {
-        let raw = SHGetKnownFolderPath(&FOLDERID_Pictures, KF_FLAG_DEFAULT, None)?;
-        let path = raw.to_string();
-        CoTaskMemFree(Some(raw.0.cast()));
-        path?
-    };
-    Ok(Path::new(&pictures).join("PlayPort"))
 }
 
 fn file_stem() -> String {
