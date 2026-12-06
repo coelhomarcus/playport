@@ -24,7 +24,7 @@ The **Display** window also shapes the picture. **Aspect ratio** keeps the shape
 
 ## Screenshots
 
-Press **F12** or click the camera icon to save the current frame as a PNG in `Pictures/PlayPort` in your home folder. A notice shows where it was saved. Without a filter, or with **Sharpen**, the screenshot has the source's visible lines at the displayed shape, so a 480-line 4:3 picture saves as 640 × 480. With the CRT filter it is the picture as it appears in the window. Turn off **Apply to screenshots** in the **Filters** window to save the picture without the filter. Screenshots are not available for HDR previews.
+Press **F12** or click the camera icon to save the current frame as a PNG in a `PlayPort` folder inside your Pictures folder, wherever Windows keeps it (OneDrive included). A notice shows where it was saved. Without a filter, or with **Sharpen**, the screenshot has the source's visible lines at the displayed shape, so a 480-line 4:3 picture saves as 640 × 480. With the CRT filter it is the picture as it appears in the window. Turn off **Apply to screenshots** in the **Filters** window to save the picture without the filter. Screenshots are not available for HDR previews.
 
 ## Performance
 

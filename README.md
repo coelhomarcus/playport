@@ -37,7 +37,7 @@ The executable targets Windows 11 x64, is unsigned, and needs the [Visual C++ Re
 | --- | --- |
 | **Esc** or right click | Open or close the pause menu |
 | Double click | Toggle fullscreen |
-| **F12** | Save a screenshot to `Pictures/PlayPort` |
+| **F12** | Save a screenshot to `PlayPort` in your Pictures folder |
 | **M** | Mute or unmute the monitored audio |
 
 The [usage guide](docs/USAGE.md) covers the home screen, profiles, every window of the pause menu and the filters.

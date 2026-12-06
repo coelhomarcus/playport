@@ -159,14 +159,23 @@ fn save(pixels: &[u8], width: u32, height: u32) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// Pictures/PlayPort in the user's home folder.
-fn folder() -> Option<PathBuf> {
-    let home = if cfg!(windows) {
-        std::env::var_os("USERPROFILE")
-    } else {
-        std::env::var_os("HOME")
-    }?;
-    Some(Path::new(&home).join("Pictures").join("PlayPort"))
+/// PlayPort inside the user's Pictures folder, wherever Windows keeps it: the
+/// folder can be moved or synced by OneDrive away from %USERPROFILE%\Pictures.
+fn folder() -> Result<PathBuf> {
+    use windows::Win32::{
+        System::Com::CoTaskMemFree,
+        UI::Shell::{FOLDERID_Pictures, KF_FLAG_DEFAULT, SHGetKnownFolderPath},
+    };
+
+    // SAFETY: the returned string is allocated by the shell, read once and
+    // freed with CoTaskMemFree.
+    let pictures = unsafe {
+        let raw = SHGetKnownFolderPath(&FOLDERID_Pictures, KF_FLAG_DEFAULT, None)?;
+        let path = raw.to_string();
+        CoTaskMemFree(Some(raw.0.cast()));
+        path?
+    };
+    Ok(Path::new(&pictures).join("PlayPort"))
 }
 
 fn file_stem() -> String {
