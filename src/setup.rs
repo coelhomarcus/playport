@@ -236,6 +236,7 @@ enum SetupPage {
     Video,
     Audio,
     Startup,
+    Recording,
     Shortcuts,
     Signal,
     Settings,
@@ -250,6 +251,7 @@ impl SetupPage {
             Self::Video => (Icon::Video, lang.text("Video", "Vídeo")),
             Self::Audio => (Icon::Audio, lang.text("Audio", "Áudio")),
             Self::Startup => (Icon::Power, lang.text("Startup", "Iniciar")),
+            Self::Recording => (Icon::Record, lang.text("Recording", "Gravação")),
             Self::Shortcuts => (Icon::Keyboard, lang.text("Shortcuts", "Atalhos")),
             Self::Signal => (Icon::Signal, lang.text("Signal", "Sinal")),
             Self::Settings => (Icon::Gear, lang.text("Settings", "Ajustes")),
@@ -304,6 +306,8 @@ pub struct Setup {
     /// The audio devices kept while monitoring is off, so turning it on
     /// again restores them.
     kept_audio: (String, String),
+    /// The Recording page, filled in by the app before each frame.
+    pub recording: crate::record::page::Page,
 }
 
 impl Setup {
@@ -330,6 +334,7 @@ impl Setup {
             file_request: None,
             profiles: Default::default(),
             kept_audio: Default::default(),
+            recording: Default::default(),
         };
         setup.focus(editing);
         setup
@@ -413,6 +418,7 @@ impl Setup {
             SetupPage::Video,
             SetupPage::Audio,
             SetupPage::Startup,
+            SetupPage::Recording,
             SetupPage::Shortcuts,
         ];
         if self.allow_cancel {
@@ -531,6 +537,14 @@ impl Setup {
                 SetupPage::Video => self.draw_video(ui, lang),
                 SetupPage::Audio => self.draw_audio(ui, lang),
                 SetupPage::Startup => self.draw_startup(ui, lang),
+                SetupPage::Recording => {
+                    let inputs = self
+                        .catalog
+                        .as_ref()
+                        .and_then(|catalog| catalog.audio.as_ref())
+                        .map(|audio| audio.inputs.as_slice());
+                    crate::record::page::draw(ui, &mut self.recording, inputs, lang);
+                }
                 SetupPage::Shortcuts => home_shortcuts(ui, session.alternate_audio, lang),
                 SetupPage::Signal => home_signal(ui, session, mode, lang),
                 SetupPage::Settings => switch_language = home_settings(ui, lang),
@@ -1039,6 +1053,22 @@ pub(crate) fn shortcut_groups(
                 "Áudio · com monitoramento ligado",
             ),
             audio,
+        ),
+        (
+            lang.text("Replay and recording", "Replay e gravação"),
+            vec![
+                (
+                    "F9",
+                    lang.text(
+                        "Save the last 30 or 60 seconds",
+                        "Salvar os últimos 30 ou 60 segundos",
+                    ),
+                ),
+                (
+                    "F8",
+                    lang.text("Start or stop recording", "Iniciar ou parar a gravação"),
+                ),
+            ],
         ),
     ]
 }

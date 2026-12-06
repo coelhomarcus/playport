@@ -158,6 +158,7 @@ pub enum Icon {
     Copy,
     Export,
     Trash,
+    Record,
 }
 
 pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
@@ -428,6 +429,10 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
             line(&[(6.0, 6.0), (7.5, 21.0), (16.5, 21.0), (18.0, 6.0)]);
             line(&[(10.0, 10.0), (10.0, 17.0)]);
             line(&[(14.0, 10.0), (14.0, 17.0)]);
+        }
+        Icon::Record => {
+            arc((12.0, 12.0), 9.0, 0.0, 360.0);
+            painter.circle_filled(at(12.0, 12.0), 4.5 * s, color);
         }
     }
 }

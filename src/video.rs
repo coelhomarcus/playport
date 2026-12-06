@@ -364,6 +364,9 @@ pub struct Publisher {
     sequence: AtomicU64,
     pool: Arc<ArrayQueue<[Vec<u8>; 2]>>,
     mailbox: Arc<ArrayQueue<Frame>>,
+    /// Recording and replay take a copy of each frame after the preview.
+    record: Arc<crate::record::VideoTap>,
+    shared_mode: Arc<Mode>,
 }
 
 impl Publisher {
@@ -377,6 +380,7 @@ impl Publisher {
         proxy: EventLoopProxy<Event>,
         generation: u64,
         mailbox: Arc<ArrayQueue<Frame>>,
+        record: Arc<crate::record::VideoTap>,
     ) -> Result<Self> {
         mode.check()?;
         let pool = Arc::new(ArrayQueue::new(CPU_POOL_CAPACITY));
@@ -387,6 +391,7 @@ impl Publisher {
             );
         }
         Ok(Self {
+            shared_mode: Arc::new(mode.clone()),
             mode,
             metrics,
             proxy,
@@ -394,6 +399,7 @@ impl Publisher {
             sequence: AtomicU64::new(0),
             pool,
             mailbox,
+            record,
         })
     }
 
@@ -415,7 +421,7 @@ impl Publisher {
         let copy_start = Instant::now();
         for (index, ((plane, buffer), (row_bytes, rows))) in sample
             .planes
-            .into_iter()
+            .iter()
             .zip(&mut buffers)
             .zip(sizes)
             .enumerate()
@@ -440,6 +446,17 @@ impl Publisher {
                 planes: buffers,
                 pool: Arc::clone(&self.pool),
             },
+        });
+        // The preview has its frame: the recording's copy adds no delay to it.
+        self.record.send(&self.shared_mode, sample.arrival, |data| {
+            data.clear();
+            for (plane, (row_bytes, rows)) in sample.planes.iter().zip(sizes) {
+                if let Some(plane) = plane.as_ref().filter(|_| rows > 0) {
+                    let start = data.len();
+                    data.resize(start + row_bytes * rows, 0);
+                    plane.copy_to(&mut data[start..], row_bytes, rows);
+                }
+            }
         });
         Ok(())
     }
@@ -471,6 +488,11 @@ impl Publisher {
             color: None,
             source_strides: [0; 2],
             pixels: frame,
+        });
+        // The encoder thread decodes its own copy.
+        self.record.send(&self.shared_mode, arrival, |data| {
+            data.clear();
+            data.extend_from_slice(bytes);
         });
     }
 

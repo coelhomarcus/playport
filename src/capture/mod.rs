@@ -70,6 +70,8 @@ pub struct Context {
     pub generation: u64,
     pub preview_p010: bool,
     pub hdr_input: Option<HdrTransfer>,
+    /// Where recording and replay take their frames.
+    pub record: Arc<crate::record::VideoTap>,
 }
 
 impl Context {
@@ -84,6 +86,7 @@ impl Context {
             self.proxy.clone(),
             self.generation,
             self.mailbox.clone(),
+            self.record.clone(),
         )
     }
 

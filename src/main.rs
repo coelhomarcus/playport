@@ -42,6 +42,7 @@ mod picture;
 mod present;
 mod preview_pointer;
 mod profiles;
+mod record;
 mod resample;
 mod setup;
 mod signal;
@@ -103,6 +104,10 @@ enum Event {
     /// The `.cube` file picked for the color LUT filter, already read once
     /// to check it.
     LutFile(Result<Option<PathBuf>, String>),
+    /// A saved replay or recording, or a problem with them.
+    Record(record::Notice),
+    /// The folder picked for replays and recordings, if any.
+    RecordFolder(Result<Option<PathBuf>, String>),
     /// The title bar's close button was clicked.
     Close,
 }
@@ -134,6 +139,7 @@ enum Command {
         filters: Box<filter::Filters>,
         picture: picture::Picture,
         audio: Option<audio::Options>,
+        record: Box<record::Cli>,
     },
     Help,
 }
@@ -144,6 +150,12 @@ const HELP: &str = "PlayPort — video diagnostics
   playport --list-audio
   playport --capture <device> <mode> [--preview-p010|--capture-hdr pq|hlg] [--seconds N] [--report file] [--hide-controls] [--crt arcade|tube|pvm] [--crt-signal rgb|s-video|composite] [--crt-scan] [--lcd gb|pocket|gbc|gba|lcd] [--lut preset|file.cube] [--art cartoon|posterize|palette|dither|mono] [--sharpen 0-100] [--resample nearest|bilinear|bicubic|lanczos|xbrz|scalefx|fsr]
   playport --synthetic [nv12|yuy2|uyvy|mjpeg|p010|hdr-pq|hdr-hlg|signal|reconnect] [--seconds N] [--report file] [--hide-controls] [--crt arcade|tube|pvm] [--crt-signal rgb|s-video|composite] [--crt-scan] [--lcd gb|pocket|gbc|gba|lcd] [--lut preset|file.cube] [--art cartoon|posterize|palette|dither|mono] [--sharpen 0-100] [--resample nearest|bilinear|bicubic|lanczos|xbrz|scalefx|fsr]
+
+Replay and recording
+  --record records from the first picture until PlayPort closes
+  --save-replay keeps a replay and saves it when PlayPort closes
+  --record-folder DIR saves there for this run
+  F9 saves the replay · F8 starts or stops recording
 
 Optional preview audio
   --audio-input ID|default --audio-output ID|default
@@ -237,8 +249,16 @@ fn parse_args() -> Result<Command> {
     let mut audio_exercise = false;
     let mut audio_bypass = false;
     let mut audio_delay = None;
+    let mut record = record::Cli::default();
     while let Some(option) = args.next() {
         match option.as_str() {
+            "--record" => record.record = true,
+            "--save-replay" => record.save_replay = true,
+            "--record-folder" => {
+                record.folder = Some(PathBuf::from(
+                    args.next().context("missing recording folder")?,
+                ));
+            }
             "--seconds" => {
                 let seconds: u32 = args.next().context("missing number of seconds")?.parse()?;
                 ensure!(seconds > 0, "duration must be positive");
@@ -458,6 +478,7 @@ fn parse_args() -> Result<Command> {
         filters: Box::new(filters),
         picture,
         audio,
+        record: Box::new(record),
     })
 }
 
@@ -499,6 +520,8 @@ struct App {
     active_profile: Option<setup::Profile>,
     profile_status: Option<String>,
     proxy: EventLoopProxy<Event>,
+    /// Instant replay and recording.
+    recorder: record::Recorder,
     mailbox: Arc<ArrayQueue<Frame>>,
     metrics: Arc<Metrics>,
     stop: Arc<AtomicBool>,
@@ -715,6 +738,134 @@ impl App {
         }
     }
 
+    /// Shows the folder dialog for replays and recordings, on its own thread.
+    fn ask_for_folder(&mut self) {
+        let Some(owner) = self
+            .presenter
+            .as_ref()
+            .and_then(|presenter| splash::hwnd(&presenter.window))
+        else {
+            return;
+        };
+        if std::mem::replace(&mut self.file_dialog_open, true) {
+            return;
+        }
+        let title = self.language.text(
+            "Folder for replays and recordings",
+            "Pasta para replays e gravações",
+        );
+        let owner = owner.0 as isize;
+        let proxy = self.proxy.clone();
+        let spawned = thread::Builder::new()
+            .name("folder dialog".into())
+            .spawn(move || {
+                let picked =
+                    record::page::choose_folder(owner, title).map_err(|error| format!("{error:#}"));
+                let _ = proxy.send_event(Event::RecordFolder(picked));
+            });
+        if spawned.is_err() {
+            self.file_dialog_open = false;
+        }
+    }
+
+    /// Shows a notice over the preview for a few seconds.
+    fn notify(&mut self, title: &str, detail: Option<String>, ok: bool) {
+        self.toast = Some(Toast {
+            title: title.to_owned(),
+            detail,
+            ok,
+            until: Instant::now()
+                + if ok {
+                    Duration::from_millis(2500)
+                } else {
+                    Duration::from_secs(4)
+                },
+        });
+        self.ui_dirty = true;
+    }
+
+    /// Says why a replay or recording could not start.
+    fn refuse(&mut self, refusal: record::Refusal) {
+        let lang = self.language;
+        let (title, detail) = match refusal {
+            record::Refusal::ReplayOff => (
+                lang.text(
+                    "Instant replay is off",
+                    "O replay instantâneo está desligado",
+                ),
+                lang.text(
+                    "Turn it on in Recording on the home screen",
+                    "Ligue em Gravação na tela inicial",
+                ),
+            ),
+            record::Refusal::NoPicture => (
+                lang.text("No picture to record", "Sem imagem para gravar"),
+                lang.text(
+                    "Recording starts once the preview shows video",
+                    "A gravação começa quando a prévia mostra vídeo",
+                ),
+            ),
+            record::Refusal::Hdr => (
+                lang.text(
+                    "HDR input can't be recorded yet",
+                    "Ainda não é possível gravar entrada HDR",
+                ),
+                lang.text(
+                    "Choose an SDR mode to record",
+                    "Escolha um modo SDR para gravar",
+                ),
+            ),
+            record::Refusal::NotReady => (
+                lang.text(
+                    "The replay isn't ready yet",
+                    "O replay ainda não está pronto",
+                ),
+                lang.text("Try again in a moment", "Tente de novo em instantes"),
+            ),
+        };
+        self.notify(title, Some(detail.to_owned()), false);
+    }
+
+    /// Shows what happened to a replay or recording.
+    fn record_notice(&mut self, notice: record::Notice) {
+        let lang = self.language;
+        let (saved, title_ok, title_failed) = match notice {
+            record::Notice::ReplaySaved(saved) => (
+                saved,
+                lang.text("Replay saved", "Replay salvo"),
+                lang.text(
+                    "Couldn't save the replay",
+                    "Não foi possível salvar o replay",
+                ),
+            ),
+            record::Notice::RecordingSaved(saved) => (
+                saved,
+                lang.text("Recording saved", "Gravação salva"),
+                lang.text(
+                    "Couldn't save the recording",
+                    "Não foi possível salvar a gravação",
+                ),
+            ),
+            record::Notice::Problem(problem) => {
+                diagnostics::event("record", format_args!("{problem}"));
+                eprintln!("Recording: {problem}");
+                let title = lang.text("Replay and recording stopped", "Replay e gravação pararam");
+                self.notify(title, Some(problem), false);
+                return;
+            }
+        };
+        match saved {
+            Ok(path) => {
+                diagnostics::event("record", format_args!("Saved {}", path.display()));
+                self.notify(title_ok, Some(display_path(&path)), true);
+            }
+            Err(error) => {
+                eprintln!("{title_failed}: {error}");
+                self.notify(title_failed, Some(error), false);
+            }
+        }
+    }
+
     /// Turns on the color LUT filter with the `.cube` file the dialog
     /// returned, or says why it could not be used.
     fn finish_lut(&mut self, picked: Result<Option<PathBuf>, String>) {
@@ -873,6 +1024,15 @@ impl App {
     }
 
     fn redraw(&mut self) -> Result<()> {
+        if let Some(setup) = &mut self.setup {
+            let page = &mut setup.recording;
+            page.settings.clone_from(&self.recorder.settings);
+            page.encoder = self.recorder.encoder();
+            page.held = self.recorder.replay_held();
+            page.recording = self.recorder.recording().is_some();
+        }
+        let recording = self.recorder.recording().map(|started| started.elapsed());
+        let mut choose_folder = false;
         let previous_language = self.language;
         let previous_theme = theme::current();
         let was_logging = diagnostics::enabled();
@@ -932,8 +1092,16 @@ impl App {
                     .map(|toast| (toast.title.as_str(), toast.detail.as_deref(), toast.ok)),
                 overlay_enabled: self.preview_menu_enabled,
                 session_time: self.opened.elapsed(),
+                recording,
             },
         )?;
+        if let Some(setup) = &mut self.setup {
+            if setup.recording.settings != self.recorder.settings {
+                self.recorder.settings.clone_from(&setup.recording.settings);
+                self.ui_dirty = true;
+            }
+            choose_folder = std::mem::take(&mut setup.recording.choose_folder);
+        }
         if was_menu_open != self.menu_open {
             self.pointer.reset(Instant::now());
             self.ui_dirty = true;
@@ -988,6 +1156,9 @@ impl App {
         }
         if std::mem::take(&mut self.lut_import) {
             self.ask_for_lut();
+        }
+        if choose_folder {
+            self.ask_for_folder();
         }
         if self.filters != previous_filters {
             let filters = self.filters.clone();
@@ -1077,6 +1248,7 @@ impl App {
             generation: self.video_generation,
             preview_p010: self.preview_p010,
             hdr_input: self.display_output.hdr_input(),
+            record: self.recorder.tap(),
         };
         let source = self.source;
         self.worker = Some(thread::Builder::new().name("video capture".into()).spawn(
@@ -1570,6 +1742,7 @@ impl App {
             video::CPU_POOL_CAPACITY
         ));
         report.push_str(&self.metrics.report(elapsed));
+        report.push_str(&self.recorder.report());
         for (elapsed, state) in &self.video_signal_marks {
             report.push_str(&format!(
                 "video_signal_event_s={:.3} state={state:?}\n",
@@ -1688,6 +1861,16 @@ impl ApplicationHandler<Event> for App {
             Event::Close => event_loop.exit(),
             Event::ProfileFile(request, picked) => self.finish_file(request, picked),
             Event::LutFile(picked) => self.finish_lut(picked),
+            Event::Record(notice) => self.record_notice(notice),
+            Event::RecordFolder(picked) => {
+                self.file_dialog_open = false;
+                match picked {
+                    Ok(Some(folder)) => self.recorder.settings.folder = Some(folder),
+                    Ok(None) => {}
+                    Err(error) => eprintln!("Folder dialog failed: {error}"),
+                }
+                self.ui_dirty = true;
+            }
             Event::DevicesChanged => {
                 // One device brings several interfaces, and its driver may
                 // still be starting, so wait for the burst to settle.
@@ -1908,6 +2091,29 @@ impl ApplicationHandler<Event> for App {
                         presenter.window.request_redraw();
                         return;
                     }
+                    Key::Named(NamedKey::F9) if self.setup.is_none() => {
+                        let result = self.recorder.save_replay();
+                        if let Err(refusal) = result {
+                            self.refuse(refusal);
+                        }
+                        return;
+                    }
+                    Key::Named(NamedKey::F8) if self.setup.is_none() => {
+                        match self.recorder.toggle_recording() {
+                            Ok(true) => {
+                                let lang = self.language;
+                                self.notify(
+                                    lang.text("Recording started", "Gravação iniciada"),
+                                    Some(lang.text("F8 stops it", "F8 para parar").to_owned()),
+                                    true,
+                                );
+                            }
+                            Ok(false) => {}
+                            Err(refusal) => self.refuse(refusal),
+                        }
+                        self.ui_dirty = true;
+                        return;
+                    }
                     Key::Character("o" | "O") => {
                         if let Some(audio) = &self.audio {
                             audio.switch_output();
@@ -2031,6 +2237,10 @@ impl ApplicationHandler<Event> for App {
                 next_wake = Some(next_wake.map_or(at, |wake| wake.min(at)));
             }
         }
+        self.recorder.update(self.mode.as_ref());
+        if let Some(at) = self.recorder.wake_at() {
+            next_wake = Some(next_wake.map_or(at, |wake| wake.min(at)));
+        }
         if let Some(toast) = &self.toast {
             if toast.until <= now {
                 self.toast = None;
@@ -2088,6 +2298,9 @@ impl ApplicationHandler<Event> for App {
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        // A recording in progress is finished and written before PlayPort
+        // closes.
+        self.recorder.shutdown();
         self.save_layout();
         self.save_profiles();
         self.awake.set(false);
@@ -2226,6 +2439,7 @@ fn run() -> Result<()> {
         picture,
         requested_audio,
         setup_force,
+        record_cli,
     ) = match parse_args()? {
         Command::Help => {
             outln!("{HELP}");
@@ -2244,6 +2458,7 @@ fn run() -> Result<()> {
             picture::Picture::default(),
             None,
             Some((force, path)),
+            record::Cli::default(),
         ),
         Command::Preview {
             source,
@@ -2255,6 +2470,7 @@ fn run() -> Result<()> {
             filters,
             picture,
             audio,
+            record,
         } => (
             source,
             preview_p010,
@@ -2266,6 +2482,7 @@ fn run() -> Result<()> {
             picture,
             audio,
             None,
+            *record,
         ),
     };
     diagnostics::event("application", format_args!("Opening source={source:?}"));
@@ -2330,6 +2547,13 @@ fn run() -> Result<()> {
         profile_status: None,
         duration,
         proxy: event_loop.create_proxy(),
+        recorder: record::Recorder::new(
+            setup::Profile::path()
+                .ok()
+                .map(|path| path.with_file_name("recording.json")),
+            event_loop.create_proxy(),
+            record_cli,
+        ),
         mailbox: Arc::new(ArrayQueue::new(1)),
         metrics: Arc::default(),
         stop: Arc::default(),

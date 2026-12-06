@@ -628,6 +628,7 @@ fn preview_controls_fit_inside_the_window_with_and_without_audio() {
             screenshot: &mut screenshot,
             lut_import: &mut false,
             toast: None,
+            recording: None,
             overlay_enabled: true,
             session_time: std::time::Duration::from_secs(754),
         };
@@ -702,6 +703,7 @@ fn tool_windows_resize_from_their_edges_and_keep_the_size_when_pinned() {
         screenshot: &mut screenshot,
         lut_import: &mut false,
         toast: None,
+        recording: None,
         overlay_enabled: true,
         session_time: Duration::ZERO,
     };
@@ -1088,6 +1090,7 @@ fn a_dropped_window_snaps_beside_another() {
         screenshot: &mut screenshot,
         lut_import: &mut false,
         toast: None,
+        recording: None,
         overlay_enabled: true,
         session_time: Duration::ZERO,
     };

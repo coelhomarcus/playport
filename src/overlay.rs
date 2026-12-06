@@ -1325,6 +1325,53 @@ pub fn toast(ctx: &egui::Context, title: &str, detail: Option<&str>, ok: bool) {
         });
 }
 
+/// The recording indicator in the preview's top-left corner: a red dot that
+/// pulses and the time recorded so far. `top` clears the title bar.
+pub fn recording_badge(
+    ctx: &egui::Context,
+    elapsed: std::time::Duration,
+    top: f32,
+    lang: crate::i18n::Language,
+) {
+    const RED: Color32 = Color32::from_rgb(232, 64, 64);
+    let area = ctx.content_rect();
+    let seconds = elapsed.as_secs();
+    let time = if seconds >= 3600 {
+        format!(
+            "{}:{:02}:{:02}",
+            seconds / 3600,
+            seconds / 60 % 60,
+            seconds % 60
+        )
+    } else {
+        format!("{:02}:{:02}", seconds / 60, seconds % 60)
+    };
+    let label = format!("{} {time}", lang.text("REC", "GRAV"));
+    // Redraw at each second and for the pulse.
+    ctx.request_repaint_after(std::time::Duration::from_millis(250));
+    let lit = elapsed.subsec_millis() < 750;
+    egui::Area::new(Id::unique("recording badge"))
+        .order(egui::Order::Foreground)
+        .interactable(false)
+        .fixed_pos(pos2(area.left() + 14.0, area.top() + top + 12.0))
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(BG.gamma_multiply(0.85))
+                .stroke(Stroke::new(1.0, ROW_LINE))
+                .corner_radius(CornerRadius::same(RADIUS))
+                .inner_margin(Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
+                    ui.horizontal(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+                        let color = if lit { RED } else { RED.gamma_multiply(0.35) };
+                        ui.painter().circle_filled(rect.center(), 5.0, color);
+                        ui.label(text(label, 13.0, 650.0).color(TEXT));
+                    });
+                });
+        });
+}
+
 /// A bar graph of frame intervals in milliseconds, newest on the right, with
 /// a line at the expected interval. Late frames are drawn in the warning color.
 pub fn frame_graph(

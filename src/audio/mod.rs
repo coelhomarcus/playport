@@ -47,7 +47,7 @@ impl Endpoint {
         }
     }
 
-    fn resolve(&self, input: bool) -> Result<Device> {
+    pub(crate) fn resolve(&self, input: bool) -> Result<Device> {
         let host = cpal::default_host();
         match self {
             Self::Default if input => host.default_input_device(),
@@ -761,6 +761,7 @@ where
     f64: FromSample<T>,
 {
     let errors = on_error(input.stats.clone());
+    let (rate, channels) = (config.sample_rate, config.channels);
     Ok(device.build_input_stream(
         config,
         move |samples: &[T], info| {
@@ -777,6 +778,8 @@ where
                 .input_clock_age
                 .record(time.callback.saturating_duration_since(time.capture));
             input.capture(samples);
+            // Recordings take the game audio too, whatever the volume.
+            crate::record::GAME_AUDIO.push(samples, rate, channels);
         },
         errors,
         Some(OPEN_TIMEOUT),

@@ -179,6 +179,8 @@ pub struct Controls<'a> {
     pub lut_import: &'a mut bool,
     /// A notice over the picture: title, detail and whether it is good news.
     pub toast: Option<(&'a str, Option<&'a str>, bool)>,
+    /// How long the recording in progress has run.
+    pub recording: Option<Duration>,
     /// Whether the pause overlay exists in this window (it is off for HDR).
     pub overlay_enabled: bool,
     /// How long the app has been open, shown in the pause overlay.
@@ -2159,6 +2161,14 @@ impl Presenter {
             }
             if let Some((title, detail, ok)) = controls.toast.filter(|_| !showing_setup) {
                 crate::overlay::toast(ui.ctx(), title, detail, ok);
+            }
+            if let Some(elapsed) = controls.recording.filter(|_| !showing_setup) {
+                let top = if title_bar {
+                    crate::titlebar::HEIGHT * chrome_scale
+                } else {
+                    0.0
+                };
+                crate::overlay::recording_badge(ui.ctx(), elapsed, top, *controls.language);
             }
             if title_bar {
                 close = crate::titlebar::bar(ui.ctx(), &self.window, "PlayPort", chrome_scale);
