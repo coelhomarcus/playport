@@ -80,14 +80,29 @@ With audio running, the report includes both native rates, clock drift and corre
 
 ## Windows x64 package
 
-On Windows with the Windows SDK, the MSVC build tools, and Python 3 installed, build the portable executable.
+On Windows with the Windows SDK, the MSVC build tools, and Python 3 installed, build the executable.
 
 ```powershell
 rustup target add x86_64-pc-windows-msvc
 python packaging/windows/package.py
 ```
 
-Open `target/dist/playport-v<version>-windows-x64.exe` directly. Double-clicking opens the preview configuration window. The unsigned executable targets Windows 11 x64 with D3D12 and Media Foundation. Install the Microsoft x64 redistributable if the MSVC runtime is missing. [Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
+Open `target/dist/playport-v<version>-windows-x64.exe` directly. Double-clicking opens the preview configuration window. The unsigned executable targets Windows 11 x64 with D3D12 and Media Foundation. `.cargo/config.toml` links the MSVC runtime statically, so it needs no Visual C++ Redistributable.
+
+### Installer and updates
+
+Releases ship a [Velopack](https://velopack.io) installer. It installs per user in `%LOCALAPPDATA%\PlayPort.App`, without administrator rights, and adds Start menu and desktop shortcuts and an entry in **Installed apps**. The install folder is kept apart from `%LOCALAPPDATA%\PlayPort`, where profiles and settings live, because uninstalling removes the install folder. `src/update.rs` checks the GitHub Releases feed, downloads full or delta packages in the background, and installs them when PlayPort exits.
+
+To build the installer locally, install the .NET 8 SDK and `vpk` at the version of the `velopack` crate in `Cargo.toml`, then pass `--installer`:
+
+```powershell
+dotnet tool install -g vpk --version 1.2.161
+python packaging/windows/package.py --installer
+```
+
+`target/dist/velopack` then holds `PlayPort.App-win-Setup.exe`, the self-updating `PlayPort.App-win-Portable.zip`, the update packages and the `releases.win.json` feed. Fetch the latest release into that folder first with `vpk download github --repoUrl https://github.com/coelhomarcus/playport --outputDir target/dist/velopack` to also build a delta package. Keep `velopack` and `vpk` on the same version when updating either.
+
+The installer and the executable are unsigned. Windows SmartScreen warns on the first download of the installer until it gains reputation: choose **More info**, then **Run anyway**. Updates are downloaded by PlayPort itself, not by a browser, so they install without that warning. Each package is checked against the SHA-256 in the feed served from GitHub over HTTPS.
 
 Run this command from the download folder to check synthetic YUY2 and save a report. Replace `<version>` with the version in the filename. `-Wait` keeps PowerShell waiting for the graphical process to exit.
 
@@ -97,7 +112,7 @@ Start-Process -FilePath '.\playport-v<version>-windows-x64.exe' -ArgumentList '-
 
 ## Releases
 
-The **Build and release** workflow validates the version, checks formatting, runs the tests on Windows, builds the portable executable, and uploads it as a CI artifact. Push an annotated tag matching the package version to publish the Windows executable and `SHA256SUMS`. The tag annotation supplies the release notes. Use Conventional Commits in English.
+The **Build and release** workflow validates the version, checks formatting, runs the tests on Windows, builds the executable and the installer, installs, runs and uninstalls it, and uploads both as CI artifacts. Push an annotated tag matching the package version to publish a release: the workflow builds delta packages against the previous release, and `vpk upload github` publishes the installer, the portable zip, the update packages and the `releases.win.json` feed that installed copies read. The tag annotation supplies the release notes, embedded in the update package too, and `SHA256SUMS` covers the new files. Use Conventional Commits in English.
 
 ## Plans and research
 

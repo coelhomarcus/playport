@@ -28,11 +28,12 @@ PlayPort is an open-source player for capture cards. It shows a console, or any 
 
 ## ⚡ Installation
 
-1. Download the portable executable from [Releases](https://github.com/coelhomarcus/playport/releases).
-2. Run `playport-v<version>-windows-x64.exe` directly. There is nothing to install.
-3. Connect the capture card, choose the device and its mode on the home screen, and click **Open preview**. Add a profile for each console on the **Profiles** page.
+1. Download `PlayPort.App-win-Setup.exe` from the [latest release](https://github.com/coelhomarcus/playport/releases/latest) and run it. It installs for your user only, without administrator rights, and opens PlayPort.
+2. Connect the capture card, choose the device and its mode on the home screen, and click **Open preview**. Add a profile for each console on the **Profiles** page.
 
-The executable targets Windows 11 x64, is unsigned, and needs the [Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist) if the MSVC runtime is missing.
+PlayPort updates itself: it downloads a new version in the background and installs it when you close the app. Turn this off on the **Settings** page. Prefer no installer? `PlayPort.App-win-Portable.zip` runs from any folder and updates itself too.
+
+PlayPort targets Windows 11 x64 and is not code-signed, so on the first download Windows SmartScreen may say it protected your PC: choose **More info**, then **Run anyway**. Updates install without that warning. Profiles and settings stay in `%LOCALAPPDATA%\PlayPort`, through updates and uninstalls.
 
 ## 🎮 Usage
 

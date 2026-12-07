@@ -527,10 +527,16 @@ impl Setup {
             self.start = selection;
         }
 
+        crate::update::poll(root.ctx());
         let mut switch_language = false;
         home::body(root, layout.body, |ui| {
             if let Some(message) = &self.message {
                 home::notice(ui, &lang.status(message), true);
+            }
+            if self.page != SetupPage::Settings
+                && let Some(ready) = crate::update::ready_notice(lang)
+            {
+                home::notice(ui, &ready, false);
             }
             match self.page {
                 SetupPage::Profiles => self.draw_profiles(ui, lang),
@@ -914,6 +920,7 @@ fn home_settings(ui: &mut egui::Ui, lang: Language) -> bool {
             switch = index != current;
         }
     });
+    crate::update::home(ui, lang);
     switch
 }
 

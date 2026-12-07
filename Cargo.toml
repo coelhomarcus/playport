@@ -31,6 +31,7 @@ windows = { version = "=0.62.2", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 windows-core = "=0.62.2"
+velopack = "=1.2.161"
 
 # Debug builds run the app's own code with light optimization and every
 # dependency fully optimized: unoptimized MJPEG decoding and resampling are too

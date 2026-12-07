@@ -1,0 +1,5 @@
+# Link the MSVC runtime into the executable, so PlayPort runs on a Windows
+# without the Visual C++ Redistributable and the installer needs no
+# prerequisites.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

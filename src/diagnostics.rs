@@ -127,8 +127,8 @@ pub fn home(ui: &mut egui::Ui, lang: crate::i18n::Language, on_off: [&str; 2]) {
                 "diagnostics",
                 lang.text("Record diagnostics log", "Gravar registro de diagnóstico"),
                 Some(lang.text(
-                    "Writes a log beside the executable to attach to a bug report.",
-                    "Grava um registro ao lado do executável para anexar a um relato de problema.",
+                    "Writes a log to the logs folder in PlayPort's data to attach to a bug report.",
+                    "Grava um registro na pasta logs dos dados do PlayPort para anexar a um relato de problema.",
                 )),
                 &mut requested,
                 on_off,
@@ -196,7 +196,7 @@ impl Log {
         let clock = SystemTime::now().duration_since(UNIX_EPOCH)?;
         let pid = std::process::id();
         let filename = format!("playport-{}-{pid}.log", clock.as_nanos());
-        let (path, mut file, fallback) = open(&filename)?;
+        let (path, mut file) = open(&filename)?;
         writeln!(
             file,
             "PlayPort {} diagnostics | os={} arch={} pid={pid} started_unix_ms={unix_ms}",
@@ -205,12 +205,6 @@ impl Log {
             std::env::consts::ARCH,
             unix_ms = clock.as_millis(),
         )?;
-        if let Some(reason) = fallback {
-            writeln!(
-                file,
-                "Using the user data directory for diagnostics: {reason:#}"
-            )?;
-        }
         let (sender, receiver) = mpsc::sync_channel::<String>(256);
         let dropped = Arc::new(AtomicU64::new(0));
         let dropped_at_exit = Arc::clone(&dropped);
@@ -246,26 +240,21 @@ impl Log {
     }
 }
 
-fn open(filename: &str) -> Result<(PathBuf, File, Option<anyhow::Error>)> {
-    let beside_executable = || {
-        let executable = std::env::current_exe()?;
-        let directory = executable
-            .parent()
-            .context("executable has no parent directory")?;
-        create(directory, filename)
-    };
-    match beside_executable() {
-        Ok((path, file)) => Ok((path, file, None)),
-        Err(error) => {
-            let (path, file) = (|| {
-                let profile = crate::setup::Profile::path()?;
-                let directory = profile.parent().context("profile has no parent directory")?;
-                fs::create_dir_all(directory)?;
-                create(directory, filename)
-            })().with_context(|| format!("could not create the log beside the executable ({error:#}) or in the user data directory"))?;
-            Ok((path, file, Some(error)))
-        }
-    }
+/// The folder for session logs, beside the profile in the user data
+/// directory, so it survives updates that replace the installed program.
+pub fn log_directory() -> Result<PathBuf> {
+    let profile = crate::setup::Profile::path()?;
+    Ok(profile
+        .parent()
+        .context("profile has no parent directory")?
+        .join("logs"))
+}
+
+fn open(filename: &str) -> Result<(PathBuf, File)> {
+    let directory = log_directory()?;
+    fs::create_dir_all(&directory)
+        .with_context(|| format!("create log folder {}", directory.display()))?;
+    create(&directory, filename)
 }
 
 fn create(directory: &Path, filename: &str) -> Result<(PathBuf, File)> {

@@ -67,8 +67,42 @@ jobs:
         # Direct3D's compiler. WARP can crash when several tests create
         # devices at once, so they run in turn.
         run: cargo test --locked --target x86_64-pc-windows-msvc -- --include-ignored --test-threads=1
-      - name: Build the portable executable
-        run: python packaging/windows/package.py
+      - name: Install vpk
+        run: |
+          dotnet tool install -g vpk --version 1.2.161
+          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $env:USERPROFILE '.dotnet	ools')
+      - name: Write the release notes
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq '.object | [.type, .sha] | @tsv')
+          read -r kind sha <<< "$ref"
+          if [[ "$kind" == tag ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq .message > target/release-notes.md
+          else
+            gh api "repos/$GITHUB_REPOSITORY/git/commits/$sha" --jq .message > target/release-notes.md
+          fi
+      - name: Fetch the previous release for delta updates
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          vpk download github --repoUrl "https://github.com/${env:GITHUB_REPOSITORY}" --token $env:GH_TOKEN --channel win --outputDir target/dist/velopack
+          if ($LASTEXITCODE -ne 0) {
+            Write-Output 'No earlier Velopack release: packing without delta updates.'
+          }
+          exit 0
+      - name: Build the executable and the installer
+        shell: bash
+        run: |
+          notes=()
+          if [[ -f target/release-notes.md ]]; then
+            notes=(--release-notes target/release-notes.md)
+          fi
+          python packaging/windows/package.py --installer "${notes[@]}"
       - name: Smoke-test the packaged executable
         shell: pwsh
         env:
@@ -86,9 +120,9 @@ jobs:
           if ($process.ExitCode -ne 0 -or !(Select-String -Path $stdout -Pattern '--list-audio' -Quiet)) {
             throw 'The packaged executable did not print its help text.'
           }
-          $logs = @(Get-ChildItem -LiteralPath (Split-Path $executable) -Filter "playport-*-$($process.Id).log")
           $settings = Join-Path $env:LOCALAPPDATA PlayPort
-          if ($logs.Count -ne 0 -or (Test-Path -LiteralPath $settings)) {
+          $logFolder = Join-Path $settings logs
+          if (Test-Path -LiteralPath $settings) {
             throw 'The packaged executable wrote diagnostics before the user enabled logging.'
           }
           Write-Output 'Verified diagnostics are off by default.'
@@ -98,9 +132,9 @@ jobs:
           if ($process.ExitCode -ne 0) {
             throw 'The packaged executable failed with diagnostics enabled.'
           }
-          $logs = @(Get-ChildItem -LiteralPath (Split-Path $executable) -Filter "playport-*-$($process.Id).log")
+          $logs = @(Get-ChildItem -LiteralPath $logFolder -Filter "playport-*-$($process.Id).log")
           if ($logs.Count -ne 1) {
-            throw 'The packaged executable did not create a session log beside itself.'
+            throw 'The packaged executable did not create a session log in the logs folder.'
           }
           $log = Get-Content -LiteralPath $logs[0].FullName -Raw
           if ($log -notmatch "PlayPort $([regex]::Escape($env:PACKAGE_VERSION)) diagnostics" -or
@@ -108,10 +142,10 @@ jobs:
               $log -notmatch 'Diagnostics closed \| dropped_entries=0') {
             throw "The session log is incomplete.`n$log"
           }
-          Write-Output "Verified $($logs[0].Name) beside the executable."
+          Write-Output "Verified $($logs[0].Name) in the logs folder."
           Set-Content -Path (Join-Path $settings diagnostics.json) -Value '{"enabled":false}'
           $process = Start-Process -FilePath $executable -WorkingDirectory $env:RUNNER_TEMP -ArgumentList '--help' -Wait -PassThru -RedirectStandardOutput $stdout
-          $logs = @(Get-ChildItem -LiteralPath (Split-Path $executable) -Filter "playport-*-$($process.Id).log")
+          $logs = @(Get-ChildItem -LiteralPath $logFolder -Filter "playport-*-$($process.Id).log")
           if ($process.ExitCode -ne 0 -or $logs.Count -ne 0) {
             throw 'The packaged executable did not honor the saved diagnostics opt-out.'
           }
@@ -122,11 +156,58 @@ jobs:
             throw "The packaged executable could not show a preview.`n$(Get-Content -LiteralPath $stderr -Raw)"
           }
           Write-Output 'Verified a synthetic preview opens and closes cleanly.'
+      - name: Install, run and uninstall with the installer
+        shell: pwsh
+        run: |
+          $dist = (Resolve-Path target/dist/velopack).ProviderPath
+          Get-ChildItem -LiteralPath $dist | Format-Table Name, Length -AutoSize | Out-String | Write-Output
+          $setup = @(Get-ChildItem -LiteralPath $dist -Filter '*-Setup.exe')
+          if ($setup.Count -ne 1) {
+            throw 'vpk did not write one installer.'
+          }
+          # Profiles live apart from the install folder and must survive an uninstall.
+          $data = Join-Path $env:LOCALAPPDATA PlayPort
+          New-Item -ItemType Directory -Force -Path $data | Out-Null
+          $sentinel = Join-Path $data 'ci-sentinel.json'
+          Set-Content -Path $sentinel -Value '{}'
+          $process = Start-Process -FilePath $setup[0].FullName -ArgumentList '--silent' -Wait -PassThru
+          if ($process.ExitCode -ne 0) {
+            throw "The installer failed with exit code $($process.ExitCode)."
+          }
+          $root = Join-Path $env:LOCALAPPDATA 'PlayPort.App'
+          $installed = Join-Path $root 'current\playport.exe'
+          if (!(Test-Path -LiteralPath $installed)) {
+            throw "The installer did not put playport.exe in $root."
+          }
+          $stdout = Join-Path $env:RUNNER_TEMP playport-installed-help.txt
+          $process = Start-Process -FilePath $installed -ArgumentList '--help' -Wait -PassThru -RedirectStandardOutput $stdout
+          if ($process.ExitCode -ne 0 -or !(Select-String -Path $stdout -Pattern '--list-audio' -Quiet)) {
+            throw 'The installed executable did not print its help text.'
+          }
+          Write-Output "Verified the installed executable in $root."
+          $process = Start-Process -FilePath (Join-Path $root 'Update.exe') -ArgumentList '--silent', 'uninstall' -Wait -PassThru
+          if ($process.ExitCode -ne 0) {
+            throw "The uninstaller failed with exit code $($process.ExitCode)."
+          }
+          if (Test-Path -LiteralPath $installed) {
+            throw 'The uninstaller left playport.exe behind.'
+          }
+          if (!(Test-Path -LiteralPath $sentinel)) {
+            throw 'The uninstaller removed the user data folder.'
+          }
+          Remove-Item -LiteralPath $sentinel
+          Write-Output 'Verified the uninstaller keeps the user data folder.'
       - name: Upload the Windows executable
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: package-windows-x64
           path: target/dist/playport-v${{ needs.metadata.outputs.version }}-windows-x64.exe
+          if-no-files-found: error
+      - name: Upload the installer and update packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: velopack-windows-x64
+          path: target/dist/velopack/
           if-no-files-found: error
 
   release:
@@ -134,33 +215,42 @@ jobs:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: [metadata, windows]
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
-      - name: Download the Windows package
+      - name: Download the installer and update packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          pattern: package-*
-          path: packages
-          merge-multiple: true
-      - name: Prepare release assets
-        working-directory: packages
+          name: velopack-windows-x64
+          path: velopack
+      - name: Install vpk
         run: |
-          sha256sum "playport-$GITHUB_REF_NAME-windows-x64.exe" > SHA256SUMS
-      - name: Publish the release
+          dotnet tool install -g vpk --version 1.2.161
+          echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
+      - name: Publish the release with the update feed
+        # vpk creates the release from the tag and uploads the installer,
+        # the portable zip, the update packages and releases.win.json, which
+        # installed copies read to find updates.
         env:
           GH_TOKEN: ${{ github.token }}
-        working-directory: packages
+        run: |
+          vpk upload github --outputDir velopack --channel win \
+            --repoUrl "https://github.com/$GITHUB_REPOSITORY" --token "$GH_TOKEN" \
+            --publish --tag "$GITHUB_REF_NAME" --releaseName "PlayPort $GITHUB_REF_NAME"
+      - name: Add the release notes and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_VERSION: ${{ needs.metadata.outputs.version }}
+        working-directory: velopack
         run: |
           ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq '.object | [.type, .sha] | @tsv')
           read -r kind sha <<< "$ref"
           if [[ "$kind" == tag ]]; then
-            gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq .message > release-notes.md
+            gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq .message > ../release-notes.md
           else
-            gh api "repos/$GITHUB_REPOSITORY/git/commits/$sha" --jq .message > release-notes.md
+            gh api "repos/$GITHUB_REPOSITORY/git/commits/$sha" --jq .message > ../release-notes.md
           fi
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --latest --notes-file release-notes.md --title "PlayPort $GITHUB_REF_NAME" \
-            "playport-$GITHUB_REF_NAME-windows-x64.exe" \
-            SHA256SUMS
+          sha256sum -- *-Setup.exe *-Portable.zip *"-$PACKAGE_VERSION-"*.nupkg > ../SHA256SUMS
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --latest --notes-file ../release-notes.md
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" ../SHA256SUMS

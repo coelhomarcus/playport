@@ -51,6 +51,7 @@ mod splash;
 mod theme;
 mod titlebar;
 mod ui;
+mod update;
 mod video;
 
 use std::{
@@ -2536,9 +2537,11 @@ mod fatal_error {
 }
 
 fn main() -> Result<()> {
+    update::startup();
     attach_diagnostic_console();
     let _diagnostics = diagnostics::Session::start();
     let result = fatal_error::run_reporting(run);
+    update::finish();
     match &result {
         Ok(()) => diagnostics::event(
             "application",
@@ -2654,6 +2657,7 @@ fn run() -> Result<()> {
         keys::set(keys::Keymap::load(path));
     }
     let layout = layout::Layout::load();
+    update::connect(event_loop.create_proxy());
     let mut app = App {
         language,
         language_path,

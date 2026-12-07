@@ -85,10 +85,14 @@ The **Artistic** filter is an optional pack of stylized looks. **Style** chooses
 
 Press **Esc** to access **Volume** and **Mute** in the preview menu. **M** toggles mute. Volume ranges from 0 to 100% and affects audio monitored by PlayPort. Use `--audio-volume` and `--audio-muted` to set the initial values from the command line. In a profile preview, PlayPort saves the volume, mute and audio delay to the running profile a moment after they change.
 
+## Updates
+
+The installed PlayPort keeps itself up to date. When the home screen first opens, it asks the project's GitHub Releases for a newer version and downloads it in the background. A downloaded version installs when you close PlayPort, so it never interrupts a game, or right away with **Restart now** on the **Updates** card of the **Settings** page. Turn off **Check for updates** there to keep PlayPort from going online; **Check now** still checks on request. Updates replace only the program: profiles and settings in `%LOCALAPPDATA%\PlayPort` stay as they are, and uninstalling from **Installed apps** keeps them too. The portable zip updates itself the same way. A bare `playport.exe` built from source has no updater.
+
 ## Windows diagnostics logs
 
 PlayPort starts with file logging disabled. Turn on **Record diagnostics log** on the **Startup** page of the home screen. The setting takes effect immediately and is remembered across launches. Turning it off closes the current log and keeps the file on disk.
 
-PlayPort writes a `playport-<timestamp>-<pid>.log` beside the executable while logging is enabled. If that folder is unwritable, it uses `%LOCALAPPDATA%\PlayPort`. Use **Copy diagnostics log path** to find the log created most recently in the current run.
+PlayPort writes a `playport-<timestamp>-<pid>.log` to `%LOCALAPPDATA%\PlayPort\logs` while logging is enabled. Use **Copy log path** to find the log created most recently in the current run.
 
 When reporting a black preview, enable logging and reopen PlayPort. Reproduce the issue, leave the preview open for at least 10 seconds, then close the app and attach that session's log. The log includes the selected device and negotiated video mode, sampled Media Foundation callbacks and buffer layouts, rejected-frame reasons, signal changes, and rendering and audio diagnostics. It contains device names and technical metadata. PlayPort writes the log locally without recording video or audio.
