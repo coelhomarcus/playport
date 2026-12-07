@@ -821,10 +821,21 @@ impl Setup {
                 ui,
                 "mute",
                 lang.text("Mute", "Mudo"),
-                Some(lang.text(
-                    "Keeps the audio session open · M",
-                    "Mantém a sessão de áudio aberta · M",
-                )),
+                Some(&match crate::keys::shortcut(crate::keys::Action::Mute) {
+                    Some(key) => format!(
+                        "{} · {key}",
+                        lang.text(
+                            "Keeps the audio session open",
+                            "Mantém a sessão de áudio aberta"
+                        )
+                    ),
+                    None => lang
+                        .text(
+                            "Keeps the audio session open",
+                            "Mantém a sessão de áudio aberta",
+                        )
+                        .to_owned(),
+                }),
                 &mut profile.mix.muted,
                 on_off,
                 use_audio,

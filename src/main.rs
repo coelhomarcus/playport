@@ -158,13 +158,13 @@ Replay and recording
   --record records from the first picture until PlayPort closes
   --save-replay keeps a replay and saves it when PlayPort closes
   --record-folder DIR saves there for this run
-  F9 saves the replay · F8 starts or stops recording
+  By default, F9 saves the replay and F8 starts or stops recording
 
 Optional preview audio
   --audio-input ID|default --audio-output ID|default
   --audio-alternate ID|default --audio-volume 0..100 --audio-muted --audio-exercise
   --audio-bypass --audio-delay-ms N
-  M toggles mute · O switches outputs
+  By default, M toggles mute and O switches outputs
 
 --sdr-surface-10bit selects RGB10A2 sRGB output when available
 --hlg-to-pq converts an HLG source for a PQ surface
@@ -865,7 +865,22 @@ impl App {
                         let lang = self.language;
                         self.notify(
                             lang.text("Recording started", "Gravação iniciada"),
-                            Some(lang.text("F8 stops it", "F8 para parar").to_owned()),
+                            Some(
+                                match (keys::shortcut(keys::Action::ToggleRecording), lang) {
+                                    (Some(key), i18n::Language::English) => {
+                                        format!("{key} stops it")
+                                    }
+                                    (Some(key), i18n::Language::Portuguese) => {
+                                        format!("{key} para parar")
+                                    }
+                                    (None, _) => lang
+                                        .text(
+                                            "Stop it from the pause menu",
+                                            "Pare pelo menu de pausa",
+                                        )
+                                        .to_owned(),
+                                },
+                            ),
                             true,
                         );
                     }

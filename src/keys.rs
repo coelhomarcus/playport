@@ -363,6 +363,21 @@ pub fn set(keymap: Keymap) {
     state().keymap = Some(keymap);
 }
 
+/// The action's current shortcut as text, such as `F9`, if it has one.
+/// Text that names a shortcut reads it from here, so it follows the user's
+/// changes on the Shortcuts page.
+pub fn shortcut(action: Action) -> Option<String> {
+    current().get(action).map(Binding::text)
+}
+
+/// The action's current shortcut in parentheses after a space, such as
+/// ` (F9)`, or nothing when it has none.
+pub fn in_parens(action: Action) -> String {
+    shortcut(action)
+        .map(|text| format!(" ({text})"))
+        .unwrap_or_default()
+}
+
 /// The action listening for a key, if any. Shortcuts and Esc's menu toggle
 /// wait while one does.
 pub fn capturing() -> Option<Action> {

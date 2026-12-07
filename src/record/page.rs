@@ -2,7 +2,11 @@
 
 use std::time::Duration;
 
-use crate::{home, i18n::Language};
+use crate::{
+    home,
+    i18n::Language,
+    keys::{self, Action},
+};
 
 use super::{
     Folder, FrameRate, Quality, REPLAY_MAX_SECONDS, REPLAY_MIN_SECONDS, Settings, replay_memory,
@@ -77,10 +81,16 @@ pub fn draw(
                 ui,
                 "replay",
                 lang.text("Keep the last seconds", "Guardar os últimos segundos"),
-                Some(lang.text(
-                    "Encodes the game in the background while the preview shows, so F9 saves what just happened. Uses the graphics card's encoder and some memory.",
-                    "Codifica o jogo em segundo plano enquanto a prévia aparece, para o F9 salvar o que acabou de acontecer. Usa o codificador da placa de vídeo e um pouco de memória.",
-                )),
+                Some(&match lang {
+                    Language::English => format!(
+                        "Encodes the game in the background while the preview shows, so saving a replay{} keeps what just happened. Uses the graphics card's encoder and some memory.",
+                        keys::in_parens(Action::SaveReplay)
+                    ),
+                    Language::Portuguese => format!(
+                        "Codifica o jogo em segundo plano enquanto a prévia aparece, para que salvar o replay{} guarde o que acabou de acontecer. Usa o codificador da placa de vídeo e um pouco de memória.",
+                        keys::in_parens(Action::SaveReplay)
+                    ),
+                }),
                 &mut settings.replay,
                 on_off,
                 true,
@@ -295,41 +305,64 @@ pub fn draw(
                     Folder::Replay => (
                         "replay folder",
                         lang.text("Replays", "Replays"),
-                        lang.text(
-                            "Where F9 saves. By default, PlayPort in your Videos folder.",
-                            "Onde o F9 salva. Por padrão, PlayPort na sua pasta Vídeos.",
-                        ),
+                        match lang {
+                            Language::English => format!(
+                                "Where replays{} are saved. By default, PlayPort in your Videos folder.",
+                                keys::in_parens(Action::SaveReplay)
+                            ),
+                            Language::Portuguese => format!(
+                                "Onde os replays{} são salvos. Por padrão, PlayPort na sua pasta Vídeos.",
+                                keys::in_parens(Action::SaveReplay)
+                            ),
+                        },
                     ),
                     Folder::Recording => (
                         "recording folder",
                         lang.text("Recordings", "Gravações"),
-                        lang.text(
-                            "Where F8 saves. By default, PlayPort in your Videos folder.",
-                            "Onde o F8 salva. Por padrão, PlayPort na sua pasta Vídeos.",
-                        ),
+                        match lang {
+                            Language::English => format!(
+                                "Where recordings{} are saved. By default, PlayPort in your Videos folder.",
+                                keys::in_parens(Action::ToggleRecording)
+                            ),
+                            Language::Portuguese => format!(
+                                "Onde as gravações{} são salvas. Por padrão, PlayPort na sua pasta Vídeos.",
+                                keys::in_parens(Action::ToggleRecording)
+                            ),
+                        },
                     ),
                     Folder::Screenshot => (
                         "screenshot folder",
                         lang.text("Screenshots", "Prints"),
-                        lang.text(
-                            "Where F12 saves. By default, PlayPort in your Pictures folder.",
-                            "Onde o F12 salva. Por padrão, PlayPort na sua pasta Imagens.",
-                        ),
+                        match lang {
+                            Language::English => format!(
+                                "Where screenshots{} are saved. By default, PlayPort in your Pictures folder.",
+                                keys::in_parens(Action::Screenshot)
+                            ),
+                            Language::Portuguese => format!(
+                                "Onde os prints{} são salvos. Por padrão, PlayPort na sua pasta Imagens.",
+                                keys::in_parens(Action::Screenshot)
+                            ),
+                        },
                     ),
                 };
                 let folder = settings
                     .folder(kind)
                     .map(|folder| crate::display_path(&folder))
                     .unwrap_or_else(|_| lang.text("Unavailable", "Indisponível").to_owned());
-                if home::link(ui, id, label, Some(hint), &folder, false) {
+                if home::link(ui, id, label, Some(&hint), &folder, false) {
                     page.choose_folder = Some(kind);
                 }
             }
-            home::key(ui, lang.text("Save the replay", "Salvar o replay"), "F9");
+            let none = lang.text("None", "Nenhum");
+            home::key(
+                ui,
+                lang.text("Save the replay", "Salvar o replay"),
+                &keys::shortcut(Action::SaveReplay).unwrap_or_else(|| none.to_owned()),
+            );
             home::key(
                 ui,
                 lang.text("Start or stop recording", "Iniciar ou parar a gravação"),
-                "F8",
+                &keys::shortcut(Action::ToggleRecording).unwrap_or_else(|| none.to_owned()),
             );
         },
     );

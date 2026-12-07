@@ -529,14 +529,25 @@ impl Gallery {
             .collect();
         if shown.is_empty() {
             let message = if self.items.is_empty() {
-                lang.text(
-                    "Nothing saved yet. Screenshots (F12), recordings (F8) and replays (F9) show up here, from the folders chosen on the Recording page.",
-                    "Nada salvo ainda. Prints (F12), gravações (F8) e replays (F9) aparecem aqui, das pastas escolhidas na página Gravação.",
-                )
+                use crate::keys::{Action, in_parens};
+                let (screenshot, recording, replay) = (
+                    in_parens(Action::Screenshot),
+                    in_parens(Action::ToggleRecording),
+                    in_parens(Action::SaveReplay),
+                );
+                match lang {
+                    Language::English => format!(
+                        "Nothing saved yet. Screenshots{screenshot}, recordings{recording} and replays{replay} show up here, from the folders chosen on the Recording page."
+                    ),
+                    Language::Portuguese => format!(
+                        "Nada salvo ainda. Prints{screenshot}, gravações{recording} e replays{replay} aparecem aqui, das pastas escolhidas na página Gravação."
+                    ),
+                }
             } else {
                 lang.text("Nothing of this kind yet.", "Nada deste tipo ainda.")
+                    .to_owned()
             };
-            crate::home::notice(ui, message, false);
+            crate::home::notice(ui, &message, false);
             return;
         }
 
