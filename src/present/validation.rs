@@ -56,7 +56,13 @@ fn gpu_yuv_layout_and_range() -> Result<()> {
                     },
                     pixel_aspect: Some((1, 1)),
                 };
-                let textures = UploadTextures::new(&device, &pipeline, &uniform, &mode);
+                let textures = UploadTextures::new(
+                    &device,
+                    &pipeline,
+                    &uniform,
+                    &mode,
+                    &VideoLut::new(&device),
+                );
                 let (black, white, red_y, red_u, red_v) = match (matrix, range) {
                     (Matrix::Bt709, Range::Limited) => (16, 235, 63, 102, 240),
                     (Matrix::Bt709, Range::Full) => (0, 255, 54, 99, 255),
@@ -155,7 +161,8 @@ fn gpu_picture_crop_adjust_and_deinterlace() -> Result<()> {
         },
         pixel_aspect: Some((1, 1)),
     };
-    let textures = UploadTextures::new(&device, &pipeline, &uniform, &mode);
+    let textures =
+        UploadTextures::new(&device, &pipeline, &uniform, &mode, &VideoLut::new(&device));
     // Gray levels that tell every source pixel apart.
     let level = |x: usize, y: usize| (y * 64 + x * 8) as f32;
     let luma: Vec<u8> = (0..16).map(|i| level(i % 4, i / 4) as u8).collect();
@@ -255,7 +262,8 @@ fn gpu_sharpen_steepens_soft_edges_without_halos() -> Result<()> {
         },
         pixel_aspect: Some((1, 1)),
     };
-    let textures = UploadTextures::new(&device, &pipeline, &uniform, &mode);
+    let textures =
+        UploadTextures::new(&device, &pipeline, &uniform, &mode, &VideoLut::new(&device));
     textures.planes[1].upload(&queue, &[128; 4]);
     let strength = crate::filter::Sharpen { amount: 100 }.strength();
     let cases: [([u8; 4], f32, [f32; 4]); 3] = [
@@ -344,7 +352,8 @@ fn gpu_p010_preserves_low_bits_and_converts_sdr_range() -> Result<()> {
             },
             pixel_aspect: Some((1, 1)),
         };
-        let textures = UploadTextures::new(&device, &pipeline, &uniform, &mode);
+        let textures =
+            UploadTextures::new(&device, &pipeline, &uniform, &mode, &VideoLut::new(&device));
         let luma = [black, white, 509, 510, 509, 510, 509, 510];
         textures.planes[0].upload(&queue, &p010_words(&luma));
         textures.planes[1].upload(&queue, &p010_words(&[512, 512, 448, 596]));
@@ -461,7 +470,8 @@ fn check_hdr_p010(luma: [u16; 8], cases: &[(bool, [[u32; 3]; 8])]) -> Result<()>
         },
         pixel_aspect: Some((1, 1)),
     };
-    let textures = UploadTextures::new(&device, &pipeline, &uniform, &mode);
+    let textures =
+        UploadTextures::new(&device, &pipeline, &uniform, &mode, &VideoLut::new(&device));
     textures.planes[0].upload(&queue, &p010_words(&luma));
     textures.planes[1].upload(&queue, &p010_words(&[512, 512, 448, 740]));
     for &(hlg_to_pq, expected) in cases {
@@ -1174,6 +1184,57 @@ fn render_resample(
     luma: &[u8; 64],
     rect: [f32; 4],
 ) -> Result<[[u8; 32]; 32]> {
+    render_graded_resample(device, queue, resample, luma, rect, None)
+}
+
+/// [`render_resample`], with the picture graded through `lut` first.
+fn render_graded_resample(
+    device: &Device,
+    queue: &Queue,
+    resample: crate::resample::Resample,
+    luma: &[u8; 64],
+    rect: [f32; 4],
+    lut: Option<&Arc<crate::grade::Lut>>,
+) -> Result<[[u8; 32]; 32]> {
+    let format = TextureFormat::Rgba8Unorm;
+    let mut passes = resample_pass::ResamplePasses::new(device, format);
+    let grid = resample.grid(8, 8);
+    passes.prepare(
+        device,
+        queue,
+        resample,
+        grid,
+        (rect[2] as u32, rect[3] as u32),
+        &resample_pass::Settings::new(rect, resample, false),
+    );
+    render_video(
+        device,
+        queue,
+        luma,
+        lut,
+        grid,
+        false,
+        |encoder, video, target| {
+            passes.encode(encoder, video);
+            let (draw, inputs) = passes.draw().context("no resampling passes")?;
+            offscreen(encoder, target, draw, inputs);
+            Ok(())
+        },
+    )
+}
+
+/// Decodes an 8 × 8 full-range NV12 grey picture at `decoded`, graded
+/// through `lut` at full strength, into linear light when `linear`; lets
+/// `draw` turn it into a 32 × 32 target, and reads back the red channel.
+fn render_video(
+    device: &Device,
+    queue: &Queue,
+    luma: &[u8; 64],
+    lut: Option<&Arc<crate::grade::Lut>>,
+    decoded: (u32, u32),
+    linear: bool,
+    draw: impl FnOnce(&mut CommandEncoder, &BindGroup, &TextureView) -> Result<()>,
+) -> Result<[[u8; 32]; 32]> {
     let (width, height) = (32, 32);
     let format = TextureFormat::Rgba8Unorm;
     let mode = Mode {
@@ -1190,31 +1251,26 @@ fn render_resample(
     };
     let pipeline = video_pipeline(device, format);
     let uniform = video_uniform_buffer(device);
-    let textures = UploadTextures::new(device, &pipeline, &uniform, &mode);
-    textures.planes[0].upload(queue, luma);
-    textures.planes[1].upload(queue, &[128; 32]);
-    let mut passes = resample_pass::ResamplePasses::new(device, format);
-    let grid = resample.grid(mode.width, mode.height);
-    passes.prepare(
-        device,
-        queue,
-        resample,
-        grid,
-        (rect[2] as u32, rect[3] as u32),
-        &resample_pass::Settings::new(rect, resample, false),
-    );
-    let settings = uniforms(
+    let mut video_lut = VideoLut::new(device);
+    let mut settings = uniforms(
         &mode,
         &mode.color,
-        grid.0,
-        grid.1,
+        decoded.0,
+        decoded.1,
         Scaling::Stretch,
         &Picture::default(),
-        false,
+        linear,
     );
+    if let Some(lut) = lut {
+        video_lut.set(device, queue, lut);
+        settings.lut = crate::grade::Grade::default().decode_settings(lut);
+    }
+    let textures = UploadTextures::new(device, &pipeline, &uniform, &mode, &video_lut);
+    textures.planes[0].upload(queue, luma);
+    textures.planes[1].upload(queue, &[128; 32]);
     queue.write_buffer(&uniform, 0, bytemuck::bytes_of(&settings));
     let target = device.create_texture(&TextureDescriptor {
-        label: Some("resampling validation target"),
+        label: Some("video validation target"),
         size: Extent3d {
             width,
             height,
@@ -1229,12 +1285,10 @@ fn render_resample(
     });
     let view = target.create_view(&Default::default());
     let mut encoder = device.create_command_encoder(&Default::default());
-    passes.encode(&mut encoder, &textures.bind);
-    let (draw, inputs) = passes.draw().context("no resampling passes")?;
-    offscreen(&mut encoder, &view, draw, inputs);
+    draw(&mut encoder, &textures.bind, &view)?;
     let stride = COPY_BYTES_PER_ROW_ALIGNMENT.max(width * 4);
     let readback = device.create_buffer(&BufferDescriptor {
-        label: Some("resampling validation readback"),
+        label: Some("video validation readback"),
         size: u64::from(stride * height),
         usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
         mapped_at_creation: false,
@@ -1268,6 +1322,162 @@ fn render_resample(
     Ok(std::array::from_fn(|y| {
         std::array::from_fn(|x| bytes[y * stride as usize + x * 4])
     }))
+}
+
+/// A LUT that turns each color to its negative; exact at any size, as
+/// the GPU interpolates between its entries.
+fn negative() -> Arc<crate::grade::Lut> {
+    Arc::new(crate::grade::Lut::from_fn(2, |rgb| rgb.map(|c| 1.0 - c)))
+}
+
+#[test]
+#[ignore = "requires a physical DX12 adapter"]
+fn gpu_decode_grades_through_the_lut_after_sharpening() -> Result<()> {
+    let instance = Instance::new(InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&RequestAdapterOptions::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&DeviceDescriptor::default()))?;
+    let format = TextureFormat::Rgba8Unorm;
+    let pipeline = video_pipeline(&device, format);
+    let uniform = video_uniform_buffer(&device);
+    let mode = Mode {
+        width: 4,
+        height: 2,
+        packing: Packing::Nv12,
+        rate: Rate::new(60, 1)?,
+        color: SourceColor {
+            range: Range::Full,
+            matrix: Matrix::Bt601,
+            ..Default::default()
+        },
+        pixel_aspect: Some((1, 1)),
+    };
+    let lut = negative();
+    let mut video_lut = VideoLut::new(&device);
+    assert!(video_lut.set(&device, &queue, &lut));
+    assert!(
+        !video_lut.set(&device, &queue, &lut),
+        "the same table uploads once"
+    );
+    let textures = UploadTextures::new(&device, &pipeline, &uniform, &mode, &video_lut);
+    textures.planes[1].upload(&queue, &[128; 4]);
+    let row = [0u8, 64, 192, 255];
+    textures.planes[0].upload(&queue, &[row, row].concat());
+    let strength = crate::filter::Sharpen { amount: 100 }.strength();
+    let grade = |strength| crate::grade::Grade {
+        strength,
+        ..crate::grade::Grade::default()
+    };
+    // The sharpened edge, then its negative: the LUT comes after the
+    // sharpen filter, and its strength blends the two.
+    let cases: [(i32, [f32; 4]); 3] = [
+        (100, [255.0, 215.0, 38.6, 0.0]),
+        (50, [127.5, 127.5, 127.5, 127.5]),
+        (0, [0.0, 40.0, 216.4, 255.0]),
+    ];
+    for (amount, expected) in cases {
+        let mut settings = uniforms(
+            &mode,
+            &mode.color,
+            4,
+            2,
+            Scaling::Stretch,
+            &Picture::default(),
+            false,
+        );
+        settings.field[2] = strength;
+        settings.lut = grade(amount).decode_settings(&lut);
+        queue.write_buffer(&uniform, 0, bytemuck::bytes_of(&settings));
+        let rows = read_pixels(&device, &queue, &pipeline, &textures.bind, format, ())?;
+        for row in rows {
+            let red = [0, 4, 8, 12].map(|i| row[i]);
+            ensure!(
+                red.iter()
+                    .zip(expected)
+                    .all(|(&actual, target)| (f32::from(actual) - target).abs() <= 2.0),
+                "LUT at {amount}%: got {red:?}, expected {expected:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a physical DX12 adapter"]
+fn gpu_every_resampling_method_draws_the_graded_picture() -> Result<()> {
+    use crate::resample::{Method, Resample};
+    let instance = Instance::new(InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&RequestAdapterOptions::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&DeviceDescriptor::default()))?;
+    let rect = [4.0, 2.0, 24.0, 28.0];
+    let lut = negative();
+    for method in Method::ALL.into_iter().filter(|m| *m != Method::Nearest) {
+        let resample = Resample {
+            method,
+            ..Resample::default()
+        };
+        let rows = render_graded_resample(&device, &queue, resample, &[160; 64], rect, Some(&lut))?;
+        // The negative of 160 inside, and black borders that stay black.
+        ensure!(
+            rows[16][16].abs_diff(95) <= 1 && rows[0][0] == 0,
+            "{method:?}: center {}, corner {}",
+            rows[16][16],
+            rows[0][0]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a physical DX12 adapter"]
+fn gpu_crt_draws_the_graded_palette() -> Result<()> {
+    use crate::crt::{Crt, Lines, Preset, Uniforms};
+    let instance = Instance::new(InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&RequestAdapterOptions::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&DeviceDescriptor::default()))?;
+    let crt = Crt {
+        preset: Preset::Arcade,
+        lines: Lines::Native,
+        ..Crt::default()
+    };
+    let rect = [0.0, 0.0, 32.0, 32.0];
+    let render = |luma: u8, lut: Option<&Arc<crate::grade::Lut>>| {
+        let mut passes = crt_pass::CrtPasses::new(&device, TextureFormat::Rgba8Unorm);
+        let settings = Uniforms::new(crt, 8, 8, rect, 1.0, true);
+        passes.prepare(&device, &queue, crt, (8, 8), &settings);
+        // The CRT decodes into linear light; the LUT grades before that,
+        // on the colors the console sent.
+        render_video(
+            &device,
+            &queue,
+            &[luma; 64],
+            lut,
+            (8, 8),
+            true,
+            |encoder, video, target| {
+                passes.encode(encoder, video);
+                let (draw, inputs) = passes.draw().context("no CRT passes")?;
+                offscreen(encoder, target, draw, inputs);
+                Ok(())
+            },
+        )
+    };
+    let average = |rows: [[u8; 32]; 32]| {
+        rows.iter()
+            .flatten()
+            .map(|&red| u32::from(red))
+            .sum::<u32>()
+            / (32 * 32)
+    };
+    // A dark picture through the negative LUT draws as the light one would.
+    let lut = negative();
+    let graded = average(render(40, Some(&lut))?);
+    let light = average(render(215, None)?);
+    let dark = average(render(40, None)?);
+    ensure!(
+        graded.abs_diff(light) <= 2 && graded > dark + 40,
+        "graded {graded}, light {light}, dark {dark}"
+    );
+    Ok(())
 }
 
 #[test]
@@ -1411,7 +1621,8 @@ impl LookRig {
         };
         let pipeline = video_pipeline(&device, Self::FORMAT);
         let uniform = video_uniform_buffer(&device);
-        let textures = UploadTextures::new(&device, &pipeline, &uniform, &mode);
+        let textures =
+            UploadTextures::new(&device, &pipeline, &uniform, &mode, &VideoLut::new(&device));
         let passes = look_pass::LookPasses::new(&device, Self::FORMAT);
         Ok(Self {
             device,

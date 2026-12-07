@@ -27,6 +27,8 @@ struct Uniforms {
     crop: [f32; 4],
     adjust: [f32; 4],
     field: [f32; 4],
+    /// The color LUT: strength, size and 1 for on, then its input range.
+    lut: [[f32; 4]; 3],
 }
 
 struct TexturePlane {
@@ -89,6 +91,7 @@ pub struct Presenter {
     pipeline: RenderPipeline,
     uniforms: Buffer,
     video: Option<UploadTextures>,
+    video_lut: VideoLut,
     observed_color: Option<Arc<video::Color>>,
     context: egui::Context,
     ui: egui_winit::State,
@@ -139,8 +142,51 @@ impl DisplayOutput {
 
 struct UploadTextures {
     planes: [TexturePlane; 2],
+    views: [TextureView; 2],
     bind: BindGroup,
     ready: bool,
+}
+
+/// The color LUT the decode pass grades with, shared by every video bind
+/// group. An identity table until a LUT is used.
+struct VideoLut {
+    table: TextureView,
+    source: Option<Arc<crate::grade::Lut>>,
+    sampler: Sampler,
+}
+
+impl VideoLut {
+    fn new(device: &Device) -> Self {
+        Self {
+            table: look_pass::table_texture(
+                device,
+                None,
+                &crate::grade::Lut::from_fn(2, |rgb| rgb),
+            ),
+            source: None,
+            sampler: device.create_sampler(&SamplerDescriptor {
+                label: Some("video LUT"),
+                mag_filter: FilterMode::Linear,
+                min_filter: FilterMode::Linear,
+                ..Default::default()
+            }),
+        }
+    }
+
+    /// Uploads `lut` when it is a new table. Returns true when it was, so
+    /// the video bind group must be made again.
+    fn set(&mut self, device: &Device, queue: &Queue, lut: &Arc<crate::grade::Lut>) -> bool {
+        if self
+            .source
+            .as_ref()
+            .is_some_and(|held| Arc::ptr_eq(held, lut))
+        {
+            return false;
+        }
+        self.table = look_pass::table_texture(device, Some(queue), lut);
+        self.source = Some(Arc::clone(lut));
+        true
+    }
 }
 
 /// How the picture fills the window.
@@ -776,8 +822,8 @@ fn tool_content(
     crop_guide
 }
 
-/// The filters window: which filter is on, its settings, and whether
-/// screenshots keep it.
+/// The filters window: which main filter is on and its settings, the color
+/// LUT that goes with it, and whether screenshots keep them.
 fn filter_controls(
     ui: &mut egui::Ui,
     filters: &mut crate::filter::Filters,
@@ -802,7 +848,6 @@ fn filter_controls(
         }
         Kind::Sharpen => filters.sharpen != Sharpen::default(),
         Kind::Lcd => filters.lcd != filters.lcd.restored(),
-        Kind::Grade => filters.grade != filters.grade.restored(),
         Kind::Art => filters.art != filters.art.restored(),
     };
     if section_action(
@@ -821,7 +866,6 @@ fn filter_controls(
             }
             Kind::Sharpen => filters.sharpen = Sharpen::default(),
             Kind::Lcd => filters.lcd = filters.lcd.restored(),
-            Kind::Grade => filters.grade = filters.grade.restored(),
             Kind::Art => filters.art = filters.art.restored(),
         }
     }
@@ -835,10 +879,9 @@ fn filter_controls(
     }
 
     match filters.kind {
-        Kind::None => return,
+        Kind::None => {}
         Kind::Crt => crt_controls(ui, &mut filters.crt, mode, display_rate, lang),
         Kind::Lcd => lcd_controls(ui, &mut filters.lcd, region, lang),
-        Kind::Grade => grade_controls(ui, &mut filters.grade, region, lut_import, lang),
         Kind::Art => art_controls(ui, &mut filters.art, region, lang),
         Kind::Sharpen => {
             gap(ui);
@@ -852,6 +895,31 @@ fn filter_controls(
                 |value| format!("{value}%"),
             );
         }
+    }
+    gap(ui);
+    if section_action(
+        ui,
+        lang.text("Color LUT", "LUT de cor"),
+        lang.text("Restore defaults", "Restaurar padrão"),
+        filters.lut && filters.grade != filters.grade.restored(),
+    ) {
+        filters.grade = filters.grade.restored();
+    }
+    toggle_row(
+        ui,
+        &mut filters.lut,
+        lang.text("Grade the colors", "Ajustar as cores"),
+        Some(lang.text(
+            "Before upscaling and the screen filter",
+            "Antes da ampliação e do filtro de tela",
+        )),
+    );
+    if filters.lut {
+        let grid = filters.kind == Kind::None;
+        grade_controls(ui, &mut filters.grade, region, grid, lut_import, lang);
+    }
+    if filters.kind == Kind::None && !filters.lut {
+        return;
     }
     gap(ui);
     section(ui, lang.text("Screenshots", "Prints"));
@@ -1003,12 +1071,13 @@ fn lcd_controls(
     }
 }
 
-/// The color LUT filter's settings: the preset or `.cube` file, its
-/// strength, and the retro handheld's grid.
+/// The color LUT's settings: the preset or `.cube` file, its strength,
+/// and the retro handheld's grid when it draws one, with no main filter.
 fn grade_controls(
     ui: &mut egui::Ui,
     grade: &mut crate::grade::Grade,
     region: Option<[u32; 4]>,
+    grid: bool,
     lut_import: &mut bool,
     lang: crate::i18n::Language,
 ) {
@@ -1080,7 +1149,17 @@ fn grade_controls(
         lang.text("Strength", "Força"),
         |value| format!("{value}%"),
     );
-    if grade.preset == Preset::RetroHandheld {
+    if grade.preset == Preset::RetroHandheld && !grid {
+        note(
+            ui,
+            lang.text(
+                "With a main filter, only its colors apply.",
+                "Com um filtro principal, só as cores dele valem.",
+            ),
+            ui::MUTED,
+        );
+    }
+    if grade.preset == Preset::RetroHandheld && grid {
         gap(ui);
         section(ui, lang.text("Game lines", "Linhas do jogo"));
         let options: Vec<_> = Lines::ALL
@@ -1804,6 +1883,7 @@ impl Presenter {
             None,
         );
         let renderer = Renderer::new(&device, config.format, RendererOptions::default());
+        let video_lut = VideoLut::new(&device);
         progress(1.0);
         Ok(Self {
             window,
@@ -1820,6 +1900,7 @@ impl Presenter {
             pipeline,
             uniforms,
             video: None,
+            video_lut,
             observed_color: None,
             context,
             ui,
@@ -1984,9 +2065,11 @@ impl Presenter {
                 // The picture at its size in the window, as the method drew it.
                 let width = window[2].round().max(1.0) as u32;
                 let height = window[3].round().max(1.0) as u32;
-                if filters.plain_screenshots && filters.sharpen_strength() > 0.0 {
-                    // Decode again without the sharpen filter. The next
-                    // draw decodes the frame with it.
+                if filters.plain_screenshots
+                    && (filters.sharpen_strength() > 0.0 || filters.active_lut().is_some())
+                {
+                    // Decode again without the sharpen filter and the LUT.
+                    // The next draw decodes the frame with them.
                     let (columns, lines) = picture.resample.grid(visible_width, visible_height);
                     let mut settings = uniforms(
                         mode,
@@ -2045,6 +2128,11 @@ impl Presenter {
                 );
                 settings.field[1] = field;
                 settings.field[2] = sharpen;
+                if !filters.plain_screenshots
+                    && let Some((grade, lut)) = filters.active_lut()
+                {
+                    settings.lut = grade.decode_settings(&lut);
+                }
                 self.queue
                     .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&settings));
                 let texture = screenshot::target(&self.device, format, width, height);
@@ -2074,6 +2162,7 @@ impl Presenter {
             &self.pipeline,
             &self.uniforms,
             mode,
+            &self.video_lut,
         ));
         self.observed_color = None;
         Ok(())
@@ -2274,6 +2363,25 @@ impl Presenter {
         } else {
             None
         };
+        // The color LUT grades in the decode pass, before the resampling
+        // method or the screen filter.
+        let lut_settings = controls
+            .filters
+            .active_lut()
+            .filter(|_| !hdr)
+            .map(|(grade, lut)| {
+                if self.video_lut.set(&self.device, &self.queue, &lut)
+                    && let Some(video) = &mut self.video
+                {
+                    video.rebind(
+                        &self.device,
+                        &self.pipeline,
+                        &self.uniforms,
+                        &self.video_lut,
+                    );
+                }
+                grade.decode_settings(&lut)
+            });
         let video_bind = if !showing_setup && (controls.show_picture || observation.is_some()) {
             self.video.as_ref().and_then(UploadTextures::bind_group)
         } else {
@@ -2441,6 +2549,9 @@ impl Presenter {
                 );
                 uniforms.field[1] = field;
                 uniforms.field[2] = sharpen;
+            }
+            if let Some(lut) = lut_settings {
+                uniforms.lut = lut;
             }
             self.queue
                 .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
@@ -2653,6 +2764,7 @@ fn uniforms(
         crop: region,
         adjust: settings.adjust.factors(),
         field: [settings.deinterlace.shader_mode(), 0.0, 0.0, 0.0],
+        lut: [[0.0; 4]; 3],
     }
 }
 
@@ -2683,6 +2795,22 @@ fn video_pipeline(device: &Device, format: TextureFormat) -> RenderPipeline {
                     has_dynamic_offset: false,
                     min_binding_size: None,
                 },
+                count: None,
+            },
+            BindGroupLayoutEntry {
+                binding: 3,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Texture {
+                    sample_type: TextureSampleType::Float { filterable: true },
+                    view_dimension: TextureViewDimension::D3,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            BindGroupLayoutEntry {
+                binding: 4,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Sampler(SamplerBindingType::Filtering),
                 count: None,
             },
         ],
@@ -2770,7 +2898,13 @@ impl UploadTextures {
         self.ready.then_some(&self.bind)
     }
 
-    fn new(device: &Device, pipeline: &RenderPipeline, uniforms: &Buffer, mode: &Mode) -> Self {
+    fn new(
+        device: &Device,
+        pipeline: &RenderPipeline,
+        uniforms: &Buffer,
+        mode: &Mode,
+        lut: &VideoLut,
+    ) -> Self {
         let (width, height) = (mode.width, mode.height);
         let planes = match mode.packing {
             Packing::Nv12 => [
@@ -2795,12 +2929,24 @@ impl UploadTextures {
         let views = planes
             .each_ref()
             .map(|plane| plane.texture.create_view(&Default::default()));
-        let bind = video_bind_group(device, pipeline, uniforms, &views);
+        let bind = video_bind_group(device, pipeline, uniforms, &views, lut);
         Self {
             planes,
+            views,
             bind,
             ready: false,
         }
+    }
+
+    /// Binds the planes again with a new LUT table.
+    fn rebind(
+        &mut self,
+        device: &Device,
+        pipeline: &RenderPipeline,
+        uniforms: &Buffer,
+        lut: &VideoLut,
+    ) {
+        self.bind = video_bind_group(device, pipeline, uniforms, &self.views, lut);
     }
 }
 
@@ -2809,6 +2955,7 @@ fn video_bind_group(
     pipeline: &RenderPipeline,
     uniforms: &Buffer,
     views: &[TextureView; 2],
+    lut: &VideoLut,
 ) -> BindGroup {
     device.create_bind_group(&BindGroupDescriptor {
         label: Some("video inputs"),
@@ -2825,6 +2972,14 @@ fn video_bind_group(
             BindGroupEntry {
                 binding: 2,
                 resource: uniforms.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 3,
+                resource: BindingResource::TextureView(&lut.table),
+            },
+            BindGroupEntry {
+                binding: 4,
+                resource: BindingResource::Sampler(&lut.sampler),
             },
         ],
     })

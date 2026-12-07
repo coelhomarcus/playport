@@ -103,7 +103,7 @@ enum Event {
     DevicesChanged,
     /// The file picked for a profile import or export, if any.
     ProfileFile(profiles::FileRequest, Result<Option<PathBuf>, String>),
-    /// The `.cube` file picked for the color LUT filter, already read once
+    /// The `.cube` file picked for the color LUT, already read once
     /// to check it.
     LutFile(Result<Option<PathBuf>, String>),
     /// A saved replay or recording, or a problem with them.
@@ -442,20 +442,14 @@ fn parse_args() -> Result<Command> {
         u8::from(sharpen.is_some())
             + u8::from(crt.enabled())
             + u8::from(lcd.is_some())
-            + u8::from(lut.is_some())
             + u8::from(art.is_some())
             <= 1,
-        "--sharpen, --crt, --lcd, --lut and --art are different filters; choose one"
+        "--sharpen, --crt, --lcd and --art are different filters; choose one (--lut goes with any of them)"
     );
-    let filters = match (sharpen, lcd) {
+    let mut filters = match (sharpen, lcd) {
         _ if let Some(style) = art => filter::Filters {
             kind: filter::Kind::Art,
             art: art::Art::for_style(style),
-            ..filter::Filters::default()
-        },
-        _ if let Some(grade) = lut => filter::Filters {
-            kind: filter::Kind::Grade,
-            grade,
             ..filter::Filters::default()
         },
         (Some(amount), _) => filter::Filters {
@@ -470,6 +464,10 @@ fn parse_args() -> Result<Command> {
         },
         (None, None) => filter::Filters::from_crt(crt, false),
     };
+    if let Some(grade) = lut {
+        filters.lut = true;
+        filters.grade = grade;
+    }
     Ok(Command::Preview {
         source,
         preview_p010,
@@ -940,7 +938,7 @@ impl App {
         }
     }
 
-    /// Turns on the color LUT filter with the `.cube` file the dialog
+    /// Turns on the color LUT with the `.cube` file the dialog
     /// returned, or says why it could not be used.
     fn finish_lut(&mut self, picked: Result<Option<PathBuf>, String>) {
         self.file_dialog_open = false;
@@ -954,7 +952,7 @@ impl App {
                 let name = path
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned());
-                self.filters.kind = filter::Kind::Grade;
+                self.filters.lut = true;
                 self.filters.grade.preset = grade::Preset::File;
                 self.filters.grade.file = Some(path);
                 let filters = self.filters.clone();

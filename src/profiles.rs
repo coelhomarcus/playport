@@ -1153,6 +1153,28 @@ fn picture_choices(ui: &mut egui::Ui, profile: &mut Profile, lang: Language) {
         choices[index].apply(&mut profile.filters);
     }
 
+    // The color LUT goes with any filter, so it is picked apart.
+    let looks: Vec<Option<crate::grade::Preset>> = std::iter::once(None)
+        .chain(crate::grade::Preset::ALL.map(Some))
+        .collect();
+    let names: Vec<String> = looks
+        .iter()
+        .map(|look| match look {
+            None => lang.text("Off", "Desligada").to_owned(),
+            Some(preset) => format!("{} · {}", preset.label(lang), preset.detail(lang)),
+        })
+        .collect();
+    let current = profile.filters.lut_preset();
+    if let Some(index) = pick(
+        ui,
+        "profile lut",
+        lang.text("Color LUT", "LUT de cor"),
+        &names,
+        looks.iter().position(|look| *look == current).unwrap_or(0),
+    ) {
+        profile.filters.set_lut_preset(looks[index]);
+    }
+
     let crop = profile.picture.crop;
     home::value(
         ui,
@@ -1312,10 +1334,19 @@ fn summary(profile: &Profile, catalog: Option<&crate::setup::Catalog>, lang: Lan
         video.mode,
         audio_text(profile, catalog, lang).0,
     ];
-    parts.push(match Choice::current(&profile.filters) {
-        Choice::None => lang.text("No filter", "Sem filtro").to_owned(),
-        choice => choice.label(lang),
-    });
+    parts.push(
+        match (
+            Choice::current(&profile.filters),
+            profile.filters.lut_preset(),
+        ) {
+            (Choice::None, None) => lang.text("No filter", "Sem filtro").to_owned(),
+            (Choice::None, Some(preset)) => format!("LUT · {}", preset.label(lang)),
+            (choice, None) => choice.label(lang),
+            (choice, Some(preset)) => {
+                format!("{} + LUT · {}", choice.label(lang), preset.label(lang))
+            }
+        },
+    );
     if profile.fullscreen {
         parts.push(lang.text("Fullscreen", "Tela cheia").to_owned());
     }
@@ -1351,6 +1382,39 @@ mod tests {
         let saved = directory.path().join("profiles.json");
         store.save(&saved)?;
         assert_eq!(Store::load(&saved)?, Some(store));
+        Ok(())
+    }
+
+    #[test]
+    fn a_profile_with_the_lut_as_its_filter_keeps_it_on() -> Result<()> {
+        use crate::filter::Kind;
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("profile.json");
+        fs::write(
+            &path,
+            r#"{"video_device":"camera","video_mode":"mode","audio_input":null,"audio_output":null,"auto_open":false,"filters":{"kind":"grade","grade":{"preset":"neon","strength":70}}}"#,
+        )?;
+        let store = Store::load(&path)?.context("missing library")?;
+        let filters = &store.profiles[0].filters;
+        assert_eq!(filters.kind, Kind::None);
+        assert_eq!(filters.lut_preset(), Some(crate::grade::Preset::Neon));
+        assert_eq!(filters.grade.strength, 70);
+        assert_eq!(
+            summary(&store.profiles[0], None, Language::English)
+                .rsplit(" · ")
+                .next(),
+            Some("Neon")
+        );
+
+        // Saved, the LUT reads back on, now beside a main filter.
+        let mut store = store;
+        store.profiles[0].filters.kind = Kind::Crt;
+        let saved = directory.path().join("profiles.json");
+        store.save(&saved)?;
+        let loaded = Store::load(&saved)?.context("missing library")?;
+        assert_eq!(loaded, store);
+        assert!(loaded.profiles[0].filters.active_lut().is_some());
+        assert!(loaded.profiles[0].filters.active_crt().is_some());
         Ok(())
     }
 

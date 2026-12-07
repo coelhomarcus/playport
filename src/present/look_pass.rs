@@ -215,7 +215,7 @@ impl Targets {
 /// A 3D texture for `lut`, 10 bits per channel, filled through `queue`
 /// when one is given. The placeholder made before any LUT is used is left
 /// empty: the shader does not read it.
-fn table_texture(device: &Device, queue: Option<&Queue>, lut: &Lut) -> TextureView {
+pub(super) fn table_texture(device: &Device, queue: Option<&Queue>, lut: &Lut) -> TextureView {
     let size = lut.size as u32;
     let extent = Extent3d {
         width: size,

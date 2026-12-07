@@ -403,6 +403,16 @@ impl Grade {
         }
     }
 
+    /// The decode pass's LUT settings: strength, size and 1 for on, then
+    /// the input range's low and high ends per channel.
+    pub fn decode_settings(&self, lut: &Lut) -> [[f32; 4]; 3] {
+        [
+            [self.share(), lut.size as f32, 1.0, 0.0],
+            [lut.domain[0][0], lut.domain[0][1], lut.domain[0][2], 0.0],
+            [lut.domain[1][0], lut.domain[1][1], lut.domain[1][2], 0.0],
+        ]
+    }
+
     /// The grading part of the shader settings.
     pub(crate) fn write(&self, lut: &Lut, uniforms: &mut crate::look::Uniforms) {
         uniforms.lut = [self.share(), lut.size as f32, 1.0, 0.0];

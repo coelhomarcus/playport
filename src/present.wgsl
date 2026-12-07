@@ -12,10 +12,17 @@ struct Video {
     // Deinterlacing (0 off, 1 blend, 2 bob), the field bob shows, sharpen
     // strength (0 is off), then unused.
     field: vec4f,
+    // Color LUT strength (0 to 1), its size, 1 when it is used, then unused.
+    lut: vec4f,
+    // The input range the LUT covers: its low and high ends per channel.
+    lut_low: vec4f,
+    lut_high: vec4f,
 };
 @group(0) @binding(0) var plane0: texture_2d<f32>;
 @group(0) @binding(1) var plane1: texture_2d<f32>;
 @group(0) @binding(2) var<uniform> video: Video;
+@group(0) @binding(3) var lut_table: texture_3d<f32>;
+@group(0) @binding(4) var lut_sampler: sampler;
 
 @vertex
 fn vertex(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
@@ -159,13 +166,27 @@ fn sharpened(position: vec2f) -> vec3f {
     return clamp(center + (center - average) * strength, low, high);
 }
 
+// The color through the 3D LUT, blended by its strength, as `graded` in
+// `look.wgsl`. It comes after sharpening and the picture controls, and
+// before the resampling method or the screen filter.
+fn graded(rgb: vec3f) -> vec3f {
+    if video.lut.z == 0.0 {
+        return rgb;
+    }
+    let size = video.lut.y;
+    let along = clamp((rgb - video.lut_low.rgb) / (video.lut_high.rgb - video.lut_low.rgb), vec3f(0.0), vec3f(1.0));
+    let at = (along * (size - 1.0) + 0.5) / size;
+    let color = textureSampleLevel(lut_table, lut_sampler, at, 0.0).rgb;
+    return mix(rgb, color, video.lut.x);
+}
+
 @fragment
 fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let uv = (position.xy - video.rect.xy) / video.rect.zw;
     if any(uv < vec2f(0.0)) || any(uv >= vec2f(1.0)) {
         return vec4f(0.0, 0.0, 0.0, 1.0);
     }
-    var rgb = adjusted(sharpened(video.crop.xy + uv * video.crop.zw));
+    var rgb = graded(adjusted(sharpened(video.crop.xy + uv * video.crop.zw)));
     if video.sample_layout.z == 3u {
         return vec4f(select(rgb, inverse_srgb(rgb), video.color.z != 0.0), 1.0);
     }
