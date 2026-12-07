@@ -91,6 +91,33 @@ impl AudioFormat {
 
 const AUDIO_BITRATE: u32 = 192_000;
 
+/// A quarter of the installed memory, or 4 GiB when it cannot be read.
+fn memory_budget() -> usize {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut status = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `status` is a valid MEMORYSTATUSEX with its length set.
+    match unsafe { GlobalMemoryStatusEx(&mut status) } {
+        Ok(()) => usize::try_from(status.ullTotalPhys / 4).unwrap_or(usize::MAX),
+        Err(_) => 4 << 30,
+    }
+}
+
+/// The shortest and longest replay, in seconds.
+pub const REPLAY_MIN_SECONDS: u32 = 30;
+pub const REPLAY_MAX_SECONDS: u32 = 20 * 60;
+
+/// About how much memory the replay buffer takes for `seconds` at this
+/// quality, for a 1080p60 picture: the buffer keeps the encoded video and
+/// sound in memory.
+pub fn replay_memory(quality: Quality, seconds: u32) -> u64 {
+    let bitrate = u64::from(quality.bitrate(1920, 1080, 60.0)) + u64::from(AUDIO_BITRATE);
+    // Two seconds more are kept so the clip can start on a keyframe.
+    (u64::from(seconds) + 2) * bitrate / 8
+}
+
 /// How much the encoder spends on the picture.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Quality {
@@ -154,7 +181,7 @@ impl FrameRate {
 pub struct Settings {
     /// Keeps the last seconds of the game, ready to save.
     pub replay: bool,
-    /// How long a saved replay is: 30 or 60 seconds.
+    /// How long a saved replay is, from 30 seconds to 20 minutes.
     pub replay_seconds: u32,
     pub quality: Quality,
     pub frame_rate: FrameRate,
@@ -201,7 +228,10 @@ impl Settings {
     }
 
     pub fn replay_length(&self) -> Duration {
-        Duration::from_secs(if self.replay_seconds >= 60 { 60 } else { 30 })
+        Duration::from_secs(u64::from(
+            self.replay_seconds
+                .clamp(REPLAY_MIN_SECONDS, REPLAY_MAX_SECONDS),
+        ))
     }
 
     /// Where files of this kind are saved.
@@ -459,8 +489,10 @@ impl Outputs {
         // One extra group of pictures and a little more, so a clip of the
         // full length can start on a keyframe.
         let keep = length + Duration::from_secs(2);
-        // Twice what the highest quality takes at 4K60, at most.
-        let max_bytes = (keep.as_secs() as usize) * 2 * (120_000_000 / 8);
+        // Twice what the highest quality takes at 4K60, at most, and never
+        // more than a quarter of the computer's memory: a long replay at a
+        // high bitrate is cut short instead of exhausting it.
+        let max_bytes = ((keep.as_secs() as usize) * 2 * (120_000_000 / 8)).min(memory_budget());
         match &mut self.ring {
             Some(ring) => ring.set_limits(keep.as_micros() as i64, max_bytes),
             None => self.ring = Some(ring::Ring::new(keep.as_micros() as i64, max_bytes)),
@@ -776,7 +808,8 @@ impl Recorder {
         }
     }
 
-    /// Saves the last 30 or 60 seconds. The file is written on its own
+    /// Saves the last stretch of the game, as long as the replay length.
+    /// The file is written on its own
     /// thread, which reports through a notice.
     pub fn save_replay(&mut self) -> Result<(), Refusal> {
         self.refuse_without_picture()?;
@@ -1533,6 +1566,14 @@ mod tests {
         assert_eq!(Settings::load(&path), changed);
         std::fs::write(&path, br#"{"replay": true}"#)?;
         assert_eq!(Settings::load(&path).replay_seconds, 30);
+        // Lengths outside 30 seconds to 20 minutes are brought into range.
+        for (seconds, length) in [(0, 30), (45, 45), (600, 600), (5000, 1200)] {
+            let settings = Settings {
+                replay_seconds: seconds,
+                ..Settings::default()
+            };
+            assert_eq!(settings.replay_length(), Duration::from_secs(length));
+        }
         // The single folder of the first version becomes the recordings'.
         std::fs::write(&path, br#"{"folder": "D:\\Clips"}"#)?;
         let loaded = Settings::load(&path);

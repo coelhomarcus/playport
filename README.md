@@ -22,7 +22,7 @@ PlayPort is an open-source player for capture cards. It shows a console, or any 
 - **Filters:** a CRT simulation with arcade, tube TV and studio monitor looks, composite and S-Video signals and a rolling scan; LCD and handheld looks for the Game Boy, Game Boy Pocket, Game Boy Color, Game Boy Advance and a generic retro LCD, with a pixel grid and optional ghosting; color LUTs from `.cube` files or warm, cool, cinema, neon, black and white and retro handheld presets, with a strength control; an optional artistic pack with cartoon, posterize, limited palette, retro dithering and monochrome styles; and **Sharpen** for HD consoles.
 - **Audio:** monitoring through any output, with volume, mute and a delay to line the sound up with the picture.
 - **Pause menu:** press **Esc** for tool windows you can drag, resize and pin over the game, screenshots with **F12**, and a frame time graph.
-- **Instant replay and recording:** press **F9** to save the last 30 or 60 seconds of the game, or **F8** to start and stop a recording. Both are MP4 files (H.264 on the graphics card's encoder, AAC sound) with the game audio and an optional microphone, each at its own volume, encoded off the preview's path so the picture keeps its latency.
+- **Instant replay and recording:** press **F9** to save the last 30 seconds to 20 minutes of the game, or **F8** to start and stop a recording. Both are MP4 files (H.264 on the graphics card's encoder, AAC sound) with the game audio and an optional microphone, each at its own volume, encoded off the preview's path so the picture keeps its latency.
 - **Themes:** **Vice**, a sunset of blue, magenta and orange, is the default, and **Classic** keeps PlayPort's original green look. Each theme brings its own logo and window icon.
 - **Diagnostics:** reports with frame timing, capture latency, lost frames, signal state and audio clocks, and synthetic test patterns, HDR included.
 
@@ -42,7 +42,7 @@ PlayPort targets Windows 11 x64 and is not code-signed, so on the first download
 | **Esc** or right click | Open or close the pause menu |
 | Double click | Toggle fullscreen |
 | **F12** | Save a screenshot, by default to `PlayPort` in your Pictures folder |
-| **F9** | Save the last 30 or 60 seconds, by default to `PlayPort` in your Videos folder |
+| **F9** | Save the replay, the last 30 seconds by default, by default to `PlayPort` in your Videos folder |
 | **F8** | Start or stop a recording |
 | **M** | Mute or unmute the monitored audio |
 

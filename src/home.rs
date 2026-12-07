@@ -732,27 +732,54 @@ pub fn slider(
     default: u8,
     enabled: bool,
 ) -> bool {
-    let cell = row(ui, label, None);
-    let readout = format!("{value}%");
-    let galley = line(
+    let mut step = usize::from(*value);
+    let changed = step_slider(
         ui,
-        &readout,
-        14.0,
-        450.0,
-        if enabled { pal().label } else { pal().dim },
-        60.0,
+        salt,
+        label,
+        None,
+        &mut step,
+        100,
+        usize::from(default),
+        5,
+        |step| format!("{step}%"),
+        enabled,
     );
-    ui.painter().galley(
-        pos2(
-            cell.right() - 8.0 - galley.size().x,
-            cell.center().y - galley.size().y / 2.0,
-        ),
-        galley,
-        if enabled { pal().label } else { pal().dim },
-    );
+    *value = step as u8;
+    changed
+}
+
+/// A row with a slider over the steps `0..=last` and a readout of the
+/// current one. Double-clicking restores `default`, and the arrow keys move
+/// `key_step` steps.
+#[allow(clippy::too_many_arguments)]
+pub fn step_slider(
+    ui: &mut Ui,
+    salt: &str,
+    label: &str,
+    info: Option<&str>,
+    value: &mut usize,
+    last: usize,
+    default: usize,
+    key_step: usize,
+    readout: impl Fn(usize) -> String,
+    enabled: bool,
+) -> bool {
+    let cell = row(ui, label, info);
+    // Room for the widest readout, so the track stays put while dragging.
+    let widest = [last, last.saturating_sub(1)]
+        .map(|step| {
+            ui.painter()
+                .layout_no_wrap(readout(step), FontId::proportional(14.0), pal().label)
+                .size()
+                .x
+        })
+        .into_iter()
+        .fold(0.0, f32::max);
+    let readout_room = (widest + 16.0).max(64.0);
     let track = Rect::from_min_max(
         pos2(cell.left() + 8.0, cell.center().y - 2.0),
-        pos2(cell.right() - 64.0, cell.center().y + 2.0),
+        pos2(cell.right() - readout_room, cell.center().y + 2.0),
     );
     let hit = Rect::from_min_max(
         pos2(track.left() - 8.0, cell.top() + 8.0),
@@ -764,7 +791,8 @@ pub fn slider(
         Sense::hover()
     };
     let response = ui.interact(hit, Id::unique(("home slider", salt)), sense);
-    response.widget_info(|| egui::WidgetInfo::slider(enabled, f64::from(*value), label));
+    response.widget_info(|| egui::WidgetInfo::slider(enabled, *value as f64, label));
+    let last = last.max(1);
     let before = *value;
     if response.double_clicked() {
         *value = default;
@@ -772,16 +800,27 @@ pub fn slider(
         && (response.dragged() || response.clicked())
     {
         let t = ((at.x - track.left()) / track.width()).clamp(0.0, 1.0);
-        *value = (t * 100.0).round() as u8;
+        *value = (t * last as f32).round() as usize;
     }
     if response.has_focus() {
         let step = ui.input(|input| {
-            i32::from(input.key_pressed(egui::Key::ArrowRight))
-                - i32::from(input.key_pressed(egui::Key::ArrowLeft))
+            isize::from(input.key_pressed(egui::Key::ArrowRight))
+                - isize::from(input.key_pressed(egui::Key::ArrowLeft))
         });
-        *value = (i32::from(*value) + step * 5).clamp(0, 100) as u8;
+        *value = (*value as isize + step * key_step as isize).clamp(0, last as isize) as usize;
     }
-    let t = f32::from(*value) / 100.0;
+    *value = (*value).min(last);
+    let color = if enabled { pal().label } else { pal().dim };
+    let galley = line(ui, &readout(*value), 14.0, 450.0, color, readout_room - 8.0);
+    ui.painter().galley(
+        pos2(
+            cell.right() - 8.0 - galley.size().x,
+            cell.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        color,
+    );
+    let t = *value as f32 / last as f32;
     let knob = pos2(track.left() + t * track.width(), track.center().y);
     let (fill, rest, knob_color) = if enabled {
         (

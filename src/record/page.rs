@@ -4,7 +4,36 @@ use std::time::Duration;
 
 use crate::{home, i18n::Language};
 
-use super::{Folder, FrameRate, Quality, Settings};
+use super::{
+    Folder, FrameRate, Quality, REPLAY_MAX_SECONDS, REPLAY_MIN_SECONDS, Settings, replay_memory,
+};
+
+/// The replay length moves in steps of this many seconds.
+const REPLAY_STEP_SECONDS: u32 = 30;
+
+/// A length such as "45 s", "5 min" or "1:30 min".
+fn format_length(seconds: u32) -> String {
+    match (seconds / 60, seconds % 60) {
+        (0, seconds) => format!("{seconds} s"),
+        (minutes, 0) => format!("{minutes} min"),
+        (minutes, seconds) => format!("{minutes}:{seconds:02} min"),
+    }
+}
+
+/// A size such as "450 MB" or "2.9 GB", with the language's decimal mark.
+fn format_bytes(bytes: u64, lang: Language) -> String {
+    const GB: f64 = 1_000_000_000.0;
+    let bytes = bytes as f64;
+    if bytes >= GB {
+        let size = format!("{:.1} GB", bytes / GB);
+        match lang {
+            Language::English => size,
+            Language::Portuguese => size.replace('.', ","),
+        }
+    } else {
+        format!("{:.0} MB", bytes / 1_000_000.0)
+    }
+}
 
 /// What the page edits and shows. The app copies its settings in before
 /// each frame and takes the edits back after.
@@ -56,29 +85,42 @@ pub fn draw(
                 on_off,
                 true,
             );
-            let lengths = [
-                lang.text("30 seconds", "30 segundos"),
-                lang.text("60 seconds", "60 segundos"),
-            ];
-            if let Some(index) = home::dropdown(
+            let steps = (REPLAY_MAX_SECONDS - REPLAY_MIN_SECONDS) / REPLAY_STEP_SECONDS;
+            let mut step = (settings
+                .replay_length()
+                .as_secs()
+                .saturating_sub(u64::from(REPLAY_MIN_SECONDS))
+                / u64::from(REPLAY_STEP_SECONDS)) as usize;
+            let memory = replay_memory(settings.quality, settings.replay_length().as_secs() as u32);
+            let info = match lang {
+                Language::English => format!(
+                    "From 30 seconds to 20 minutes. The replay is kept in memory: about {} at 1080p and 60 fps with this quality, more at 4K.",
+                    format_bytes(memory, lang)
+                ),
+                Language::Portuguese => format!(
+                    "De 30 segundos a 20 minutos. O replay fica na memória: cerca de {} em 1080p a 60 fps com esta qualidade, mais em 4K.",
+                    format_bytes(memory, lang)
+                ),
+            };
+            if home::step_slider(
                 ui,
                 "replay length",
                 lang.text("Length", "Duração"),
-                None,
-                &lengths,
-                Some(usize::from(settings.replay_seconds >= 60)),
-                "",
+                Some(&info),
+                &mut step,
+                steps as usize,
+                0,
+                2,
+                |step| format_length(REPLAY_MIN_SECONDS + step as u32 * REPLAY_STEP_SECONDS),
                 settings.replay,
-                "",
-                "",
             ) {
-                settings.replay_seconds = if index == 1 { 60 } else { 30 };
+                settings.replay_seconds = REPLAY_MIN_SECONDS + step as u32 * REPLAY_STEP_SECONDS;
             }
             let status = match page.held {
                 Some(held) if held.as_secs() > 0 => format!(
-                    "{} · {} s",
+                    "{} · {}",
                     lang.text("Ready", "Pronto"),
-                    held.as_secs().min(settings.replay_length().as_secs())
+                    format_length(held.as_secs().min(settings.replay_length().as_secs()) as u32)
                 ),
                 Some(_) => lang.text("Starting…", "Iniciando…").to_owned(),
                 None if settings.replay => lang
@@ -336,5 +378,21 @@ pub fn choose_folder(owner: isize, title: &str) -> anyhow::Result<Option<std::pa
         })();
         CoUninitialize();
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lengths_and_sizes_read_well() {
+        assert_eq!(format_length(30), "30 s");
+        assert_eq!(format_length(60), "1 min");
+        assert_eq!(format_length(90), "1:30 min");
+        assert_eq!(format_length(1200), "20 min");
+        assert_eq!(format_bytes(450_000_000, Language::English), "450 MB");
+        assert_eq!(format_bytes(2_940_000_000, Language::English), "2.9 GB");
+        assert_eq!(format_bytes(2_940_000_000, Language::Portuguese), "2,9 GB");
     }
 }

@@ -38,8 +38,8 @@ impl Action {
             Self::Mute => lang.text("Mute or unmute", "Ativar ou desativar o mudo"),
             Self::SwitchOutput => lang.text("Switch audio output", "Trocar saída de áudio"),
             Self::SaveReplay => lang.text(
-                "Save the last 30 or 60 seconds",
-                "Salvar os últimos 30 ou 60 segundos",
+                "Save the last seconds (replay)",
+                "Salvar os últimos segundos (replay)",
             ),
             Self::ToggleRecording => {
                 lang.text("Start or stop recording", "Iniciar ou parar a gravação")
