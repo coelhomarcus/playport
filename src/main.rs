@@ -576,6 +576,8 @@ struct App {
     picture: picture::Picture,
     /// Saves the next frame as a PNG.
     screenshot_requested: bool,
+    /// The original picture shows while its shortcut is held.
+    showing_original: bool,
     /// The Filters window asked for a `.cube` file.
     lut_import: bool,
     /// A replay or recording action from the pause overlay.
@@ -798,9 +800,24 @@ impl App {
         self.ui_dirty = true;
     }
 
-    /// Runs the action of a keyboard or mouse shortcut.
+    /// Shows the original picture, or the filtered one again, from a held
+    /// shortcut.
+    fn show_original(&mut self, shown: bool) {
+        if self.showing_original == shown {
+            return;
+        }
+        self.showing_original = shown;
+        self.ui_dirty = true;
+        if let Some(presenter) = &self.presenter {
+            presenter.window.request_redraw();
+        }
+    }
+
+    /// Runs the action of a keyboard or mouse shortcut, or starts one that
+    /// lasts while it is held.
     fn run_shortcut(&mut self, action: keys::Action) {
         match action {
+            keys::Action::ShowOriginal => self.show_original(true),
             keys::Action::Mute => {
                 if let Some(audio) = &self.audio {
                     let mut mix = audio.mix();
@@ -1168,6 +1185,7 @@ impl App {
                 session_time: self.opened.elapsed(),
                 recording,
                 record_request: &mut self.record_request,
+                original: self.showing_original,
             },
         )?;
         if let Some(setup) = &mut self.setup {
@@ -2149,6 +2167,21 @@ impl ApplicationHandler<Event> for App {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.modifiers = modifiers.state();
+                // Modifiers alone show the original while exactly they are held.
+                if let Some(keys::Binding {
+                    input: keys::Input::Alone,
+                    modifiers: bound,
+                }) = keys::current().get(keys::Action::ShowOriginal)
+                    && keys::capturing().is_none()
+                {
+                    let held =
+                        keys::Mods::from(self.modifiers) == bound && !presenter.editing_text();
+                    if held != self.showing_original {
+                        self.showing_original = held;
+                        self.ui_dirty = true;
+                        presenter.window.request_redraw();
+                    }
+                }
                 if let Some(mods) = self.tap.changed(self.modifiers.into()) {
                     let binding = keys::Binding {
                         input: keys::Input::Alone,
@@ -2158,6 +2191,7 @@ impl ApplicationHandler<Event> for App {
                         self.ui_dirty = true;
                     } else if !presenter.editing_text()
                         && let Some(action) = keys::current().action(binding.input, mods)
+                        && !action.held()
                     {
                         self.run_shortcut(action);
                     }
@@ -2187,7 +2221,26 @@ impl ApplicationHandler<Event> for App {
                 position.to_logical(presenter.window.scale_factor()),
                 Instant::now(),
             ),
-            WindowEvent::CursorLeft { .. } | WindowEvent::Focused(false) => {
+            WindowEvent::MouseInput {
+                button: button @ (MouseButton::Middle | MouseButton::Back | MouseButton::Forward),
+                state: ElementState::Released,
+                ..
+            } => {
+                if keys::Mouse::from_winit(button).is_some_and(|mouse| {
+                    keys::current()
+                        .get(keys::Action::ShowOriginal)
+                        .is_some_and(|bound| bound.input == keys::Input::Mouse(mouse))
+                }) {
+                    self.show_original(false);
+                }
+            }
+            WindowEvent::Focused(false) => {
+                self.pointer = preview_pointer::Pointer::default();
+                presenter.set_cursor_hidden(false);
+                // The release of a held shortcut goes to another window.
+                self.show_original(false);
+            }
+            WindowEvent::CursorLeft { .. } => {
                 self.pointer = preview_pointer::Pointer::default();
                 presenter.set_cursor_hidden(false);
             }
@@ -2242,6 +2295,17 @@ impl ApplicationHandler<Event> for App {
                     .window
                     .set_fullscreen(self.fullscreen.then_some(Fullscreen::Borderless(None)));
                 self.ui_dirty = true;
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Released => {
+                // The key of a held shortcut ends it, whatever modifiers are
+                // still down.
+                if let Some(key) = keys::from_winit(&event.logical_key)
+                    && keys::current()
+                        .get(keys::Action::ShowOriginal)
+                        .is_some_and(|bound| bound.input == keys::Input::Key(key))
+                {
+                    self.show_original(false);
+                }
             }
             WindowEvent::RedrawRequested => {
                 if let Err(error) = self.redraw() {
@@ -2733,6 +2797,7 @@ fn run() -> Result<()> {
         filters,
         picture,
         screenshot_requested: false,
+        showing_original: false,
         lut_import: false,
         record_request: None,
         toast: None,

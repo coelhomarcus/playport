@@ -21,15 +21,19 @@ pub enum Action {
     SwitchOutput,
     SaveReplay,
     ToggleRecording,
+    /// Shows the picture without filters, the LUT and the picture
+    /// adjustments while it is held.
+    ShowOriginal,
 }
 
 impl Action {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Screenshot,
         Self::Mute,
         Self::SwitchOutput,
         Self::SaveReplay,
         Self::ToggleRecording,
+        Self::ShowOriginal,
     ];
 
     pub fn label(self, lang: Language) -> &'static str {
@@ -44,7 +48,17 @@ impl Action {
             Self::ToggleRecording => {
                 lang.text("Start or stop recording", "Iniciar ou parar a gravação")
             }
+            Self::ShowOriginal => lang.text(
+                "Hold to see the original picture",
+                "Segurar para ver a imagem original",
+            ),
         }
+    }
+
+    /// Whether the action lasts while its shortcut is held, instead of
+    /// running once when it is pressed.
+    pub fn held(self) -> bool {
+        self == Self::ShowOriginal
     }
 
     fn default_binding(self) -> Binding {
@@ -54,6 +68,7 @@ impl Action {
             Self::SwitchOutput => egui::Key::O,
             Self::SaveReplay => egui::Key::F9,
             Self::ToggleRecording => egui::Key::F8,
+            Self::ShowOriginal => egui::Key::C,
         };
         Binding {
             input: Input::Key(key),
@@ -544,6 +559,20 @@ mod tests {
         assert_eq!(tap.changed(Mods::default()), None);
         assert_eq!(tap.changed(shift), None);
         assert_eq!(tap.changed(Mods::default()), Some(shift));
+    }
+
+    #[test]
+    fn keys_files_from_before_the_original_view_bind_it_to_c() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("keys.json");
+        std::fs::write(&path, r#"{"mute":"Ctrl+K"}"#).unwrap();
+        let map = Keymap::load(&path);
+        assert_eq!(map.get(Action::ShowOriginal).unwrap().text(), "C");
+        assert!(Action::ShowOriginal.held() && !Action::Screenshot.held());
+        // A key taken from it leaves it unbound, as for any action.
+        let mut map = map;
+        map.set(Action::Screenshot, Binding::parse("C"));
+        assert_eq!(map.get(Action::ShowOriginal), None);
     }
 
     #[test]

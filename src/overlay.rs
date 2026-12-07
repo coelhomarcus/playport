@@ -1414,6 +1414,29 @@ pub fn recording_badge(ctx: &egui::Context, elapsed: std::time::Duration) {
         });
 }
 
+/// A small label at the top of the preview while the original picture
+/// shows in place of the filtered one.
+pub fn original_badge(ctx: &egui::Context, lang: crate::i18n::Language) {
+    let area = ctx.content_rect();
+    egui::Area::new(Id::unique("original badge"))
+        .order(egui::Order::Foreground)
+        .interactable(false)
+        .pivot(egui::Align2::CENTER_TOP)
+        .fixed_pos(pos2(area.center().x, area.top() + 8.0))
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(Color32::from_black_alpha(110))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(8, 3))
+                .show(ui, |ui| {
+                    ui.label(
+                        text(lang.text("Original", "Original"), 11.5, 600.0)
+                            .color(TEXT.gamma_multiply(0.85)),
+                    );
+                });
+        });
+}
+
 /// A bar graph of frame intervals in milliseconds, newest on the right, with
 /// a line at the expected interval. Late frames are drawn in the warning color.
 pub fn frame_graph(

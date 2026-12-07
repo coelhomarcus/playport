@@ -235,6 +235,9 @@ pub struct Controls<'a> {
     pub overlay_enabled: bool,
     /// How long the app has been open, shown in the pause overlay.
     pub session_time: Duration,
+    /// Shows the picture as captured, without the filters, the LUT and the
+    /// picture adjustments, while its shortcut is held.
+    pub original: bool,
 }
 
 /// The tool windows of the pause overlay, in taskbar order.
@@ -2292,6 +2295,9 @@ impl Presenter {
             if let Some((title, detail, ok)) = controls.toast.filter(|_| !showing_setup) {
                 crate::overlay::toast(ui.ctx(), title, detail, ok);
             }
+            if controls.original && !showing_setup {
+                crate::overlay::original_badge(ui.ctx(), *controls.language);
+            }
             if let Some(elapsed) = controls
                 .recording
                 .filter(|_| !showing_setup && !*controls.menu_open)
@@ -2339,13 +2345,18 @@ impl Presenter {
 
         // HDR output keeps the picture untouched.
         let hdr = self.output.hdr_input().is_some();
-        let crt_settings = controls.filters.active_crt().filter(|_| !hdr);
-        let look_settings = controls.filters.active_look().filter(|_| !hdr);
-        let sharpen = if hdr {
-            0.0
+        // The original picture draws as with no filter; the resampling
+        // method stays, so the picture keeps its place and size.
+        let unfiltered;
+        let filters = if controls.original {
+            unfiltered = controls.filters.original();
+            &unfiltered
         } else {
-            controls.filters.sharpen_strength()
+            &*controls.filters
         };
+        let crt_settings = filters.active_crt().filter(|_| !hdr);
+        let look_settings = filters.active_look().filter(|_| !hdr);
+        let sharpen = if hdr { 0.0 } else { filters.sharpen_strength() };
         let scan = crt_settings
             .filter(|crt| crt.scan && !showing_setup && !*controls.menu_open)
             .zip(mode)
@@ -2365,23 +2376,19 @@ impl Presenter {
         };
         // The color LUT grades in the decode pass, before the resampling
         // method or the screen filter.
-        let lut_settings = controls
-            .filters
-            .active_lut()
-            .filter(|_| !hdr)
-            .map(|(grade, lut)| {
-                if self.video_lut.set(&self.device, &self.queue, &lut)
-                    && let Some(video) = &mut self.video
-                {
-                    video.rebind(
-                        &self.device,
-                        &self.pipeline,
-                        &self.uniforms,
-                        &self.video_lut,
-                    );
-                }
-                grade.decode_settings(&lut)
-            });
+        let lut_settings = filters.active_lut().filter(|_| !hdr).map(|(grade, lut)| {
+            if self.video_lut.set(&self.device, &self.queue, &lut)
+                && let Some(video) = &mut self.video
+            {
+                video.rebind(
+                    &self.device,
+                    &self.pipeline,
+                    &self.uniforms,
+                    &self.video_lut,
+                );
+            }
+            grade.decode_settings(&lut)
+        });
         let video_bind = if !showing_setup && (controls.show_picture || observation.is_some()) {
             self.video.as_ref().and_then(UploadTextures::bind_group)
         } else {
@@ -2405,7 +2412,7 @@ impl Presenter {
         if overlay.crop_guide {
             picture.crop = crate::picture::Crop::default();
         }
-        if self.output.hdr_input().is_some() {
+        if self.output.hdr_input().is_some() || controls.original {
             picture.adjust = crate::picture::Adjust::default();
         }
         // Bob shows the second field of each frame half a frame later.
@@ -2646,7 +2653,7 @@ impl Presenter {
         if std::mem::take(controls.screenshot) && !showing_setup {
             let taken = match shot_input {
                 Some((mode, color, window)) => {
-                    self.take_screenshot(mode, &color, &picture, field, controls.filters, window)
+                    self.take_screenshot(mode, &color, &picture, field, filters, window)
                 }
                 None => Err(anyhow!("there is no picture to save")),
             };

@@ -268,6 +268,16 @@ impl Filters {
         }
     }
 
+    /// The same settings with every filter and the LUT off, for the
+    /// original picture shown while its shortcut is held.
+    pub fn original(&self) -> Self {
+        Self {
+            kind: Kind::None,
+            lut: false,
+            ..self.clone()
+        }
+    }
+
     /// The CRT settings to draw with, when the CRT filter is on.
     pub fn active_crt(&self) -> Option<Crt> {
         (self.kind == Kind::Crt).then(|| {
@@ -461,6 +471,23 @@ mod tests {
         assert!(filters.active_look().is_none() && filters.active_lut().is_some());
         filters.lut = false;
         assert!(filters.active_lut().is_none());
+    }
+
+    #[test]
+    fn the_original_picture_draws_nothing_of_the_filters() {
+        for kind in Kind::ALL {
+            let filters = Filters {
+                kind,
+                lut: true,
+                ..Filters::default()
+            };
+            let original = filters.original();
+            assert!(original.active_crt().is_none() && original.active_look().is_none());
+            assert!(original.active_lut().is_none() && original.sharpen_strength() == 0.0);
+            assert!(!original.draws_picture());
+            // Only what is drawn changes: the settings stay for afterwards.
+            assert_eq!(original.grade, filters.grade);
+        }
     }
 
     #[test]

@@ -1103,6 +1103,7 @@ pub(crate) fn shortcut_groups(
                     lang.text("Toggle fullscreen", "Alternar tela cheia"),
                 ),
                 ShortcutRow::Action(Action::Screenshot),
+                ShortcutRow::Action(Action::ShowOriginal),
             ],
         ),
         (

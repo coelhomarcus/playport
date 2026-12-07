@@ -45,6 +45,7 @@ PlayPort targets Windows 11 x64 and is not code-signed, so on the first download
 | **F9** | Save the replay, the last 30 seconds by default, by default to `PlayPort` in your Videos folder |
 | **F8** | Start or stop a recording |
 | **M** | Mute or unmute the monitored audio |
+| Hold **C** | See the original picture, without filters, the LUT and the picture adjustments |
 
 These are the defaults: on the **Shortcuts** page of the home screen or the pause menu, click a key and press another, a side or middle mouse button, or Ctrl, Shift or Alt alone, with Ctrl, Shift or Alt as modifiers if you like. **Esc**, right click and double click stay fixed.
 
