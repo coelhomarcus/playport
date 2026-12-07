@@ -1212,7 +1212,7 @@ pub fn dropdown(ui: &mut Ui, id: &str, options: &[(&str, &str)], selected: usize
     egui::Popup::from_toggle_button_response(&response)
         .id(popup_id)
         .width(rect.width())
-        .gap(4.0)
+        .gap(0.0)
         .align(egui::RectAlign::BOTTOM_START)
         .frame(popup_frame())
         .show(|ui| {

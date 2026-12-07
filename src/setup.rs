@@ -1674,6 +1674,29 @@ mod tests {
         assert_eq!(key(&setup), Some(profile_mode_key(&mode(1920, 1080))));
         // The field shows the current size; the list repeats it, then the other.
         click(&mut setup, "1920 × 1080", false);
+        // The open list meets its field: nothing behind shows through the
+        // space between them.
+        let centers: Vec<_> = frame(&mut setup, vec![])
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(text) if text.galley.text() == "1920 × 1080" => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .collect();
+        let (field, first) = (centers[0], centers[centers.len() - 1]);
+        let field_bottom = field.y + crate::home::ROW / 2.0;
+        let mut y = field_bottom;
+        while y < first.y {
+            let layer = ctx.layer_id_at(egui::pos2(first.x, y));
+            assert_eq!(
+                layer.map(|layer| layer.order),
+                Some(egui::Order::Foreground),
+                "the list leaves a gap at y = {y}"
+            );
+            y += 0.5;
+        }
         click(&mut setup, "1280 × 720", true);
         assert_eq!(key(&setup), Some(profile_mode_key(&mode(1280, 720))));
         assert!(!egui::Popup::is_any_open(&ctx));

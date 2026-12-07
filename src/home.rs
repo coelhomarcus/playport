@@ -20,7 +20,7 @@ pub const SIDEBAR_WIDTH: f32 = 88.0;
 const SIDEBAR_ITEM: f32 = 68.0;
 const HEADER_HEIGHT: f32 = 56.0;
 const CARD_HEADER: f32 = 52.0;
-const ROW: f32 = 49.0;
+pub(crate) const ROW: f32 = 49.0;
 const OPTION: f32 = 44.0;
 const PAD: f32 = 16.0;
 
@@ -589,7 +589,7 @@ pub fn dropdown(
         .anchor(cell)
         .align(egui::RectAlign::BOTTOM_END)
         .align_alternatives(&[egui::RectAlign::TOP_END])
-        .gap(8.0)
+        .gap(0.0)
         .width(width)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .frame(
