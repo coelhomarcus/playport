@@ -238,6 +238,11 @@ pub struct Controls<'a> {
     /// Shows the picture as captured, without the filters, the LUT and the
     /// picture adjustments, while its shortcut is held.
     pub original: bool,
+    /// The Gallery window's state, the Recording page's folders it reads and
+    /// the output its videos play on.
+    pub gallery: &'a mut crate::gallery::Gallery,
+    pub gallery_folders: [Option<std::path::PathBuf>; 3],
+    pub gallery_output: crate::audio::Endpoint,
 }
 
 /// The tool windows of the pause overlay, in taskbar order.
@@ -250,10 +255,11 @@ enum Tool {
     Signal,
     Performance,
     Shortcuts,
+    Gallery,
 }
 
 impl Tool {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Display,
         Self::Picture,
         Self::Filters,
@@ -261,6 +267,7 @@ impl Tool {
         Self::Signal,
         Self::Performance,
         Self::Shortcuts,
+        Self::Gallery,
     ];
 
     fn index(self) -> usize {
@@ -277,6 +284,7 @@ impl Tool {
             Self::Signal => "signal",
             Self::Performance => "performance",
             Self::Shortcuts => "shortcuts",
+            Self::Gallery => "gallery",
         }
     }
 
@@ -299,13 +307,16 @@ impl Tool {
             Self::Signal => (Icon::Signal, lang.text("Signal", "Sinal")),
             Self::Performance => (Icon::Gauge, lang.text("Performance", "Desempenho")),
             Self::Shortcuts => (Icon::Keyboard, lang.text("Shortcuts", "Atalhos")),
+            Self::Gallery => (Icon::Images, lang.text("Gallery", "Galeria")),
         }
     }
 
-    /// The width a window opens with. The frame counter starts narrow.
+    /// The width a window opens with. The frame counter starts narrow and
+    /// the gallery, the largest, wide.
     fn width(self) -> f32 {
         match self {
             Self::Performance => 300.0,
+            Self::Gallery => 720.0,
             _ => crate::overlay::WINDOW_WIDTH,
         }
     }
@@ -326,6 +337,7 @@ impl Tool {
             Self::Signal => egui::pos2(left, top + 48.0),
             Self::Performance => egui::pos2(right, top),
             Self::Shortcuts => egui::pos2(center + 36.0, top + 48.0),
+            Self::Gallery => egui::pos2(center, top + 24.0),
         }
     }
 }
@@ -821,8 +833,37 @@ fn tool_content(
         Tool::Shortcuts => {
             crate::setup::shortcuts(ui, controls.session.alternate_audio, lang);
         }
+        Tool::Gallery => gallery_content(ui, controls),
     }
     crop_guide
+}
+
+fn gallery_context(controls: &Controls<'_>) -> crate::gallery::Context {
+    crate::gallery::Context {
+        folders: controls.gallery_folders.clone(),
+        output: controls.gallery_output.clone(),
+        lang: *controls.language,
+        window_fullscreen: *controls.fullscreen,
+        toggle_window: false,
+    }
+}
+
+/// The Gallery window: the grid, or the open file in a 16:9 viewer as wide
+/// as the window.
+fn gallery_content(ui: &mut egui::Ui, controls: &mut Controls<'_>) {
+    let mut cx = gallery_context(controls);
+    if !controls.gallery.viewing() {
+        ui.add_space(4.0);
+        controls.gallery.draw_grid(ui, &mut cx);
+    } else if !controls.gallery.fills_window() {
+        let width = ui.available_width();
+        let height = width * 9.0 / 16.0 + crate::gallery::VIEWER_CHROME;
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+        controls.gallery.draw_viewer(ui, rect, &mut cx);
+    }
+    if cx.toggle_window {
+        *controls.fullscreen = !*controls.fullscreen;
+    }
 }
 
 /// The filters window: which main filter is on and its settings, the color
@@ -1561,6 +1602,25 @@ fn preview_overlay(
     use crate::overlay;
     let lang = *controls.language;
     let ctx = root.ctx().clone();
+    // The gallery's file in fullscreen covers the menu.
+    if controls.gallery.fills_window() {
+        let screen = ctx.content_rect();
+        let mut cx = gallery_context(controls);
+        egui::Area::new(egui::Id::unique("gallery fullscreen"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .show(&ctx, |ui| {
+                ui.set_min_size(screen.size());
+                controls.gallery.draw_viewer(ui, screen, &mut cx);
+            });
+        if cx.toggle_window {
+            *controls.fullscreen = !*controls.fullscreen;
+        }
+        return OverlayOutput {
+            rects: vec![screen],
+            crop_guide: false,
+        };
+    }
     // Double-clicking the picture toggles fullscreen, as without the menu.
     if overlay::backdrop(root).double_clicked() {
         *controls.fullscreen = !*controls.fullscreen;
@@ -1736,6 +1796,10 @@ fn preview_overlay(
         }
         output.crop_guide |= crop_guide;
         *tool.state(controls.layout) = state;
+    }
+    // The gallery stays over the other windows.
+    if Tool::Gallery.state(controls.layout).open {
+        ctx.move_to_top(window_layer(Tool::Gallery.id()));
     }
     if output.crop_guide
         && let Some(mode) = mode

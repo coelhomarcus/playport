@@ -44,6 +44,9 @@ const GAP: f32 = 14.0;
 const TILE_INFO: f32 = 58.0;
 const BAR: f32 = 52.0;
 const CONTROLS: f32 = 60.0;
+/// What the viewer adds around a picture: its top bar, its controls and
+/// the margin.
+pub const VIEWER_CHROME: f32 = BAR + CONTROLS + 16.0;
 /// The controls hide after this long without the pointer moving, while a
 /// video plays in fullscreen.
 const IDLE: Duration = Duration::from_millis(2500);
@@ -326,6 +329,11 @@ impl Gallery {
     /// Whether the viewer is open.
     pub fn viewing(&self) -> bool {
         self.viewer.is_some()
+    }
+
+    /// Leaves fullscreen and keeps the viewer open.
+    pub fn exit_fullscreen(&mut self, cx: &mut Context) {
+        self.set_fullscreen(false, cx);
     }
 
     /// Stops playing, when the page is left.

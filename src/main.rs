@@ -587,6 +587,8 @@ struct App {
     fullscreen: bool,
     preview_menu_enabled: bool,
     menu_open: bool,
+    /// The pause menu's Gallery window.
+    gallery: gallery::Gallery,
     pointer: preview_pointer::Pointer,
     ui_dirty: bool,
     occluded_since: Option<Instant>,
@@ -1141,6 +1143,14 @@ impl App {
         let previous_delay = self.audio.as_ref().map(|_| self.audio_delay_ms);
         let mut audio_delay = previous_delay;
         let mut go_home = false;
+        let gallery_folders =
+            record::Folder::ALL.map(|kind| self.recorder.settings.chosen(kind).clone());
+        let gallery_output = self
+            .active_profile
+            .as_ref()
+            .and_then(|profile| profile.audio_output.as_deref())
+            .and_then(|output| audio::Endpoint::parse(output).ok())
+            .unwrap_or_default();
         self.ui_dirty = false;
         let frame = presenter.draw(
             self.mode.as_ref(),
@@ -1187,6 +1197,9 @@ impl App {
                 recording,
                 record_request: &mut self.record_request,
                 original: self.showing_original,
+                gallery: &mut self.gallery,
+                gallery_folders,
+                gallery_output,
             },
         )?;
         if let Some(setup) = &mut self.setup {
@@ -1199,6 +1212,30 @@ impl App {
         if was_menu_open != self.menu_open {
             self.pointer.reset(Instant::now());
             self.ui_dirty = true;
+        }
+        // The Gallery window plays only while it shows: in the open menu,
+        // or pinned over the preview, where it is not fullscreen.
+        if !self.menu_open || self.setup.is_some() {
+            let pinned = self
+                .layout
+                .windows
+                .get("gallery")
+                .is_some_and(|window| window.open && window.pinned);
+            let mut cx = gallery::Context {
+                folders: Default::default(),
+                output: Default::default(),
+                lang: self.language,
+                window_fullscreen: self.fullscreen,
+                toggle_window: false,
+            };
+            if pinned && self.setup.is_none() {
+                self.gallery.exit_fullscreen(&mut cx);
+            } else {
+                self.gallery.leave(&mut cx);
+            }
+            if cx.toggle_window {
+                self.fullscreen = !self.fullscreen;
+            }
         }
         if was_fullscreen != self.fullscreen {
             presenter
@@ -2149,9 +2186,15 @@ impl ApplicationHandler<Event> for App {
             } => self.tap.other_input(),
             _ => {}
         }
+        // With a file open in the menu's Gallery, Esc closes the file first.
+        let gallery_escape = self.menu_open
+            && self.gallery.viewing()
+            && matches!(&event, WindowEvent::KeyboardInput { event, .. }
+                if event.logical_key == Key::Named(NamedKey::Escape));
         if self.setup.is_none()
             && self.preview_menu_enabled
             && !on_title_bar
+            && !gallery_escape
             // While a shortcut listens for its key, Esc cancels that instead.
             && keys::capturing().is_none()
             && let Some(toggle) = preview_pointer::menu_toggle(&event)
@@ -2805,6 +2848,7 @@ fn run() -> Result<()> {
         fullscreen: false,
         preview_menu_enabled,
         menu_open: false,
+        gallery: Default::default(),
         pointer: preview_pointer::Pointer::default(),
         ui_dirty: true,
         occluded_since: None,

@@ -23,7 +23,7 @@ PlayPort is an open-source player for capture cards. It shows a console, or any 
 - **Audio:** monitoring through any output, with volume, mute and a delay to line the sound up with the picture.
 - **Pause menu:** press **Esc** for tool windows you can drag, resize and pin over the game, screenshots with **F12**, and a frame time graph.
 - **Instant replay and recording:** press **F9** to save the last 30 seconds to 20 minutes of the game, or **F8** to start and stop a recording. Both are MP4 files (H.264 on the graphics card's encoder, AAC sound) with the game audio and an optional microphone, each at its own volume, encoded off the preview's path so the picture keeps its latency.
-- **Gallery:** the screenshots, recordings and replays in a grid, newest first, filtered by kind, with a viewer for pictures, a player with a seek bar, volume and fullscreen for videos, and buttons to show a file in File Explorer, open it in its app or move it to the Recycle Bin.
+- **Gallery:** the screenshots, recordings and replays in a grid, newest first, filtered by kind, with a viewer for pictures, a player with a seek bar, volume and fullscreen for videos, and buttons to show a file in File Explorer, open it in its app or move it to the Recycle Bin, on the home screen or as a window of the pause menu.
 - **Themes:** **Vice**, a sunset of blue, magenta and orange, is the default, and **Classic** keeps PlayPort's original green look. Each theme brings its own logo and window icon.
 - **Diagnostics:** reports with frame timing, capture latency, lost frames, signal state and audio clocks, and synthetic test patterns, HDR included.
 

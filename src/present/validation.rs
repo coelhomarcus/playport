@@ -643,6 +643,9 @@ fn preview_controls_fit_inside_the_window_with_and_without_audio() {
             overlay_enabled: true,
             session_time: std::time::Duration::from_secs(754),
             original: false,
+            gallery: &mut crate::gallery::Gallery::default(),
+            gallery_folders: [None, None, None],
+            gallery_output: crate::audio::Endpoint::Default,
         };
         for size in [egui::vec2(1100.0, 690.0), egui::vec2(340.0, 240.0)] {
             let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
@@ -720,6 +723,9 @@ fn tool_windows_resize_from_their_edges_and_keep_the_size_when_pinned() {
         overlay_enabled: true,
         session_time: Duration::ZERO,
         original: false,
+        gallery: &mut crate::gallery::Gallery::default(),
+        gallery_folders: [None, None, None],
+        gallery_output: crate::audio::Endpoint::Default,
     };
     let perf = super::performance::Summary::default();
     let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0));
@@ -1109,6 +1115,9 @@ fn a_dropped_window_snaps_beside_another() {
         overlay_enabled: true,
         session_time: Duration::ZERO,
         original: false,
+        gallery: &mut crate::gallery::Gallery::default(),
+        gallery_folders: [None, None, None],
+        gallery_output: crate::audio::Endpoint::Default,
     };
     let perf = super::performance::Summary::default();
     let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0));
