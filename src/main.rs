@@ -29,6 +29,7 @@ mod clock;
 mod crt;
 mod diagnostics;
 mod filter;
+mod gallery;
 mod grade;
 mod home;
 mod hotplug;

@@ -28,7 +28,59 @@ pub fn now() -> Option<LocalTime> {
     })
 }
 
+/// When `time` was, in local time.
+pub fn local(time: std::time::SystemTime) -> Option<LocalTime> {
+    use windows::Win32::{
+        Foundation::{FILETIME, SYSTEMTIME},
+        System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime},
+    };
+    // FILETIME counts 100 ns from 1601, 11 644 473 600 seconds before 1970.
+    let since_unix = time.duration_since(std::time::UNIX_EPOCH).ok()?;
+    let ticks = (since_unix.as_nanos() / 100) as u64 + 11_644_473_600 * 10_000_000;
+    let file = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let mut universal = SYSTEMTIME::default();
+    let mut local = SYSTEMTIME::default();
+    // SAFETY: both calls only read and write the values given.
+    unsafe {
+        FileTimeToSystemTime(&file, &mut universal).ok()?;
+        SystemTimeToTzSpecificLocalTime(None, &universal, &mut local).ok()?;
+    }
+    Some(LocalTime {
+        year: i32::from(local.wYear),
+        month: u32::from(local.wMonth),
+        day: u32::from(local.wDay),
+        weekday: u32::from(local.wDayOfWeek),
+        hour: u32::from(local.wHour),
+        minute: u32::from(local.wMinute),
+        second: u32::from(local.wSecond),
+    })
+}
+
 impl LocalTime {
+    /// "6 de dez. de 2026" in Portuguese, "Dec 6, 2026" in English.
+    pub fn short_date(&self, lang: Language) -> String {
+        let month = self.month.clamp(1, 12) as usize - 1;
+        match lang {
+            Language::Portuguese => {
+                const MONTHS: [&str; 12] = [
+                    "jan.", "fev.", "mar.", "abr.", "mai.", "jun.", "jul.", "ago.", "set.", "out.",
+                    "nov.", "dez.",
+                ];
+                format!("{} de {} de {}", self.day, MONTHS[month], self.year)
+            }
+            Language::English => {
+                const MONTHS: [&str; 12] = [
+                    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov",
+                    "Dec",
+                ];
+                format!("{} {}, {}", MONTHS[month], self.day, self.year)
+            }
+        }
+    }
+
     /// "14:32" in Portuguese, "2:32 pm" in English.
     pub fn time(&self, lang: Language) -> String {
         match lang {

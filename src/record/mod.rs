@@ -1522,6 +1522,9 @@ mod tests {
             (17_000_000..=21_000_000).contains(&last_audio),
             "{name}: audio ends at {last_audio}"
         );
+        // The gallery plays it back.
+        crate::gallery::media::check_clip(&path)?;
+        crate::gallery::player::check_playback(&path)?;
         Ok(name)
     }
 

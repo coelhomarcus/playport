@@ -18,6 +18,10 @@ fn pal() -> &'static crate::theme::Palette {
 
 pub const SIDEBAR_WIDTH: f32 = 88.0;
 const SIDEBAR_ITEM: f32 = 68.0;
+/// The tightest a page may sit in the sidebar: its icon and name still fit.
+const SIDEBAR_ITEM_MIN: f32 = 60.0;
+/// The room kept below the pages for the version.
+const SIDEBAR_FOOTER: f32 = 30.0;
 const HEADER_HEIGHT: f32 = 56.0;
 const CARD_HEADER: f32 = 52.0;
 pub(crate) const ROW: f32 = 49.0;
@@ -78,10 +82,15 @@ pub struct Page<'a> {
 /// Returns the page clicked.
 pub fn sidebar(ui: &mut Ui, area: Rect, pages: &[Page<'_>], footer: &str) -> Option<usize> {
     let mut picked = None;
+    // Pages draw closer together when a short window would push the last
+    // one onto the version below.
+    let item = ((area.height() - SIDEBAR_FOOTER) / pages.len().max(1) as f32)
+        .clamp(SIDEBAR_ITEM_MIN, SIDEBAR_ITEM);
+    let squeeze = (SIDEBAR_ITEM - item) / 2.0;
     for (index, page) in pages.iter().enumerate() {
         let rect = Rect::from_min_size(
-            pos2(area.left(), area.top() + index as f32 * SIDEBAR_ITEM),
-            vec2(area.width(), SIDEBAR_ITEM),
+            pos2(area.left(), area.top() + index as f32 * item),
+            vec2(area.width(), item),
         );
         let response = ui.interact(rect, Id::unique(("home page", index)), Sense::click());
         response.widget_info(|| {
@@ -96,7 +105,10 @@ pub fn sidebar(ui: &mut Ui, area: Rect, pages: &[Page<'_>], footer: &str) -> Opt
         if page.active {
             crate::theme::paint_gradient(
                 painter,
-                Rect::from_min_size(pos2(rect.left() + 7.0, rect.top() + 12.0), vec2(3.0, 44.0)),
+                Rect::from_min_size(
+                    pos2(rect.left() + 7.0, rect.top() + 12.0 - squeeze),
+                    vec2(3.0, 44.0),
+                ),
                 1.5,
                 pal().mark,
                 true,
@@ -106,12 +118,18 @@ pub fn sidebar(ui: &mut Ui, area: Rect, pages: &[Page<'_>], footer: &str) -> Opt
         paint_icon(
             painter,
             page.icon,
-            Rect::from_center_size(pos2(rect.center().x, rect.top() + 24.0), vec2(22.0, 22.0)),
+            Rect::from_center_size(
+                pos2(rect.center().x, rect.top() + 24.0 - squeeze),
+                vec2(22.0, 22.0),
+            ),
             color,
         );
         let label = line(ui, page.label, 12.0, 500.0, color, rect.width() - 4.0);
         ui.painter().galley(
-            pos2(rect.center().x - label.size().x / 2.0, rect.top() + 42.0),
+            pos2(
+                rect.center().x - label.size().x / 2.0,
+                rect.top() + 42.0 - squeeze,
+            ),
             label,
             color,
         );
@@ -127,6 +145,12 @@ pub fn sidebar(ui: &mut Ui, area: Rect, pages: &[Page<'_>], footer: &str) -> Opt
             picked = Some(index);
         }
     }
+    // The version only where the pages leave room for it.
+    let footer = if area.top() + pages.len() as f32 * item <= area.bottom() - SIDEBAR_FOOTER + 4.0 {
+        footer
+    } else {
+        ""
+    };
     ui.painter().text(
         pos2(area.center().x, area.bottom() - 14.0),
         Align2::CENTER_BOTTOM,

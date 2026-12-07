@@ -2284,8 +2284,12 @@ impl Presenter {
             crate::keys::begin_frame();
             if let Some(setup) = controls.setup.as_deref_mut() {
                 let lang = *controls.language;
+                setup.window_fullscreen = *controls.fullscreen;
                 if setup.draw(ui, &controls.session, mode, lang) {
                     *controls.language = lang.other();
+                }
+                if std::mem::take(&mut setup.toggle_fullscreen) {
+                    *controls.fullscreen = !*controls.fullscreen;
                 }
             } else if *controls.menu_open {
                 overlay = preview_overlay(ui, &mut controls, mode, display_rate, &perf);

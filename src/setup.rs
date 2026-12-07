@@ -237,6 +237,7 @@ enum SetupPage {
     Audio,
     Startup,
     Recording,
+    Gallery,
     Shortcuts,
     Signal,
     Settings,
@@ -252,6 +253,7 @@ impl SetupPage {
             Self::Audio => (Icon::Audio, lang.text("Audio", "Áudio")),
             Self::Startup => (Icon::Power, lang.text("Startup", "Iniciar")),
             Self::Recording => (Icon::Record, lang.text("Recording", "Gravação")),
+            Self::Gallery => (Icon::Images, lang.text("Gallery", "Galeria")),
             Self::Shortcuts => (Icon::Keyboard, lang.text("Shortcuts", "Atalhos")),
             Self::Signal => (Icon::Signal, lang.text("Signal", "Sinal")),
             Self::Settings => (Icon::Gear, lang.text("Settings", "Ajustes")),
@@ -308,6 +310,11 @@ pub struct Setup {
     kept_audio: (String, String),
     /// The Recording page, filled in by the app before each frame.
     pub recording: crate::record::page::Page,
+    pub gallery: crate::gallery::Gallery,
+    /// Whether the window is fullscreen, set by the app before each frame.
+    pub window_fullscreen: bool,
+    /// Set when a page asks the window to enter or leave fullscreen.
+    pub toggle_fullscreen: bool,
 }
 
 impl Setup {
@@ -335,6 +342,9 @@ impl Setup {
             profiles: Default::default(),
             kept_audio: Default::default(),
             recording: Default::default(),
+            gallery: Default::default(),
+            window_fullscreen: false,
+            toggle_fullscreen: false,
         };
         setup.focus(editing);
         setup
@@ -419,6 +429,7 @@ impl Setup {
             SetupPage::Audio,
             SetupPage::Startup,
             SetupPage::Recording,
+            SetupPage::Gallery,
             SetupPage::Shortcuts,
         ];
         if self.allow_cancel {
@@ -468,6 +479,13 @@ impl Setup {
         // leaving the home screen.
         let popup_open = egui::Popup::is_any_open(root.ctx());
         let screen = root.ctx().content_rect();
+        if self.page == SetupPage::Gallery && self.gallery.fills_window() {
+            // The gallery's viewer covers the whole window.
+            let mut cx = self.gallery_context(lang);
+            self.gallery.draw_viewer(root, screen, &mut cx);
+            self.toggle_fullscreen |= cx.toggle_window;
+            return false;
+        }
         let layout = home::layout(root, screen);
 
         let pages = self.pages();
@@ -488,6 +506,11 @@ impl Setup {
             &entries,
             concat!("v", env!("CARGO_PKG_VERSION")),
         ) {
+            if self.page == SetupPage::Gallery {
+                let mut cx = self.gallery_context(lang);
+                self.gallery.leave(&mut cx);
+                self.toggle_fullscreen |= cx.toggle_window;
+            }
             self.page = pages[index];
         }
 
@@ -529,6 +552,13 @@ impl Setup {
 
         crate::update::poll(root.ctx());
         let mut switch_language = false;
+        if self.page == SetupPage::Gallery && self.gallery.viewing() {
+            let mut cx = self.gallery_context(lang);
+            self.gallery.draw_viewer(root, layout.body, &mut cx);
+            self.toggle_fullscreen |= cx.toggle_window;
+            return false;
+        }
+        let mut gallery_cx = (self.page == SetupPage::Gallery).then(|| self.gallery_context(lang));
         home::body(root, layout.body, |ui| {
             if let Some(message) = &self.message {
                 home::notice(ui, &lang.status(message), true);
@@ -551,6 +581,12 @@ impl Setup {
                         .map(|audio| audio.inputs.as_slice());
                     crate::record::page::draw(ui, &mut self.recording, inputs, lang);
                 }
+                SetupPage::Gallery => {
+                    if let Some(cx) = &mut gallery_cx {
+                        self.gallery.draw_grid(ui, cx);
+                        self.toggle_fullscreen |= cx.toggle_window;
+                    }
+                }
                 SetupPage::Shortcuts => home_shortcuts(ui, lang),
                 SetupPage::Signal => home_signal(ui, session, mode, lang),
                 SetupPage::Settings => switch_language = home_settings(ui, lang),
@@ -565,6 +601,25 @@ impl Setup {
             self.cancel = true;
         }
         switch_language
+    }
+
+    /// What the gallery needs: the Recording page's folders, the selected
+    /// profile's audio output and the window's fullscreen state.
+    fn gallery_context(&self, lang: Language) -> crate::gallery::Context {
+        let output = self
+            .profile()
+            .audio_output
+            .as_deref()
+            .and_then(|output| crate::audio::Endpoint::parse(output).ok())
+            .unwrap_or_default();
+        let settings = &self.recording.settings;
+        crate::gallery::Context {
+            folders: crate::record::Folder::ALL.map(|kind| settings.chosen(kind).clone()),
+            output,
+            lang,
+            window_fullscreen: self.window_fullscreen,
+            toggle_window: false,
+        }
     }
 
     fn draw_video(&mut self, ui: &mut egui::Ui, lang: Language) {

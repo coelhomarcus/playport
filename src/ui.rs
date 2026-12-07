@@ -163,6 +163,18 @@ pub enum Icon {
     Replay,
     /// A ring around a square: stop recording.
     Stop,
+    /// A framed picture of hills under the sun: the gallery.
+    Images,
+    Folder,
+    /// A box with an arrow leaving it: open in another app.
+    OpenExternal,
+    Pause,
+    /// A speaker struck through.
+    Muted,
+    ChevronLeft,
+    ChevronRight,
+    /// Corners turned inward: leave fullscreen.
+    ExitFullscreen,
 }
 
 pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
@@ -443,6 +455,65 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
             arc((12.0, 12.0), 8.5, -90.0, 180.0);
             line(&[(14.5, 0.8), (11.2, 3.5), (14.5, 6.2)]);
             closed(&[(10.2, 9.0), (15.2, 12.0), (10.2, 15.0)]);
+        }
+        Icon::Images => {
+            frame((2.5, 4.0), (21.5, 20.0));
+            line(&[
+                (3.0, 17.5),
+                (9.0, 11.0),
+                (13.5, 15.5),
+                (16.0, 13.0),
+                (21.0, 18.0),
+            ]);
+            arc((16.0, 8.5), 1.8, 0.0, 360.0);
+        }
+        Icon::Folder => closed(&[
+            (2.5, 5.0),
+            (9.0, 5.0),
+            (11.0, 7.5),
+            (21.5, 7.5),
+            (21.5, 19.5),
+            (2.5, 19.5),
+        ]),
+        Icon::OpenExternal => {
+            line(&[
+                (11.0, 4.0),
+                (4.0, 4.0),
+                (4.0, 20.0),
+                (20.0, 20.0),
+                (20.0, 13.0),
+            ]);
+            line(&[(14.0, 4.0), (20.0, 4.0), (20.0, 10.0)]);
+            line(&[(20.0, 4.0), (11.0, 13.0)]);
+        }
+        Icon::Pause => {
+            for x in [6.0, 14.0] {
+                painter.rect_filled(
+                    Rect::from_min_max(at(x, 4.5), at(x + 4.0, 19.5)),
+                    1.0 * s,
+                    color,
+                );
+            }
+        }
+        Icon::Muted => {
+            closed(&[
+                (3.0, 9.0),
+                (7.0, 9.0),
+                (12.0, 5.0),
+                (12.0, 19.0),
+                (7.0, 15.0),
+                (3.0, 15.0),
+            ]);
+            line(&[(15.5, 9.0), (21.5, 15.0)]);
+            line(&[(21.5, 9.0), (15.5, 15.0)]);
+        }
+        Icon::ChevronLeft => line(&[(15.0, 5.0), (8.0, 12.0), (15.0, 19.0)]),
+        Icon::ChevronRight => line(&[(9.0, 5.0), (16.0, 12.0), (9.0, 19.0)]),
+        Icon::ExitFullscreen => {
+            line(&[(3.0, 9.0), (9.0, 9.0), (9.0, 3.0)]);
+            line(&[(15.0, 3.0), (15.0, 9.0), (21.0, 9.0)]);
+            line(&[(21.0, 15.0), (15.0, 15.0), (15.0, 21.0)]);
+            line(&[(9.0, 21.0), (9.0, 15.0), (3.0, 15.0)]);
         }
         Icon::Stop => {
             arc((12.0, 12.0), 9.0, 0.0, 360.0);
