@@ -24,9 +24,12 @@ use cpal::{
 use super::media::{self, AUDIO, Picture, Reader, Sample, VIDEO};
 
 /// Pictures decoded ahead of the one on screen.
-const FRAMES_AHEAD: usize = 4;
+const FRAMES_AHEAD: usize = 6;
 /// Seconds of sound decoded ahead.
-const SOUND_AHEAD: f64 = 0.5;
+const SOUND_AHEAD: f64 = 1.0;
+/// Below this many seconds of sound, sound is decoded before pictures, so
+/// a slow picture never leaves the output without it.
+const SOUND_LOW: f64 = 0.3;
 
 /// What the decoder knows once the file is open.
 #[derive(Clone, Copy)]
@@ -54,6 +57,8 @@ struct Queues {
     sound_done: bool,
     info: Option<Info>,
     error: Option<String>,
+    /// The time on screen when the page last looked, in 100 ns units.
+    shown: i64,
 }
 
 struct Shared {
@@ -219,6 +224,7 @@ impl Player {
             queues.generation += 1;
             queues.base = time;
             queues.played = 0;
+            queues.shown = time;
             queues.frames.clear();
             queues.sound.clear();
             queues.video_done = false;
@@ -239,6 +245,7 @@ impl Player {
         let mut due = None;
         let (next, done) = {
             let mut queues = self.shared.lock();
+            queues.shown = now;
             while let Some((time, _)) = queues.frames.front() {
                 if *time > now && !self.show_next {
                     break;
@@ -484,23 +491,29 @@ fn decode(
             }
         }
 
-        let (video_room, sound_room) = {
+        let (video_room, sound_room, sound_low) = {
             let queues = shared.lock();
             if queues.generation != generation {
                 // A seek is on its way.
-                (false, false)
+                (false, false, false)
             } else {
-                let ahead = rate.map_or(0.0, |rate| f64::from(rate) * 2.0 * SOUND_AHEAD);
+                // Pictures already late are dropped undecoded, so a slow
+                // decoder skips pictures instead of falling behind.
+                reader.drop_before = queues.shown;
+                let samples =
+                    |seconds: f64| rate.map_or(0.0, |rate| f64::from(rate) * 2.0 * seconds);
+                let queued = queues.sound.len() as f64;
                 (
                     queues.frames.len() < FRAMES_AHEAD,
-                    (queues.sound.len() as f64) < ahead,
+                    queued < samples(SOUND_AHEAD),
+                    queued < samples(SOUND_LOW),
                 )
             }
         };
         let want_video = !video_done && video_room;
         let want_sound = !sound_done && sound_room;
         let stream = match (want_video, want_sound) {
-            (true, true) if last_sound < last_video => AUDIO,
+            (true, true) if sound_low || last_sound < last_video => AUDIO,
             (true, _) => VIDEO,
             (false, true) => AUDIO,
             (false, false) => {

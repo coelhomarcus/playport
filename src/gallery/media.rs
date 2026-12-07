@@ -2,7 +2,7 @@
 //! MP4 recordings and replays through Media Foundation's source reader,
 //! which decodes H.264 on the GPU when it can and AAC to float samples.
 
-use std::{path::Path, ptr, time::Duration};
+use std::{collections::VecDeque, path::Path, ptr, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
 use egui::{Color32, ColorImage};
@@ -12,9 +12,12 @@ use windows::{
         Graphics::{
             Direct3D::D3D_DRIVER_TYPE_HARDWARE,
             Direct3D11::{
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
-                D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Multithread,
+                D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
+                D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING, D3D11CreateDevice,
+                ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D,
             },
+            Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_SAMPLE_DESC},
         },
         Media::MediaFoundation::*,
         System::{Com::StructuredStorage::PROPVARIANT, Variant::VT_I8},
@@ -27,6 +30,8 @@ pub const AUDIO: u32 = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
 
 /// The largest side a texture may have; bigger pictures are scaled down.
 const MAX_SIDE: usize = 8192;
+/// Decoded pictures held back before their pixels are read.
+const VIDEO_AHEAD: usize = 2;
 
 /// Seconds as Media Foundation's 100 ns units.
 pub fn ticks(seconds: f64) -> i64 {
@@ -143,7 +148,7 @@ pub fn read_png(path: &Path) -> Result<Picture> {
 }
 
 /// A Direct3D 11 device for Media Foundation's hardware decoders.
-fn device_manager() -> Result<IMFDXGIDeviceManager> {
+fn device_manager() -> Result<(IMFDXGIDeviceManager, ID3D11Device)> {
     // SAFETY: plain Direct3D and Media Foundation calls with live out
     // pointers.
     unsafe {
@@ -169,7 +174,7 @@ fn device_manager() -> Result<IMFDXGIDeviceManager> {
         MFCreateDXGIDeviceManager(&mut token, &mut manager)?;
         let manager = manager.context("Media Foundation returned no device manager")?;
         manager.ResetDevice(&device, token)?;
-        Ok(manager)
+        Ok((manager, device))
     }
 }
 
@@ -183,6 +188,16 @@ pub struct Reader {
     /// The sample rate of the decoded sound, in stereo float, if the file
     /// has sound.
     pub audio_rate: Option<u32>,
+    /// Decoded pictures whose pixels are not read yet, oldest first, with
+    /// the staging texture each was copied to on the GPU.
+    ahead: VecDeque<(i64, IMFSample, Option<usize>)>,
+    /// Pictures that end before this time, in 100 ns units, are dropped
+    /// without reading their pixels: the player is behind.
+    pub drop_before: i64,
+    /// Where GPU pictures are copied for the CPU to read.
+    staging: Option<Staging>,
+    /// Whether the video stream reported its end.
+    video_ended: bool,
     /// Kept alive while the reader decodes on its device.
     _manager: Option<IMFDXGIDeviceManager>,
 }
@@ -243,7 +258,7 @@ impl Reader {
     /// sound comes at `audio_rate`, or the file's own rate.
     pub fn open(path: &Path, hardware: bool, audio: Option<u32>) -> Result<Self> {
         if hardware {
-            match Self::open_with(path, device_manager().ok(), audio) {
+            match Self::open_with(path, device_manager().ok().unzip(), audio) {
                 Ok(reader) => return Ok(reader),
                 Err(error) => crate::diagnostics::event(
                     "gallery",
@@ -251,12 +266,12 @@ impl Reader {
                 ),
             }
         }
-        Self::open_with(path, None, audio)
+        Self::open_with(path, (None, None), audio)
     }
 
     fn open_with(
         path: &Path,
-        manager: Option<IMFDXGIDeviceManager>,
+        (manager, device): (Option<IMFDXGIDeviceManager>, Option<ID3D11Device>),
         audio: Option<u32>,
     ) -> Result<Self> {
         // SAFETY: plain Media Foundation calls on live interfaces.
@@ -279,16 +294,23 @@ impl Reader {
                 .context("the file has no video")?;
             let coded = frame_size(&native)?;
             let (width, height) = aperture(&native).unwrap_or(coded);
+            // The decoder's own NV12 is turned into RGB here, on all the
+            // processor's cores: much quicker than the video processor's
+            // RGB, which is twice as much to copy off the GPU.
             let kind = MFCreateMediaType()?;
             kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-            kind.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
-            if manager.is_some() {
-                // The GPU's video processor crops the padding away.
-                kind.SetUINT64(&MF_MT_FRAME_SIZE, ((width as u64) << 32) | height as u64)?;
+            kind.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
+            let nv12 = reader.SetCurrentMediaType(VIDEO, None, &kind).is_ok();
+            if !nv12 {
+                kind.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
+                if manager.is_some() {
+                    // The GPU's video processor crops the padding away.
+                    kind.SetUINT64(&MF_MT_FRAME_SIZE, ((width as u64) << 32) | height as u64)?;
+                }
+                reader
+                    .SetCurrentMediaType(VIDEO, None, &kind)
+                    .context("decode the video to RGB")?;
             }
-            reader
-                .SetCurrentMediaType(VIDEO, None, &kind)
-                .context("decode the video to RGB")?;
 
             let mut audio_rate = None;
             if let Some(wanted) = audio
@@ -330,12 +352,23 @@ impl Reader {
                 .GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION)
                 .map(|value| value.Anonymous.Anonymous.Anonymous.uhVal)
                 .unwrap_or(0);
+            let staging = match device {
+                Some(device) if nv12 => {
+                    let matrix = Matrix::of(&reader.GetCurrentMediaType(VIDEO)?);
+                    Staging::new(device, matrix).ok()
+                }
+                _ => None,
+            };
             Ok(Self {
                 reader,
                 width,
                 height,
                 duration: Duration::from_nanos(duration.saturating_mul(100)),
                 audio_rate,
+                ahead: VecDeque::new(),
+                drop_before: i64::MIN,
+                staging,
+                video_ended: false,
                 _manager: manager,
             })
         }
@@ -343,7 +376,9 @@ impl Reader {
 
     /// Moves to `time` in 100 ns units. Decoding resumes at the key frame
     /// at or before it.
-    pub fn seek(&self, time: i64) -> Result<()> {
+    pub fn seek(&mut self, time: i64) -> Result<()> {
+        self.ahead.clear();
+        self.video_ended = false;
         let mut position = PROPVARIANT::default();
         // SAFETY: the variant is set as a 64-bit integer, which needs no
         // clearing, and read by the call only.
@@ -358,6 +393,59 @@ impl Reader {
 
     /// Decodes the next sample of `stream`.
     pub fn read(&mut self, stream: u32) -> Result<Sample> {
+        if stream != VIDEO {
+            return self.read_now(stream);
+        }
+        // On the GPU, reading a picture's pixels waits for its decoding to
+        // finish. Holding a few decoded pictures back lets the GPU work on
+        // the next ones while the pixels of an older one are read.
+        loop {
+            if self.ahead.len() > VIDEO_AHEAD || (self.video_ended && !self.ahead.is_empty()) {
+                let (time, sample, slot) = self.ahead.pop_front().expect("a picture is held");
+                // SAFETY: a plain attribute read.
+                let length = unsafe { sample.GetSampleDuration() }.unwrap_or(0);
+                if time + length < self.drop_before {
+                    return Ok(Sample::Skip);
+                }
+                let picture = match (slot, &self.staging) {
+                    (Some(slot), Some(staging)) => {
+                        staging.picture(slot, self.width, self.height)?
+                    }
+                    _ => self.picture(&sample)?,
+                };
+                return Ok(Sample::Video { time, picture });
+            }
+            if self.video_ended {
+                return Ok(Sample::End);
+            }
+            match self.read_raw(VIDEO)? {
+                (time, Some(sample), _) => {
+                    let slot = self
+                        .staging
+                        .as_mut()
+                        .and_then(|staging| staging.copy(&sample).ok());
+                    self.ahead.push_back((time, sample, slot));
+                }
+                (_, None, true) => self.video_ended = true,
+                (_, None, false) => return Ok(Sample::Skip),
+            }
+        }
+    }
+
+    fn read_now(&mut self, stream: u32) -> Result<Sample> {
+        Ok(match self.read_raw(stream)? {
+            (time, Some(sample), _) => Sample::Audio {
+                time,
+                samples: samples(&sample)?,
+            },
+            (_, None, true) => Sample::End,
+            (_, None, false) => Sample::Skip,
+        })
+    }
+
+    /// Reads the next sample of `stream` from the decoder, and whether the
+    /// stream ended.
+    fn read_raw(&mut self, stream: u32) -> Result<(i64, Option<IMFSample>, bool)> {
         let mut flags = 0;
         let mut time = 0;
         let mut sample = None;
@@ -375,24 +463,8 @@ impl Reader {
         if flags & MF_SOURCE_READERF_ERROR.0 as u32 != 0 {
             bail!("the decoder stopped with an error");
         }
-        let Some(sample) = sample else {
-            return Ok(if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
-                Sample::End
-            } else {
-                Sample::Skip
-            });
-        };
-        if stream == VIDEO {
-            Ok(Sample::Video {
-                time,
-                picture: self.picture(&sample)?,
-            })
-        } else {
-            Ok(Sample::Audio {
-                time,
-                samples: samples(&sample)?,
-            })
-        }
+        let ended = flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0;
+        Ok((time, sample, ended))
     }
 
     /// Copies a decoded frame out, as opaque pixels cropped to the visible
@@ -405,45 +477,55 @@ impl Reader {
             let (coded_w, coded_h) = frame_size(&current)?;
             let width = self.width.min(coded_w);
             let height = self.height.min(coded_h);
+            let nv12 = current.GetGUID(&MF_MT_SUBTYPE)? == MFVideoFormat_NV12;
+            let matrix = Matrix::of(&current);
             let buffer = sample.GetBufferByIndex(0)?;
-            let mut pixels = Vec::with_capacity(width * height);
-            let mut copy = |scan0: *const u8, pitch: isize| {
-                for row in 0..height {
-                    let line =
-                        std::slice::from_raw_parts(scan0.offset(row as isize * pitch), width * 4);
-                    pixels.extend(
-                        line.as_chunks::<4>()
-                            .0
-                            .iter()
-                            .map(|bgra| Color32::from_rgb(bgra[2], bgra[1], bgra[0])),
-                    );
-                }
+            let mut pixels = Vec::new();
+            let mut fill = |scan0: *const u8, pitch: isize, rows: usize| {
+                pixels = if nv12 {
+                    from_nv12(matrix, width, height, scan0, pitch as usize, rows)
+                } else {
+                    from_bgra(width, height, scan0, pitch)
+                };
             };
             if let Ok(planar) = buffer.cast::<IMF2DBuffer>() {
                 let mut scan0 = ptr::null_mut();
                 let mut pitch = 0;
                 planar.Lock2D(&mut scan0, &mut pitch)?;
-                copy(scan0, pitch as isize);
+                if nv12 && pitch <= 0 {
+                    planar.Unlock2D()?;
+                    bail!("the decoded frame is upside down");
+                }
+                fill(scan0, pitch as isize, coded_h);
                 planar.Unlock2D()?;
             } else {
                 let mut data = ptr::null_mut();
                 let mut length = 0;
                 buffer.Lock(&mut data, None, Some(&mut length))?;
-                ensure!(
-                    length as usize >= coded_w * coded_h * 4,
-                    "the decoded frame is too small"
-                );
-                // RGB32 without a 2D buffer is stored bottom row first
-                // unless the type says otherwise.
-                let stride = current
-                    .GetUINT32(&MF_MT_DEFAULT_STRIDE)
-                    .map_or(-(coded_w as isize * 4), |stride| stride as i32 as isize);
-                let scan0 = if stride < 0 {
-                    data.offset((coded_h as isize - 1) * -stride)
+                let bytes = if nv12 {
+                    coded_w * coded_h * 3 / 2
                 } else {
-                    data
+                    coded_w * coded_h * 4
                 };
-                copy(scan0, stride);
+                if (length as usize) < bytes {
+                    buffer.Unlock()?;
+                    bail!("the decoded frame is too small");
+                }
+                if nv12 {
+                    fill(data, coded_w as isize, coded_h);
+                } else {
+                    // RGB32 without a 2D buffer is stored bottom row first
+                    // unless the type says otherwise.
+                    let stride = current
+                        .GetUINT32(&MF_MT_DEFAULT_STRIDE)
+                        .map_or(-(coded_w as isize * 4), |stride| stride as i32 as isize);
+                    let scan0 = if stride < 0 {
+                        data.offset((coded_h as isize - 1) * -stride)
+                    } else {
+                        data
+                    };
+                    fill(scan0, stride, coded_h);
+                }
                 buffer.Unlock()?;
             }
             Ok(Picture {
@@ -452,6 +534,263 @@ impl Reader {
                 pixels,
             })
         }
+    }
+}
+
+/// Copies of the decoder's GPU pictures that the CPU can read. A picture
+/// is copied as soon as it is decoded and read a few pictures later, by
+/// when the GPU has long finished, so reading it never waits.
+struct Staging {
+    device: ID3D11Device,
+    context: ID3D11DeviceContext,
+    textures: Vec<ID3D11Texture2D>,
+    next: usize,
+    matrix: Matrix,
+}
+
+/// More than the pictures held back, so none is overwritten unread.
+const STAGING: usize = VIDEO_AHEAD + 2;
+
+impl Staging {
+    fn new(device: ID3D11Device, matrix: Matrix) -> Result<Self> {
+        // SAFETY: a plain Direct3D call.
+        let context = unsafe { device.GetImmediateContext()? };
+        Ok(Self {
+            device,
+            context,
+            textures: Vec::new(),
+            next: 0,
+            matrix,
+        })
+    }
+
+    /// Copies the sample's picture to the next texture, and says which.
+    fn copy(&mut self, sample: &IMFSample) -> Result<usize> {
+        // SAFETY: Direct3D calls on live resources; the source stays alive
+        // with the sample, held until the copy is read.
+        unsafe {
+            let buffer = sample.GetBufferByIndex(0)?.cast::<IMFDXGIBuffer>()?;
+            let mut source: Option<ID3D11Texture2D> = None;
+            buffer.GetResource(&ID3D11Texture2D::IID, ptr::from_mut(&mut source).cast())?;
+            let source = source.context("the decoded picture has no texture")?;
+            let index = buffer.GetSubresourceIndex()?;
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            source.GetDesc(&mut desc);
+            ensure!(
+                desc.Format == DXGI_FORMAT_NV12,
+                "the decoded picture is not NV12"
+            );
+            let fits = |texture: &ID3D11Texture2D| {
+                let mut have = D3D11_TEXTURE2D_DESC::default();
+                texture.GetDesc(&mut have);
+                have.Width == desc.Width && have.Height == desc.Height
+            };
+            if self.textures.len() < STAGING || !fits(&self.textures[self.next]) {
+                let staging = D3D11_TEXTURE2D_DESC {
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    SampleDesc: DXGI_SAMPLE_DESC {
+                        Count: 1,
+                        Quality: 0,
+                    },
+                    Usage: D3D11_USAGE_STAGING,
+                    BindFlags: 0,
+                    CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                    MiscFlags: 0,
+                    ..desc
+                };
+                let mut texture = None;
+                self.device
+                    .CreateTexture2D(&staging, None, Some(&mut texture))?;
+                let texture = texture.context("Direct3D returned no texture")?;
+                if self.textures.len() < STAGING {
+                    self.next = self.textures.len();
+                    self.textures.push(texture);
+                } else {
+                    self.textures[self.next] = texture;
+                }
+            }
+            let slot = self.next;
+            self.context.CopySubresourceRegion(
+                &self.textures[slot],
+                0,
+                0,
+                0,
+                0,
+                &source,
+                index,
+                None,
+            );
+            self.next = (slot + 1) % STAGING;
+            Ok(slot)
+        }
+    }
+
+    /// The pixels of the picture copied to `slot`.
+    fn picture(&self, slot: usize, width: usize, height: usize) -> Result<Picture> {
+        let texture = &self.textures[slot];
+        // SAFETY: the texture stays mapped while its rows are read, inside
+        // the size and pitch it reports.
+        unsafe {
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            texture.GetDesc(&mut desc);
+            let (width, height) = (
+                width.min(desc.Width as usize),
+                height.min(desc.Height as usize),
+            );
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            self.context
+                .Map(texture, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+            let pixels = from_nv12(
+                self.matrix,
+                width,
+                height,
+                mapped.pData.cast(),
+                mapped.RowPitch as usize,
+                desc.Height as usize,
+            );
+            self.context.Unmap(texture, 0);
+            Ok(Picture {
+                width,
+                height,
+                pixels,
+            })
+        }
+    }
+}
+
+/// Opaque pixels from NV12: `rows` rows of luma, `pitch` bytes apart from
+/// `scan0`, then the chroma at half the height.
+///
+/// # Safety
+/// The planes must be readable for `width` × `height`.
+unsafe fn from_nv12(
+    matrix: Matrix,
+    width: usize,
+    height: usize,
+    scan0: *const u8,
+    pitch: usize,
+    rows: usize,
+) -> Vec<Color32> {
+    let (luma, chroma) = (scan0 as usize, scan0 as usize + pitch * rows);
+    by_rows(width, height, |row, line| {
+        // SAFETY: a row of each plane, as the caller promises.
+        let (luma, chroma) = unsafe {
+            (
+                std::slice::from_raw_parts((luma + row * pitch) as *const u8, width),
+                std::slice::from_raw_parts(
+                    (chroma + row / 2 * pitch) as *const u8,
+                    width.next_multiple_of(2),
+                ),
+            )
+        };
+        for (x, pixel) in line.iter_mut().enumerate() {
+            let c = x & !1;
+            *pixel = matrix.rgb(luma[x], chroma[c], chroma[c + 1]);
+        }
+    })
+}
+
+/// Opaque pixels from BGRA rows `pitch` bytes apart from `scan0`.
+///
+/// # Safety
+/// The rows must be readable for `width` × `height`.
+unsafe fn from_bgra(width: usize, height: usize, scan0: *const u8, pitch: isize) -> Vec<Color32> {
+    let scan0 = scan0 as isize;
+    by_rows(width, height, |row, line| {
+        // SAFETY: a row of the picture, as the caller promises.
+        let bgra = unsafe {
+            std::slice::from_raw_parts((scan0 + row as isize * pitch) as *const u8, width * 4)
+        };
+        for (pixel, bgra) in line.iter_mut().zip(bgra.as_chunks::<4>().0) {
+            *pixel = Color32::from_rgb(bgra[2], bgra[1], bgra[0]);
+        }
+    })
+}
+
+/// `width` × `height` pixels, a band of rows filled on each of a few
+/// threads.
+fn by_rows(
+    width: usize,
+    height: usize,
+    row: impl Fn(usize, &mut [Color32]) + Sync,
+) -> Vec<Color32> {
+    // Zeroed memory comes from the system untouched, so the threads that
+    // fill it share the cost of mapping it.
+    let mut pixels = vec![Color32::TRANSPARENT; width * height];
+    let rows = height;
+    let threads = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(4);
+    let band = rows.div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        for (index, chunk) in pixels.chunks_mut(band * width).enumerate() {
+            let row = &row;
+            scope.spawn(move || {
+                for (offset, line) in chunk.chunks_exact_mut(width).enumerate() {
+                    row(index * band + offset, line);
+                }
+            });
+        }
+    });
+    pixels
+}
+
+/// Turns a video's YUV into RGB, in 16-bit fixed point.
+#[derive(Clone, Copy)]
+struct Matrix {
+    luma: i32,
+    black: i32,
+    red_v: i32,
+    green_u: i32,
+    green_v: i32,
+    blue_u: i32,
+}
+
+impl Matrix {
+    /// BT.709 unless the type says BT.601, in video range unless it says
+    /// full range.
+    fn of(kind: &IMFMediaType) -> Self {
+        // SAFETY: plain attribute reads.
+        let (bt601, full) = unsafe {
+            (
+                kind.GetUINT32(&MF_MT_YUV_MATRIX)
+                    .is_ok_and(|matrix| matrix == MFVideoTransferMatrix_BT601.0 as u32),
+                kind.GetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE)
+                    .is_ok_and(|range| range == MFNominalRange_0_255.0 as u32),
+            )
+        };
+        let (kr, kb) = if bt601 {
+            (0.299, 0.114)
+        } else {
+            (0.2126, 0.0722)
+        };
+        let kg = 1.0 - kr - kb;
+        let (luma, chroma, black) = if full {
+            (1.0, 1.0, 0)
+        } else {
+            (255.0 / 219.0, 255.0 / 224.0, 16)
+        };
+        let fixed = |value: f64| (value * 65536.0).round() as i32;
+        Self {
+            luma: fixed(luma),
+            black,
+            red_v: fixed(2.0 * (1.0 - kr) * chroma),
+            green_u: fixed(2.0 * kb * (1.0 - kb) / kg * chroma),
+            green_v: fixed(2.0 * kr * (1.0 - kr) / kg * chroma),
+            blue_u: fixed(2.0 * (1.0 - kb) * chroma),
+        }
+    }
+
+    fn rgb(self, y: u8, u: u8, v: u8) -> Color32 {
+        let y = (i32::from(y) - self.black) * self.luma + 32768;
+        let (u, v) = (i32::from(u) - 128, i32::from(v) - 128);
+        let channel = |value: i32| (value >> 16).clamp(0, 255) as u8;
+        Color32::from_rgb(
+            channel(y + self.red_v * v),
+            channel(y - self.green_u * u - self.green_v * v),
+            channel(y + self.blue_u * u),
+        )
     }
 }
 
