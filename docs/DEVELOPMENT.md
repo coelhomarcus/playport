@@ -112,7 +112,7 @@ Start-Process -FilePath '.\playport-v<version>-windows-x64.exe' -ArgumentList '-
 
 ## Releases
 
-The **Build and release** workflow validates the version, checks formatting, runs the tests on Windows, builds the executable and the installer, installs, runs and uninstalls it, and uploads both as CI artifacts. Push an annotated tag matching the package version to publish a release: the workflow builds delta packages against the previous release, and `vpk upload github` publishes the installer, the portable zip, the update packages and the `releases.win.json` feed that installed copies read. The tag annotation supplies the release notes, embedded in the update package too, and `SHA256SUMS` covers the new files. Use Conventional Commits in English.
+The **Build and release** workflow validates the version, checks formatting, runs the tests on Windows, builds the executable and the installer, installs, runs and uninstalls it, and uploads both as CI artifacts. Push an annotated tag matching the package version to publish a release: the workflow builds delta packages against the previous release, and `vpk upload github` uploads the installer, the portable zip, the update packages and the `releases.win.json` feed that installed copies read to a release draft. The tag annotation supplies the release notes, embedded in the update package too, and `SHA256SUMS` covers the new files. Both are added while the release is still a draft, and only then is it published: the repository makes published releases immutable, so nothing can be attached afterwards. Use Conventional Commits in English.
 
 ## Plans and research
 

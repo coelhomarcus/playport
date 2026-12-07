@@ -228,17 +228,19 @@ jobs:
         run: |
           dotnet tool install -g vpk --version 1.2.161
           echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
-      - name: Publish the release with the update feed
-        # vpk creates the release from the tag and uploads the installer,
+      - name: Upload a release draft with the update feed
+        # vpk creates a draft release from the tag and uploads the installer,
         # the portable zip, the update packages and releases.win.json, which
-        # installed copies read to find updates.
+        # installed copies read to find updates. The repository makes
+        # published releases immutable, so the release stays a draft until
+        # the next step has attached everything.
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           vpk upload github --outputDir velopack --channel win \
             --repoUrl "https://github.com/$GITHUB_REPOSITORY" --token "$GH_TOKEN" \
-            --publish --tag "$GITHUB_REF_NAME" --releaseName "PlayPort $GITHUB_REF_NAME"
-      - name: Add the release notes and checksums
+            --tag "$GITHUB_REF_NAME" --releaseName "PlayPort $GITHUB_REF_NAME"
+      - name: Add the release notes and checksums, then publish
         env:
           GH_TOKEN: ${{ github.token }}
           PACKAGE_VERSION: ${{ needs.metadata.outputs.version }}
@@ -252,5 +254,6 @@ jobs:
             gh api "repos/$GITHUB_REPOSITORY/git/commits/$sha" --jq .message > ../release-notes.md
           fi
           sha256sum -- *-Setup.exe *-Portable.zip *"-$PACKAGE_VERSION-"*.nupkg > ../SHA256SUMS
-          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --latest --notes-file ../release-notes.md
           gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" ../SHA256SUMS
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes-file ../release-notes.md \
+            --draft=false --latest
