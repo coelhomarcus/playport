@@ -4,7 +4,7 @@
 
 use std::{
     collections::BTreeMap,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
 };
 
@@ -21,8 +21,8 @@ pub enum Action {
     SwitchOutput,
     SaveReplay,
     ToggleRecording,
-    /// Shows the picture without filters, the LUT and the picture
-    /// adjustments while it is held.
+    /// Shows the picture without filters, the LUT, the picture adjustments,
+    /// deinterlacing and the resampling method while it is held.
     ShowOriginal,
 }
 
@@ -326,6 +326,8 @@ impl Keymap {
 
 struct State {
     keymap: Option<Keymap>,
+    /// Where `set` saves the shortcuts, once `open` named the file.
+    path: Option<PathBuf>,
     /// The action waiting for its new key, while the user picks one.
     capturing: Option<Action>,
     /// Whether a Shortcuts view drew this frame; a capture ends when none did.
@@ -334,6 +336,7 @@ struct State {
 
 static STATE: Mutex<State> = Mutex::new(State {
     keymap: None,
+    path: None,
     capturing: None,
     shown: false,
 });
@@ -359,8 +362,31 @@ pub fn current() -> Keymap {
     state().keymap.clone().unwrap_or_default()
 }
 
+/// Loads the shortcuts saved at `path`, where every later change is saved.
+pub fn open(path: PathBuf) {
+    let keymap = Keymap::load(&path);
+    let mut state = state();
+    state.keymap = Some(keymap);
+    state.path = Some(path);
+}
+
+/// Makes `keymap` the current shortcuts and saves them at once when they
+/// changed, wherever the change came from: a key on a Shortcuts page, a
+/// mouse button or modifier the window reported, or Restore defaults.
 pub fn set(keymap: Keymap) {
-    state().keymap = Some(keymap);
+    let path = {
+        let mut state = state();
+        if state.keymap.as_ref() == Some(&keymap) {
+            return;
+        }
+        state.keymap = Some(keymap.clone());
+        state.path.clone()
+    };
+    if let Some(path) = path
+        && let Err(error) = keymap.save(&path)
+    {
+        eprintln!("Could not save the shortcuts: {error:#}");
+    }
 }
 
 /// The action's current shortcut as text, such as `F9`, if it has one.

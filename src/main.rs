@@ -494,7 +494,6 @@ struct Toast {
 struct App {
     language: i18n::Language,
     language_path: Option<PathBuf>,
-    keys_path: Option<PathBuf>,
     /// Ctrl, Shift and Alt as the window last reported them.
     modifiers: winit::keyboard::ModifiersState,
     /// Tells a modifier pressed and released alone from one used in a combination.
@@ -1271,13 +1270,8 @@ impl App {
         if self.layout_save_at.is_none() && self.layout != self.saved_layout {
             self.layout_save_at = Some(Instant::now() + Duration::from_secs(1));
         }
-        let keymap = keys::current();
-        if keymap != previous_keys {
-            if let Some(path) = &self.keys_path
-                && let Err(error) = keymap.save(path)
-            {
-                eprintln!("Could not save the shortcuts: {error:#}");
-            }
+        // `keys::set` saves the shortcuts; a change only needs a redraw.
+        if keys::current() != previous_keys {
             self.ui_dirty = true;
         }
         if keys::capturing() != was_capturing {
@@ -2771,11 +2765,8 @@ fn run() -> Result<()> {
             .map(theme::Theme::load)
             .unwrap_or_default(),
     );
-    let keys_path = setup::Profile::path()
-        .ok()
-        .map(|path| path.with_file_name("keys.json"));
-    if let Some(path) = &keys_path {
-        keys::set(keys::Keymap::load(path));
+    if let Ok(path) = setup::Profile::path() {
+        keys::open(path.with_file_name("keys.json"));
     }
     let layout = layout::Layout::load();
     update::connect(event_loop.create_proxy());
@@ -2783,7 +2774,6 @@ fn run() -> Result<()> {
         language,
         language_path,
         theme_path,
-        keys_path,
         modifiers: winit::keyboard::ModifiersState::empty(),
         tap: keys::ModifierTap::default(),
         saved_layout: layout.clone(),

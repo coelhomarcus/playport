@@ -2413,8 +2413,9 @@ impl Presenter {
 
         // HDR output keeps the picture untouched.
         let hdr = self.output.hdr_input().is_some();
-        // The original picture draws as with no filter; the resampling
-        // method stays, so the picture keeps its place and size.
+        // The original picture draws as with no filter, LUT, picture
+        // adjustments, deinterlacing or resampling method; the scale and
+        // crop stay, so the picture keeps its place and size.
         let unfiltered;
         let filters = if controls.original {
             unfiltered = controls.filters.original();
@@ -2482,6 +2483,10 @@ impl Presenter {
         }
         if self.output.hdr_input().is_some() || controls.original {
             picture.adjust = crate::picture::Adjust::default();
+        }
+        if controls.original {
+            picture.deinterlace = crate::picture::Deinterlace::Off;
+            picture.resample.method = crate::resample::Method::Nearest;
         }
         // Bob shows the second field of each frame half a frame later.
         let mut field_changed = false;
