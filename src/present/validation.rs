@@ -1237,6 +1237,20 @@ fn render_graded_resample(
 ) -> Result<[[u8; 32]; 32]> {
     let format = TextureFormat::Rgba8Unorm;
     let mut passes = resample_pass::ResamplePasses::new(device, format);
+    render_passes(&mut passes, device, queue, resample, luma, rect, lut)
+}
+
+/// [`render_graded_resample`] through `passes`, which compile here
+/// whatever they still need.
+fn render_passes(
+    passes: &mut resample_pass::ResamplePasses,
+    device: &Device,
+    queue: &Queue,
+    resample: crate::resample::Resample,
+    luma: &[u8; 64],
+    rect: [f32; 4],
+    lut: Option<&Arc<crate::grade::Lut>>,
+) -> Result<[[u8; 32]; 32]> {
     let grid = resample.grid(8, 8);
     passes.prepare(
         device,
@@ -1516,6 +1530,49 @@ fn gpu_crt_draws_the_graded_palette() -> Result<()> {
         graded.abs_diff(light) <= 2 && graded > dark + 40,
         "graded {graded}, light {light}, dark {dark}"
     );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a physical DX12 adapter"]
+fn gpu_resampling_shaders_compile_on_another_thread() -> Result<()> {
+    use crate::resample::{Method, Resample};
+    let instance = Instance::new(InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&RequestAdapterOptions::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&DeviceDescriptor::default()))?;
+    let mut passes = resample_pass::ResamplePasses::new(&device, TextureFormat::Rgba8Unorm);
+    let rect = [0.0, 0.0, 32.0, 32.0];
+    let mut luma = [0u8; 64];
+    for (index, value) in luma.iter_mut().enumerate() {
+        *value = if index % 8 < 4 { 16 } else { 235 };
+    }
+    // Lanczos with FXAA, then a method with passes of its own.
+    for method in [Method::Lanczos, Method::Xbrz] {
+        let resample = Resample {
+            method,
+            fxaa: true,
+            ..Resample::default()
+        };
+        let (sender, ready) = std::sync::mpsc::channel();
+        // The call returns at once, with nothing to draw the method yet.
+        ensure!(
+            !passes.compile(&device, resample, move || {
+                let _ = sender.send(());
+            }),
+            "{method:?} was compiled already"
+        );
+        ready
+            .recv_timeout(Duration::from_secs(60))
+            .with_context(|| format!("{method:?} never compiled"))?;
+        ensure!(
+            passes.compile(&device, resample, || {}),
+            "{method:?} is not there after compiling"
+        );
+        // They draw what passes compiled on this thread draw.
+        let drawn = render_passes(&mut passes, &device, &queue, resample, &luma, rect, None)?;
+        let expected = render_resample(&device, &queue, resample, &luma, rect)?;
+        ensure!(drawn == expected, "{method:?} drew another picture");
+    }
     Ok(())
 }
 

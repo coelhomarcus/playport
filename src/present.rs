@@ -2555,7 +2555,15 @@ impl Presenter {
                     .resample
                     .for_size((width, height), (rect[2], rect[3]))
             })
-            .filter(|_| !hdr && crt_settings.is_none() && !has_look);
+            .filter(|_| !hdr && crt_settings.is_none() && !has_look)
+            // The video shader draws the picture while the method's own
+            // shaders compile.
+            .filter(|&resample| {
+                let proxy = self.proxy.clone();
+                self.resample.compile(&self.device, resample, move || {
+                    let _ = proxy.send_event(Event::ShadersReady);
+                })
+            });
         if resample.is_none() {
             self.resample.release();
         }

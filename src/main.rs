@@ -93,6 +93,8 @@ enum Event {
     },
     FrameReady,
     GpuReady,
+    /// The resampling shaders compiled, so the picture is drawn with them.
+    ShadersReady,
     /// Where a screenshot was saved, or why it was not.
     ScreenshotSaved(Result<PathBuf, String>),
     Failed(String),
@@ -2075,6 +2077,7 @@ impl ApplicationHandler<Event> for App {
                 self.ui_dirty = true;
             }
             Event::FrameReady => {}
+            Event::ShadersReady => self.ui_dirty = true,
             Event::GpuReady => {
                 if let Some(presenter) = &mut self.presenter {
                     presenter.in_flight = false;

@@ -4,6 +4,8 @@
 //! neighbour without FXAA needs none of this; the video shader samples the
 //! capture directly.
 
+use std::sync::mpsc;
+
 use bytemuck::{Pod, Zeroable};
 use wgpu::*;
 
@@ -114,8 +116,17 @@ impl Chain {
     }
 }
 
+/// Pipelines compiled on another thread: those a picture still needed.
+struct Compiled {
+    chain: Option<Chain>,
+    decode: Option<RenderPipeline>,
+    fxaa: Option<RenderPipeline>,
+}
+
 pub(super) struct ResamplePasses {
     format: TextureFormat,
+    /// The pipelines another thread is compiling, until it hands them over.
+    compiling: Option<mpsc::Receiver<Compiled>>,
     decode: Option<RenderPipeline>,
     /// The settings the textures were last prepared for, which may stand
     /// in for the picture's own when it is drawn smaller than its source.
@@ -160,6 +171,7 @@ impl ResamplePasses {
         };
         Self {
             format,
+            compiling: None,
             decode: None,
             prepared: None,
             fxaa: None,
@@ -176,10 +188,75 @@ impl ResamplePasses {
         }
     }
 
+    /// Whether `resample` still needs its method's passes, the decode pass
+    /// and FXAA's pass compiled.
+    fn missing(&self, resample: Resample) -> (bool, bool, bool) {
+        let served = |chain: &Chain| chain.serves(resample.method);
+        (
+            !self.chain.as_ref().is_some_and(served),
+            self.decode.is_none(),
+            resample.fxaa && self.fxaa.is_none(),
+        )
+    }
+
+    /// Compiles what `resample` still needs on another thread, and returns
+    /// whether it is all there. One method's shaders take over half a
+    /// second to compile, which would hold every frame that arrives
+    /// meanwhile. `ready` runs on that thread once they are compiled.
+    pub fn compile(
+        &mut self,
+        device: &Device,
+        resample: Resample,
+        ready: impl FnOnce() + Send + 'static,
+    ) -> bool {
+        if let Some(compiling) = &self.compiling {
+            match compiling.try_recv() {
+                Ok(compiled) => {
+                    if let Some(chain) = compiled.chain {
+                        self.chain = Some(chain);
+                        self.targets = None;
+                    }
+                    self.decode = self.decode.take().or(compiled.decode);
+                    self.fxaa = self.fxaa.take().or(compiled.fxaa);
+                    self.compiling = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => self.compiling = None,
+            }
+        }
+        let (chain, decode, fxaa) = self.missing(resample);
+        if !(chain || decode || fxaa) {
+            return true;
+        }
+        if self.compiling.is_some() {
+            return false;
+        }
+        let (sender, compiled) = mpsc::channel();
+        let (device, format, method) = (device.clone(), self.format, resample.method);
+        let spawned = std::thread::Builder::new()
+            .name("PlayPort shaders".into())
+            .spawn(move || {
+                let compiled = Compiled {
+                    chain: chain.then(|| Chain::new(&device, method, format)),
+                    decode: decode.then(|| video_pipeline(&device, COLOR)),
+                    fxaa: fxaa.then(|| fxaa_pipeline(&device)),
+                };
+                if sender.send(compiled).is_ok() {
+                    ready();
+                }
+            });
+        if spawned.is_err() {
+            // Without the thread, `prepare` compiles them itself.
+            return true;
+        }
+        self.compiling = Some(compiled);
+        false
+    }
+
     /// Sizes the textures for a picture decoded at `source` and drawn at
-    /// `output`, and writes the draw settings. Shaders compile the first
-    /// time a method is used. Returns true when the textures are new and
-    /// hold no frame yet.
+    /// `output`, and writes the draw settings. Compiles here whatever
+    /// [`Self::compile`] has not. Returns true when the textures are new
+    /// and hold no frame yet.
     pub fn prepare(
         &mut self,
         device: &Device,
@@ -202,24 +279,7 @@ impl ResamplePasses {
             self.decode = Some(video_pipeline(device, COLOR));
         }
         if resample.fxaa && self.fxaa.is_none() {
-            let shader = device.create_shader_module(ShaderModuleDescriptor {
-                label: Some("FXAA"),
-                source: ShaderSource::Wgsl(
-                    [
-                        include_str!("../resample/common.wgsl"),
-                        include_str!("../resample/fxaa.wgsl"),
-                    ]
-                    .concat()
-                    .into(),
-                ),
-            });
-            self.fxaa = Some(pipeline(
-                device,
-                &shader,
-                "antialias",
-                COLOR,
-                "PlayPort FXAA",
-            ));
+            self.fxaa = Some(fxaa_pipeline(device));
         }
         let chain = self.chain.as_ref().expect("the chain was just built");
         let source = (source.0.max(1), source.1.max(1));
@@ -426,6 +486,22 @@ impl Targets {
             draw,
         }
     }
+}
+
+/// FXAA's pass over the decoded picture.
+fn fxaa_pipeline(device: &Device) -> RenderPipeline {
+    let shader = device.create_shader_module(ShaderModuleDescriptor {
+        label: Some("FXAA"),
+        source: ShaderSource::Wgsl(
+            [
+                include_str!("../resample/common.wgsl"),
+                include_str!("../resample/fxaa.wgsl"),
+            ]
+            .concat()
+            .into(),
+        ),
+    });
+    pipeline(device, &shader, "antialias", COLOR, "PlayPort FXAA")
 }
 
 /// A full-screen triangle pipeline with the layout its entry points use.
