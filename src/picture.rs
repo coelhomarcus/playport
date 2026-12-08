@@ -164,16 +164,20 @@ pub enum Deinterlace {
     Blend,
     /// Shows each field on its own, half a frame apart.
     Bob,
+    /// Bob where the picture moves and both fields woven where it stands
+    /// still, found by comparing each frame with the one before.
+    Adaptive,
 }
 
 impl Deinterlace {
-    pub const ALL: [Self; 3] = [Self::Off, Self::Blend, Self::Bob];
+    pub const ALL: [Self; 4] = [Self::Off, Self::Blend, Self::Bob, Self::Adaptive];
 
     pub fn label(self, lang: Language) -> &'static str {
         match self {
             Self::Off => lang.text("Off", "Desligado"),
             Self::Blend => lang.text("Blend", "Mesclar"),
             Self::Bob => "Bob",
+            Self::Adaptive => lang.text("Adaptive", "Adaptativo"),
         }
     }
 
@@ -182,6 +186,10 @@ impl Deinterlace {
             Self::Off => lang.text("Progressive video", "Vídeo progressivo"),
             Self::Blend => lang.text("Steady, softer motion", "Estável, movimento suave"),
             Self::Bob => lang.text("Sharpest motion", "Movimento mais nítido"),
+            Self::Adaptive => lang.text(
+                "Full detail when still, bob in motion",
+                "Detalhe total parado, bob em movimento",
+            ),
         }
     }
 
@@ -190,7 +198,14 @@ impl Deinterlace {
             Self::Off => 0.0,
             Self::Blend => 1.0,
             Self::Bob => 2.0,
+            Self::Adaptive => 3.0,
         }
+    }
+
+    /// Whether each field shows on its own, the second half a frame after
+    /// the first.
+    pub fn bobs(self) -> bool {
+        matches!(self, Self::Bob | Self::Adaptive)
     }
 }
 

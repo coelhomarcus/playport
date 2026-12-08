@@ -222,8 +222,32 @@ fn gpu_picture_crop_adjust_and_deinterlace() -> Result<()> {
             1.0,
             lines([64.0, 160.0]),
         ),
+        // Adaptive against a blank frame before: everything moved, so it
+        // bobs like Bob on the top field.
+        (
+            Picture {
+                deinterlace: Deinterlace::Adaptive,
+                ..Picture::default()
+            },
+            0.0,
+            lines([32.0, 128.0]),
+        ),
+        // Once the frame before matches, nothing moved and both fields
+        // weave into every line, as with deinterlacing off.
+        (
+            Picture {
+                deinterlace: Deinterlace::Adaptive,
+                ..Picture::default()
+            },
+            0.0,
+            lines([64.0, 192.0]),
+        ),
     ];
-    for (picture, field, expected) in cases {
+    for (index, (picture, field, expected)) in cases.into_iter().enumerate() {
+        if index == 7 {
+            textures.previous[0].upload(&queue, &luma);
+            textures.previous[1].upload(&queue, &[128; 8]);
+        }
         let mut settings = uniforms(&mode, &mode.color, 4, 2, Scaling::Stretch, &picture, false);
         settings.field[1] = field;
         queue.write_buffer(&uniform, 0, bytemuck::bytes_of(&settings));

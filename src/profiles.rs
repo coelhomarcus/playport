@@ -329,7 +329,7 @@ impl Template {
             Self::Interlaced => {
                 profile.icon = ProfileIcon::Disc;
                 profile.picture.aspect = Aspect::R4x3;
-                profile.picture.deinterlace = Deinterlace::Bob;
+                profile.picture.deinterlace = Deinterlace::Adaptive;
                 profile.filters.kind = Kind::Crt;
                 profile.filters.crt.preset = Preset::Tube;
                 profile.filters.crt.lines = Lines::L480;
@@ -1511,7 +1511,10 @@ mod tests {
         assert_eq!(retro.filters.kind, crate::filter::Kind::Crt);
         let ps2 = Template::Interlaced.profile(None, lang);
         assert_eq!(ps2.picture.aspect, crate::picture::Aspect::R4x3);
-        assert_eq!(ps2.picture.deinterlace, crate::picture::Deinterlace::Bob);
+        assert_eq!(
+            ps2.picture.deinterlace,
+            crate::picture::Deinterlace::Adaptive
+        );
         assert!(Template::HdConsole.profile(None, lang).fullscreen);
     }
 

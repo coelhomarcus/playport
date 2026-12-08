@@ -51,7 +51,9 @@ impl TexturePlane {
             sample_count: 1,
             dimension: TextureDimension::D2,
             format,
-            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            usage: TextureUsages::TEXTURE_BINDING
+                | TextureUsages::COPY_DST
+                | TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         Self {
@@ -143,6 +145,10 @@ impl DisplayOutput {
 struct UploadTextures {
     planes: [TexturePlane; 2],
     views: [TextureView; 2],
+    /// A copy of the frame before, which adaptive deinterlacing compares
+    /// with the current one. Kept only while it is chosen.
+    previous: [TexturePlane; 2],
+    previous_views: [TextureView; 2],
     bind: BindGroup,
     ready: bool,
 }
@@ -614,7 +620,7 @@ fn display_controls(
     if let Some(index) = dropdown(ui, "deinterlace", &options, current.unwrap_or(0)) {
         picture.deinterlace = Deinterlace::ALL[index];
     }
-    if picture.deinterlace == Deinterlace::Bob {
+    if picture.deinterlace.bobs() {
         ui.add_space(6.0);
         toggle_row(
             ui,
@@ -2433,12 +2439,14 @@ impl Presenter {
         let refresh = scan.map_or(0, |cycle| self.scan_refresh % cycle);
         // The rolling scan takes a new frame once per cycle.
         let new_frame = refresh == 0;
+        // Adaptive deinterlacing compares each frame with the one before.
+        let keep_previous = controls.picture.deinterlace == crate::picture::Deinterlace::Adaptive;
         // Consume after obtaining the drawable and preparing controls.
         let observation = if self.video.is_some() && !showing_setup && new_frame {
             mailbox
                 .pop()
                 .filter(|frame| frame.generation == generation)
-                .map(|frame| self.update_video(frame, metrics))
+                .map(|frame| self.update_video(frame, metrics, keep_previous))
                 .transpose()?
         } else {
             None
@@ -2488,11 +2496,10 @@ impl Presenter {
             picture.deinterlace = crate::picture::Deinterlace::Off;
             picture.resample.method = crate::resample::Method::Nearest;
         }
-        // Bob shows the second field of each frame half a frame later.
+        // Bob and adaptive show the second field of each frame half a frame
+        // later.
         let mut field_changed = false;
-        match mode
-            .filter(|_| picture.deinterlace == crate::picture::Deinterlace::Bob && !showing_setup)
-        {
+        match mode.filter(|_| picture.deinterlace.bobs() && !showing_setup) {
             Some(mode) => {
                 let now = Instant::now();
                 if observation.is_some() {
@@ -2742,11 +2749,35 @@ impl Presenter {
         Ok(observation)
     }
 
-    fn update_video(&mut self, frame: Frame, metrics: &Metrics) -> Result<FrameObservation> {
+    /// Uploads a new frame; with `keep_previous`, the frame it replaces is
+    /// copied aside first, for adaptive deinterlacing.
+    fn update_video(
+        &mut self,
+        frame: Frame,
+        metrics: &Metrics,
+        keep_previous: bool,
+    ) -> Result<FrameObservation> {
         let start = Instant::now();
         let Some(upload) = &mut self.video else {
             bail!("a capture frame arrived before the video mode was set");
         };
+        if keep_previous && upload.ready {
+            // The copy is submitted now: the uploads below wait for the
+            // next submission, so they land after it.
+            let mut encoder = self
+                .device
+                .create_command_encoder(&CommandEncoderDescriptor {
+                    label: Some("previous frame"),
+                });
+            for (from, to) in upload.planes.iter().zip(&upload.previous) {
+                encoder.copy_texture_to_texture(
+                    from.texture.as_image_copy(),
+                    to.texture.as_image_copy(),
+                    from.extent,
+                );
+            }
+            self.queue.submit([encoder.finish()]);
+        }
         for (plane, bytes) in upload.planes.iter().zip(&frame.pixels.planes) {
             if !bytes.is_empty() {
                 plane.upload(&self.queue, bytes);
@@ -2893,6 +2924,8 @@ fn video_pipeline(device: &Device, format: TextureFormat) -> RenderPipeline {
                 ty: BindingType::Sampler(SamplerBindingType::Filtering),
                 count: None,
             },
+            plane(5),
+            plane(6),
         ],
     });
     let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
@@ -2986,7 +3019,7 @@ impl UploadTextures {
         lut: &VideoLut,
     ) -> Self {
         let (width, height) = (mode.width, mode.height);
-        let planes = match mode.packing {
+        let new_planes = || match mode.packing {
             Packing::Nv12 => [
                 TexturePlane::new(device, width, height, TextureFormat::R8Unorm, 1),
                 TexturePlane::new(device, width / 2, height / 2, TextureFormat::Rg8Unorm, 2),
@@ -3006,13 +3039,17 @@ impl UploadTextures {
                 TexturePlane::new(device, width / 2, height / 2, TextureFormat::Rgba8Unorm, 4),
             ],
         };
-        let views = planes
-            .each_ref()
-            .map(|plane| plane.texture.create_view(&Default::default()));
-        let bind = video_bind_group(device, pipeline, uniforms, &views, lut);
+        let planes = new_planes();
+        let previous = new_planes();
+        let view_of = |plane: &TexturePlane| plane.texture.create_view(&Default::default());
+        let views = planes.each_ref().map(view_of);
+        let previous_views = previous.each_ref().map(view_of);
+        let bind = video_bind_group(device, pipeline, uniforms, &views, &previous_views, lut);
         Self {
             planes,
             views,
+            previous,
+            previous_views,
             bind,
             ready: false,
         }
@@ -3026,7 +3063,14 @@ impl UploadTextures {
         uniforms: &Buffer,
         lut: &VideoLut,
     ) {
-        self.bind = video_bind_group(device, pipeline, uniforms, &self.views, lut);
+        self.bind = video_bind_group(
+            device,
+            pipeline,
+            uniforms,
+            &self.views,
+            &self.previous_views,
+            lut,
+        );
     }
 }
 
@@ -3035,6 +3079,7 @@ fn video_bind_group(
     pipeline: &RenderPipeline,
     uniforms: &Buffer,
     views: &[TextureView; 2],
+    previous: &[TextureView; 2],
     lut: &VideoLut,
 ) -> BindGroup {
     device.create_bind_group(&BindGroupDescriptor {
@@ -3060,6 +3105,14 @@ fn video_bind_group(
             BindGroupEntry {
                 binding: 4,
                 resource: BindingResource::Sampler(&lut.sampler),
+            },
+            BindGroupEntry {
+                binding: 5,
+                resource: BindingResource::TextureView(&previous[0]),
+            },
+            BindGroupEntry {
+                binding: 6,
+                resource: BindingResource::TextureView(&previous[1]),
             },
         ],
     })

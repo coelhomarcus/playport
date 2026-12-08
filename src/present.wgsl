@@ -9,8 +9,8 @@ struct Video {
     crop: vec4f,
     // Brightness offset, contrast, saturation and gamma; 0, 1, 1, 1 is none.
     adjust: vec4f,
-    // Deinterlacing (0 off, 1 blend, 2 bob), the field bob shows, sharpen
-    // strength (0 is off), then unused.
+    // Deinterlacing (0 off, 1 blend, 2 bob, 3 adaptive), the field bob
+    // shows, sharpen strength (0 is off), then unused.
     field: vec4f,
     // Color LUT strength (0 to 1), its size, 1 when it is used, then unused.
     lut: vec4f,
@@ -23,6 +23,9 @@ struct Video {
 @group(0) @binding(2) var<uniform> video: Video;
 @group(0) @binding(3) var lut_table: texture_3d<f32>;
 @group(0) @binding(4) var lut_sampler: sampler;
+// The planes of the frame before, kept for adaptive deinterlacing.
+@group(0) @binding(5) var previous0: texture_2d<f32>;
+@group(0) @binding(6) var previous1: texture_2d<f32>;
 
 @vertex
 fn vertex(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
@@ -53,23 +56,39 @@ fn hlg_to_pq(hlg: vec3f) -> vec3f {
         (1.0 + 2392.0 / 128.0 * lm), vec3f(2523.0 / 32.0));
 }
 
-// Gamma-encoded RGB of one source pixel, before the output transfer.
-fn sample(pixel: vec2i) -> vec3f {
+// A texel of the first or second plane, of this frame or the one before.
+fn load0(texel: vec2i, previous: bool) -> vec4f {
+    if previous {
+        return textureLoad(previous0, texel, 0);
+    }
+    return textureLoad(plane0, texel, 0);
+}
+
+fn load1(texel: vec2i, previous: bool) -> vec4f {
+    if previous {
+        return textureLoad(previous1, texel, 0);
+    }
+    return textureLoad(plane1, texel, 0);
+}
+
+// Gamma-encoded RGB of one source pixel, before the output transfer, from
+// this frame or the one before.
+fn sample(pixel: vec2i, previous: bool) -> vec3f {
     if video.sample_layout.z == 3u {
-        return textureLoad(plane0, pixel, 0).rgb;
+        return load0(pixel, previous).rgb;
     }
     var code: vec3f;
     var scale = 1.0;
     var full_max = 255.0;
     if video.sample_layout.z == 0u {
-        code = vec3f(textureLoad(plane0, pixel, 0).r, textureLoad(plane1, pixel / 2, 0).rg) * 255.0;
+        code = vec3f(load0(pixel, previous).r, load1(pixel / 2, previous).rg) * 255.0;
     } else if video.sample_layout.z == 4u {
-        let chroma = textureLoad(plane1, pixel / 2, 0);
-        code = vec3f(p010_code(textureLoad(plane0, pixel, 0).rg), p010_code(chroma.rg), p010_code(chroma.ba));
+        let chroma = load1(pixel / 2, previous);
+        code = vec3f(p010_code(load0(pixel, previous).rg), p010_code(chroma.rg), p010_code(chroma.ba));
         scale = 4.0;
         full_max = 1023.0;
     } else {
-        let packed = textureLoad(plane0, vec2i(pixel.x / 2, pixel.y), 0);
+        let packed = load0(vec2i(pixel.x / 2, pixel.y), previous);
         let even = pixel.x % 2 == 0;
         if video.sample_layout.z == 1u {
             code = vec3f(select(packed.b, packed.r, even), packed.g, packed.a) * 255.0;
@@ -89,21 +108,27 @@ fn sample(pixel: vec2i) -> vec3f {
 }
 
 // The source pixel at a continuous position, deinterlaced when asked. The
-// one or two source pixels are read in a loop, which keeps a single copy of
-// `sample` in the compiled shader: DX12's compiler takes over a second to
-// build one that inlines it at every call.
+// source pixels are read in a loop, which keeps a single copy of `sample`
+// in the compiled shader: DX12's compiler takes over a second to build one
+// that inlines it at every call.
 fn deinterlaced(position: vec2f) -> vec3f {
     let last = vec2i(video.sample_layout.xy) - 1;
     let pixel = clamp(vec2i(floor(position)), vec2i(0), last);
     let mode = u32(video.field.x);
-    var first_pixel = pixel;
-    var second_pixel = pixel;
+    // Taps 0 and 1 are mixed by `weight`; adaptive adds the woven pixel and
+    // its neighbours above and below, in this frame (2 to 4) and the one
+    // before (5 to 7).
+    var at = array<vec2i, 8>();
+    at[0] = pixel;
+    at[1] = pixel;
     var weight = 0.0;
+    var taps = 1;
     if mode == 1u {
         // Blend: this line and its partner from the other field.
-        second_pixel = clamp(vec2i(pixel.x, pixel.y ^ 1), vec2i(0), last);
+        at[1] = clamp(vec2i(pixel.x, pixel.y ^ 1), vec2i(0), last);
         weight = 0.5;
-    } else if mode == 2u {
+        taps = 2;
+    } else if mode >= 2u {
         // Bob: rebuild the frame from one field, between its two nearest lines.
         let field = f32(video.field.y);
         // The field's first and last lines.
@@ -113,17 +138,37 @@ fn deinterlaced(position: vec2f) -> vec3f {
         let along = max((position.y - 0.5 - field) * 0.5, 0.0);
         let line = floor(along);
         let above = clamp(i32(line * 2.0 + field), first, final_line);
-        first_pixel = vec2i(pixel.x, above);
-        second_pixel = vec2i(pixel.x, min(above + 2, final_line));
+        at[0] = vec2i(pixel.x, above);
+        at[1] = vec2i(pixel.x, min(above + 2, final_line));
         weight = clamp(along - line, 0.0, 1.0);
+        taps = 2;
+        if mode == 3u {
+            let up = vec2i(pixel.x, max(pixel.y - 1, 0));
+            let down = vec2i(pixel.x, min(pixel.y + 1, last.y));
+            at[2] = pixel;
+            at[3] = up;
+            at[4] = down;
+            at[5] = pixel;
+            at[6] = up;
+            at[7] = down;
+            taps = 8;
+        }
     }
-    let taps = select(1, 2, mode == 1u || mode == 2u);
-    var rgb = vec3f(0.0);
+    var rgb = array<vec3f, 8>();
     for (var tap = 0; tap < taps; tap++) {
-        let second = tap == 1;
-        rgb += sample(select(first_pixel, second_pixel, second)) * select(1.0 - weight, weight, second);
+        rgb[tap] = sample(at[tap], tap >= 5);
     }
-    return rgb;
+    let bob = mix(rgb[0], rgb[1], weight);
+    if mode != 3u {
+        return bob;
+    }
+    // Adaptive: where this line and the lines beside it match the frame
+    // before, the picture stands still and both fields weave into full
+    // detail; where they changed, it moves and bob keeps it free of combing.
+    // The ramp starts above capture noise and blends, so edges do not flicker.
+    let change = max(max(abs(rgb[2] - rgb[5]), abs(rgb[3] - rgb[6])), abs(rgb[4] - rgb[7]));
+    let motion = smoothstep(0.025, 0.075, max(change.r, max(change.g, change.b)));
+    return mix(rgb[2], bob, motion);
 }
 
 fn adjusted(rgb: vec3f) -> vec3f {
