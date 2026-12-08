@@ -88,9 +88,11 @@ impl Method {
         matches!(self, Self::Xbrz | Self::ScaleFx)
     }
 
-    /// The smooth shader's kernel: 1 bilinear, 2 bicubic, 3 Lanczos.
+    /// The smooth shader's kernel: 0 nearest, 1 bilinear, 2 bicubic,
+    /// 3 Lanczos.
     pub fn kernel(self) -> f32 {
         match self {
+            Self::Nearest => 0.0,
             Self::Bicubic => 2.0,
             Self::Lanczos => 3.0,
             _ => 1.0,
@@ -159,6 +161,9 @@ pub struct Resample {
     pub columns: Columns,
     /// FSR's sharpening, 0 to 100 percent.
     pub sharpness: i32,
+    /// Smooths stair-stepped edges with FXAA before the method enlarges
+    /// the picture.
+    pub fxaa: bool,
 }
 
 impl Default for Resample {
@@ -168,6 +173,7 @@ impl Default for Resample {
             lines: Lines::Source,
             columns: Columns::Auto,
             sharpness: 80,
+            fxaa: false,
         }
     }
 }
@@ -175,9 +181,9 @@ impl Default for Resample {
 impl Resample {
     pub const SHARPNESS: std::ops::RangeInclusive<i32> = 0..=100;
 
-    /// The method, when it needs its own passes.
+    /// The method, when it or FXAA needs its own passes.
     pub fn active(self) -> Option<Method> {
-        (self.method != Method::Nearest).then_some(self.method)
+        (self.method != Method::Nearest || self.fxaa).then_some(self.method)
     }
 
     /// The size the picture is resampled from, for a visible region of
@@ -214,6 +220,11 @@ mod tests {
     fn nearest_is_the_default_and_needs_no_pass() {
         assert_eq!(Resample::default().method, Method::Nearest);
         assert_eq!(Resample::default().active(), None);
+        let fxaa = Resample {
+            fxaa: true,
+            ..Resample::default()
+        };
+        assert_eq!(fxaa.active(), Some(Method::Nearest));
         let lanczos = Resample {
             method: Method::Lanczos,
             ..Resample::default()
@@ -265,11 +276,12 @@ mod tests {
             lines: Lines::L224,
             columns: Columns::C256,
             sharpness: 40,
+            fxaa: true,
         };
         let json = serde_json::to_string(&resample).unwrap();
         assert_eq!(
             json,
-            r#"{"method":"scalefx","lines":"224","columns":"256","sharpness":40}"#
+            r#"{"method":"scalefx","lines":"224","columns":"256","sharpness":40,"fxaa":true}"#
         );
         assert_eq!(serde_json::from_str::<Resample>(&json).unwrap(), resample);
         assert_eq!(

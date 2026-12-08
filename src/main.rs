@@ -151,8 +151,8 @@ const HELP: &str = "PlayPort — video diagnostics
   playport [--setup] [--profile file]
   playport --list
   playport --list-audio
-  playport --capture <device> <mode> [--preview-p010|--capture-hdr pq|hlg] [--seconds N] [--report file] [--hide-controls] [--crt arcade|tube|pvm] [--crt-signal rgb|s-video|composite] [--crt-scan] [--lcd gb|pocket|gbc|gba|lcd] [--lut preset|file.cube] [--art cartoon|posterize|palette|dither|mono] [--sharpen 0-100] [--resample nearest|bilinear|bicubic|lanczos|xbrz|scalefx|fsr]
-  playport --synthetic [nv12|yuy2|uyvy|mjpeg|p010|hdr-pq|hdr-hlg|signal|reconnect] [--seconds N] [--report file] [--hide-controls] [--crt arcade|tube|pvm] [--crt-signal rgb|s-video|composite] [--crt-scan] [--lcd gb|pocket|gbc|gba|lcd] [--lut preset|file.cube] [--art cartoon|posterize|palette|dither|mono] [--sharpen 0-100] [--resample nearest|bilinear|bicubic|lanczos|xbrz|scalefx|fsr]
+  playport --capture <device> <mode> [--preview-p010|--capture-hdr pq|hlg] [--seconds N] [--report file] [--hide-controls] [--crt arcade|tube|pvm] [--crt-signal rgb|s-video|composite] [--crt-scan] [--lcd gb|pocket|gbc|gba|lcd] [--lut preset|file.cube] [--art cartoon|posterize|palette|dither|mono] [--sharpen 0-100] [--resample nearest|bilinear|bicubic|lanczos|xbrz|scalefx|fsr] [--fxaa]
+  playport --synthetic [nv12|yuy2|uyvy|mjpeg|p010|hdr-pq|hdr-hlg|signal|reconnect] [--seconds N] [--report file] [--hide-controls] [--crt arcade|tube|pvm] [--crt-signal rgb|s-video|composite] [--crt-scan] [--lcd gb|pocket|gbc|gba|lcd] [--lut preset|file.cube] [--art cartoon|posterize|palette|dither|mono] [--sharpen 0-100] [--resample nearest|bilinear|bicubic|lanczos|xbrz|scalefx|fsr] [--fxaa]
 
 Replay and recording
   --record records from the first picture until PlayPort closes
@@ -323,6 +323,7 @@ fn parse_args() -> Result<Command> {
                         "--resample requires nearest, bilinear, bicubic, lanczos, xbrz, scalefx or fsr",
                     )?;
             }
+            "--fxaa" => picture.resample.fxaa = true,
             "--sharpen" => {
                 let amount: i32 = args
                     .next()

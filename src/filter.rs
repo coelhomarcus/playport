@@ -148,10 +148,10 @@ impl Default for Sharpen {
 impl Sharpen {
     pub const RANGE: std::ops::RangeInclusive<i32> = 0..=100;
 
-    /// The shader's weight: at 100% an edge gains one and a half times its
-    /// difference from its neighbours.
+    /// Contrast-adaptive sharpening's sharpness, 0 to 1; 0 leaves the
+    /// picture as captured.
     pub fn strength(self) -> f32 {
-        self.amount.clamp(*Self::RANGE.start(), *Self::RANGE.end()) as f32 / 100.0 * 1.5
+        self.amount.clamp(*Self::RANGE.start(), *Self::RANGE.end()) as f32 / 100.0
     }
 }
 
@@ -382,7 +382,7 @@ mod tests {
         };
         filters.crt.preset = Preset::Pvm;
         assert_eq!(filters.active_crt(), None);
-        assert_eq!(filters.sharpen_strength(), 0.75);
+        assert_eq!(filters.sharpen_strength(), 0.5);
         filters.kind = Kind::Crt;
         assert_eq!(
             filters.active_crt().map(|crt| crt.preset),

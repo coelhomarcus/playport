@@ -290,13 +290,16 @@ fn gpu_sharpen_steepens_soft_edges_without_halos() -> Result<()> {
         UploadTextures::new(&device, &pipeline, &uniform, &mode, &VideoLut::new(&device));
     textures.planes[1].upload(&queue, &[128; 4]);
     let strength = crate::filter::Sharpen { amount: 100 }.strength();
-    let cases: [([u8; 4], f32, [f32; 4]); 3] = [
+    let cases: [([u8; 4], f32, [f32; 4]); 4] = [
         // Off leaves the picture as captured.
-        ([0, 64, 192, 255], 0.0, [0.0, 64.0, 192.0, 255.0]),
-        // A soft edge gets steeper, but never past its neighbours.
-        ([0, 64, 192, 255], strength, [0.0, 40.0, 216.4, 255.0]),
+        ([32, 80, 176, 224], 0.0, [32.0, 80.0, 176.0, 224.0]),
+        // A soft edge gets steeper, but never past its neighbours. CAS
+        // holds back more where the neighbourhood nears white.
+        ([32, 80, 176, 224], strength, [32.0, 73.8, 181.1, 224.0]),
         // A hard edge is already sharp and gains no halo.
         ([0, 0, 255, 255], strength, [0.0, 0.0, 255.0, 255.0]),
+        // Next to black there is no room to darken, so CAS leaves it.
+        ([0, 64, 192, 255], strength, [0.0, 64.0, 192.0, 255.0]),
     ];
     for (row, sharpen, expected) in cases {
         textures.planes[0].upload(&queue, &[row, row].concat());
@@ -1396,7 +1399,7 @@ fn gpu_decode_grades_through_the_lut_after_sharpening() -> Result<()> {
     );
     let textures = UploadTextures::new(&device, &pipeline, &uniform, &mode, &video_lut);
     textures.planes[1].upload(&queue, &[128; 4]);
-    let row = [0u8, 64, 192, 255];
+    let row = [32u8, 80, 176, 224];
     textures.planes[0].upload(&queue, &[row, row].concat());
     let strength = crate::filter::Sharpen { amount: 100 }.strength();
     let grade = |strength| crate::grade::Grade {
@@ -1406,9 +1409,9 @@ fn gpu_decode_grades_through_the_lut_after_sharpening() -> Result<()> {
     // The sharpened edge, then its negative: the LUT comes after the
     // sharpen filter, and its strength blends the two.
     let cases: [(i32, [f32; 4]); 3] = [
-        (100, [255.0, 215.0, 38.6, 0.0]),
+        (100, [223.0, 181.2, 73.9, 31.0]),
         (50, [127.5, 127.5, 127.5, 127.5]),
-        (0, [0.0, 40.0, 216.4, 255.0]),
+        (0, [32.0, 73.8, 181.1, 224.0]),
     ];
     for (amount, expected) in cases {
         let mut settings = uniforms(
@@ -1615,6 +1618,66 @@ fn gpu_resampling_methods_shape_edges_their_own_way() -> Result<()> {
         let below = (0..32).all(|y| (0..32).all(|x| x + 6 > y || rows[y][x] == 255));
         let above = (0..32).all(|y| (0..32).all(|x| x < y + 10 || rows[y][x] == 0));
         ensure!(below && above, "{method:?} moved the edge");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a physical DX12 adapter"]
+fn gpu_fxaa_softens_stair_steps_and_keeps_flat_areas() -> Result<()> {
+    use crate::resample::{Method, Resample};
+    let instance = Instance::new(InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&RequestAdapterOptions::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&DeviceDescriptor::default()))?;
+    let rect = [0.0, 0.0, 32.0, 32.0];
+    // A shallow edge, white below black, that steps down one line halfway
+    // across: the stair step FXAA is for.
+    let stairs: [u8; 64] = std::array::from_fn(|i| {
+        let (x, y) = (i % 8, i / 8);
+        if y >= 3 + x / 4 { 255 } else { 0 }
+    });
+    let intermediate = |rows: &[[u8; 32]; 32]| {
+        rows.iter()
+            .flatten()
+            .filter(|&&red| (16..240).contains(&red))
+            .count()
+    };
+    // Nearest neighbour through the resampling passes stays nearest.
+    let plain = render_resample(&device, &queue, Resample::default(), &stairs, rect)?;
+    ensure!(
+        intermediate(&plain) == 0,
+        "nearest without FXAA blended: {plain:?}"
+    );
+    for method in [Method::Nearest, Method::Bilinear, Method::Fsr] {
+        let resample = Resample {
+            method,
+            fxaa: true,
+            ..Resample::default()
+        };
+        let rows = render_resample(&device, &queue, resample, &stairs, rect)?;
+        // Away from the edge the picture is untouched.
+        ensure!(
+            rows[..8].iter().flatten().all(|&red| red <= 8)
+                && rows[24..].iter().flatten().all(|&red| red >= 247),
+            "{method:?} with FXAA changed flat areas"
+        );
+        // Near the step, pixels blend between black and white.
+        let blended = intermediate(&rows);
+        let without = render_resample(
+            &device,
+            &queue,
+            Resample {
+                fxaa: false,
+                ..resample
+            },
+            &stairs,
+            rect,
+        )?;
+        ensure!(
+            blended > intermediate(&without),
+            "{method:?} with FXAA blended {blended} pixels, without {}",
+            intermediate(&without)
+        );
     }
     Ok(())
 }

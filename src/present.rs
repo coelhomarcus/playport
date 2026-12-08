@@ -641,7 +641,7 @@ fn resample_controls(
     filter_pixels: bool,
     lang: crate::i18n::Language,
 ) {
-    use crate::overlay::{dropdown, gap, note, section, slider};
+    use crate::overlay::{dropdown, gap, note, section, slider, toggle_row};
     use crate::resample::{Lines, Method, Resample};
 
     section(ui, lang.text("Resampling", "Reamostragem"));
@@ -664,6 +664,16 @@ fn resample_controls(
         );
         return;
     }
+    ui.add_space(6.0);
+    toggle_row(
+        ui,
+        &mut resample.fxaa,
+        lang.text("Anti-aliasing (FXAA)", "Anti-serrilhado (FXAA)"),
+        Some(lang.text(
+            "Smooths stair-stepped edges before enlarging",
+            "Suaviza bordas serrilhadas antes de ampliar",
+        )),
+    );
     if resample.method.pixel_art() {
         gap(ui);
         section(ui, lang.text("Game lines", "Linhas do jogo"));
@@ -2420,7 +2430,7 @@ impl Presenter {
         // HDR output keeps the picture untouched.
         let hdr = self.output.hdr_input().is_some();
         // The original picture draws as with no filter, LUT, picture
-        // adjustments, deinterlacing or resampling method; the scale and
+        // adjustments, deinterlacing, resampling method or FXAA; the scale and
         // crop stay, so the picture keeps its place and size.
         let unfiltered;
         let filters = if controls.original {
@@ -2495,6 +2505,7 @@ impl Presenter {
         if controls.original {
             picture.deinterlace = crate::picture::Deinterlace::Off;
             picture.resample.method = crate::resample::Method::Nearest;
+            picture.resample.fxaa = false;
         }
         // Bob and adaptive show the second field of each frame half a frame
         // later.

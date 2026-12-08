@@ -17,9 +17,9 @@ PlayPort is an open-source player for capture cards. It shows a console, or any 
 ## 🌟 Features
 
 - **Profiles:** one per console, each with its name and icon, capture device and mode, audio output, picture, filters, fullscreen and preferred monitor. Start one from a template for HD, 480i or 16-bit consoles, then duplicate, favorite, import and export them as JSON files.
-- **Preview:** the picture fills the window or the screen with **Fit**, **Stretch**, **1:1 pixels** or **Integer scale**, resampled with sharp nearest-neighbor pixels by default or with bilinear, bicubic, Lanczos, xBRZ, ScaleFX or AMD FSR 1, and reconnects on its own when the input drops.
+- **Preview:** the picture fills the window or the screen with **Fit**, **Stretch**, **1:1 pixels** or **Integer scale**, resampled with sharp nearest-neighbor pixels by default or with bilinear, bicubic, Lanczos, xBRZ, ScaleFX or AMD FSR 1, with optional FXAA anti-aliasing before any of them, and reconnects on its own when the input drops.
 - **Picture:** forced aspect ratios such as 4:3 and 8:7, overscan crop, deinterlacing for 480i games, and brightness, contrast, saturation and gamma.
-- **Filters:** a CRT simulation with arcade, tube TV and studio monitor looks, composite and S-Video signals and a rolling scan; LCD and handheld looks for the Game Boy, Game Boy Pocket, Game Boy Color, Game Boy Advance and a generic retro LCD, with a pixel grid and optional ghosting; color LUTs from `.cube` files or warm, cool, cinema, neon, black and white and retro handheld presets, with a strength control, that combine with any other filter and resampling method in a fixed order (LUT, then upscaling or screen effect); an optional artistic pack with cartoon, posterize, limited palette, retro dithering and monochrome styles; and **Sharpen** for HD consoles.
+- **Filters:** a CRT simulation with arcade, tube TV and studio monitor looks, composite and S-Video signals and a rolling scan; LCD and handheld looks for the Game Boy, Game Boy Pocket, Game Boy Color, Game Boy Advance and a generic retro LCD, with a pixel grid and optional ghosting; color LUTs from `.cube` files or warm, cool, cinema, neon, black and white and retro handheld presets, with a strength control, that combine with any other filter and resampling method in a fixed order (LUT, then upscaling or screen effect); an optional artistic pack with cartoon, posterize, limited palette, retro dithering and monochrome styles; and **Sharpen** for HD consoles, with contrast-adaptive sharpening after AMD CAS.
 - **Audio:** monitoring through any output, with volume, mute and a delay to line the sound up with the picture.
 - **Pause menu:** press **Esc** for tool windows you can drag, resize and pin over the game, screenshots with **F12**, and a frame time graph.
 - **Instant replay and recording:** press **F9** to save the last 30 seconds to 20 minutes of the game, or **F8** to start and stop a recording. Both are MP4 files (H.264 on the graphics card's encoder, AAC sound) with the game audio and an optional microphone, each at its own volume, encoded off the preview's path so the picture keeps its latency.
@@ -46,7 +46,7 @@ PlayPort targets Windows 11 x64 and is not code-signed, so on the first download
 | **F9** | Save the replay, the last 30 seconds by default, by default to `PlayPort` in your Videos folder |
 | **F8** | Start or stop a recording |
 | **M** | Mute or unmute the monitored audio |
-| Hold **C** | See the original picture, without filters, the LUT, the picture adjustments, deinterlacing and the resampling method (FSR 1, xBRZ…) |
+| Hold **C** | See the original picture, without filters, the LUT, the picture adjustments, deinterlacing, FXAA and the resampling method (FSR 1, xBRZ…) |
 
 These are the defaults: on the **Shortcuts** page of the home screen or the pause menu, click a key and press another, a side or middle mouse button, or Ctrl, Shift or Alt alone, with Ctrl, Shift or Alt as modifiers if you like. **Esc**, right click and double click stay fixed.
 

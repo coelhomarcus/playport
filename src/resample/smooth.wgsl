@@ -1,6 +1,7 @@
-// Bilinear, bicubic and Lanczos resampling. Each target pixel weighs the
-// source pixels around its center: two by two for bilinear, four by four
-// with Catmull-Rom cubics, six by six with three-lobe Lanczos.
+// Nearest, bilinear, bicubic and Lanczos resampling. Each target pixel
+// weighs the source pixels around its center: the nearest alone, two by two
+// for bilinear, four by four with Catmull-Rom cubics, six by six with
+// three-lobe Lanczos. Nearest comes here only when FXAA ran first.
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var<uniform> settings: Settings;
 
@@ -44,13 +45,17 @@ fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
         return vec4f(0.0, 0.0, 0.0, 1.0);
     }
     let size = vec2f(textureDimensions(source));
+    let kernel = u32(settings.options.x);
+    if kernel == 0u {
+        let nearest = vec2i(floor(source_position(position.xy, settings.rect, size)));
+        return finish(texel(source, nearest), settings);
+    }
     // Relative to the centers of the source pixels.
     let p = source_position(position.xy, settings.rect, size) - 0.5;
     let base = floor(p);
     let f = p - base;
     let origin = vec2i(base);
-    let kernel = u32(settings.options.x);
-    if kernel <= 1u {
+    if kernel == 1u {
         let top = mix(texel(source, origin), texel(source, origin + vec2i(1, 0)), f.x);
         let bottom = mix(texel(source, origin + vec2i(0, 1)), texel(source, origin + vec2i(1, 1)), f.x);
         return finish(mix(top, bottom, f.y), settings);

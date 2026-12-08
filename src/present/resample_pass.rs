@@ -1,7 +1,8 @@
 //! GPU passes that resample the picture to its size in the window: decode
-//! the video into a texture, run the method's own passes over it, then draw
-//! it into the target. Nearest neighbour needs none of this; the video
-//! shader samples the capture directly.
+//! the video into a texture, smooth its edges with FXAA when asked, run the
+//! method's own passes over it, then draw it into the target. Nearest
+//! neighbour without FXAA needs none of this; the video shader samples the
+//! capture directly.
 
 use bytemuck::{Pod, Zeroable};
 use wgpu::*;
@@ -116,6 +117,10 @@ impl Chain {
 pub(super) struct ResamplePasses {
     format: TextureFormat,
     decode: Option<RenderPipeline>,
+    /// FXAA's pass, built the first time it is used.
+    fxaa: Option<RenderPipeline>,
+    /// Linear filtering for FXAA's reads between pixels.
+    sampler: Sampler,
     chain: Option<Chain>,
     /// Settings for the pass that draws into the target.
     draw_settings: Buffer,
@@ -127,11 +132,14 @@ pub(super) struct ResamplePasses {
 /// Textures sized for one picture.
 struct Targets {
     method: Method,
+    fxaa: bool,
     /// The size the picture is decoded at.
     source: (u32, u32),
     /// The size of FSR's enlarged picture, or zero.
     output: (u32, u32),
     decoded: TextureView,
+    /// FXAA's output and its inputs, when it runs.
+    antialiased: Option<(TextureView, BindGroup)>,
     /// The method's passes: what each draws into and reads.
     passes: Vec<(TextureView, BindGroup)>,
     draw: BindGroup,
@@ -150,6 +158,13 @@ impl ResamplePasses {
         Self {
             format,
             decode: None,
+            fxaa: None,
+            sampler: device.create_sampler(&SamplerDescriptor {
+                label: Some("FXAA"),
+                mag_filter: FilterMode::Linear,
+                min_filter: FilterMode::Linear,
+                ..Default::default()
+            }),
             chain: None,
             draw_settings: uniform("resampling settings"),
             enlarge_settings: uniform("FSR enlarging settings"),
@@ -182,6 +197,26 @@ impl ResamplePasses {
         if self.decode.is_none() {
             self.decode = Some(video_pipeline(device, COLOR));
         }
+        if resample.fxaa && self.fxaa.is_none() {
+            let shader = device.create_shader_module(ShaderModuleDescriptor {
+                label: Some("FXAA"),
+                source: ShaderSource::Wgsl(
+                    [
+                        include_str!("../resample/common.wgsl"),
+                        include_str!("../resample/fxaa.wgsl"),
+                    ]
+                    .concat()
+                    .into(),
+                ),
+            });
+            self.fxaa = Some(pipeline(
+                device,
+                &shader,
+                "antialias",
+                COLOR,
+                "PlayPort FXAA",
+            ));
+        }
         let chain = self.chain.as_ref().expect("the chain was just built");
         let source = (source.0.max(1), source.1.max(1));
         let output = if method == Method::Fsr {
@@ -189,14 +224,22 @@ impl ResamplePasses {
         } else {
             (0, 0)
         };
-        let fresh = self
-            .targets
-            .as_ref()
-            .is_none_or(|t| t.method != method || t.source != source || t.output != output);
+        let fresh = self.targets.as_ref().is_none_or(|t| {
+            t.method != method
+                || t.fxaa != resample.fxaa
+                || t.source != source
+                || t.output != output
+        });
         if fresh {
+            let fxaa = self
+                .fxaa
+                .as_ref()
+                .filter(|_| resample.fxaa)
+                .map(|pipeline| (pipeline, &self.sampler));
             self.targets = Some(Targets::new(
                 device,
                 chain,
+                fxaa,
                 (&self.draw_settings, &self.enlarge_settings),
                 method,
                 source,
@@ -235,6 +278,9 @@ impl ResamplePasses {
             return;
         };
         offscreen(encoder, &targets.decoded, decode, video);
+        if let (Some((target, inputs)), Some(fxaa)) = (&targets.antialiased, &self.fxaa) {
+            offscreen(encoder, target, fxaa, inputs);
+        }
         for (pipeline, (target, inputs)) in chain.passes.iter().zip(&targets.passes) {
             offscreen(encoder, target, pipeline, inputs);
         }
@@ -251,6 +297,7 @@ impl Targets {
     fn new(
         device: &Device,
         chain: &Chain,
+        fxaa: Option<(&RenderPipeline, &Sampler)>,
         (draw_settings, enlarge_settings): (&Buffer, &Buffer),
         method: Method,
         source: (u32, u32),
@@ -289,15 +336,31 @@ impl Targets {
             })
         };
         let view = BindingResource::TextureView;
-        let decoded = texture("resampling decoded picture", COLOR, source);
+        let decoded_texture = texture("resampling decoded picture", COLOR, source);
+        // The method reads FXAA's output when it runs, else the decoded
+        // picture.
+        let antialiased = fxaa.map(|(pipeline, sampler)| {
+            let target = texture("FXAA picture", COLOR, source);
+            let inputs = bind(
+                pipeline,
+                &[
+                    (0, view(&decoded_texture)),
+                    (1, BindingResource::Sampler(sampler)),
+                ],
+            );
+            (target, inputs)
+        });
+        let decoded = antialiased
+            .as_ref()
+            .map_or(&decoded_texture, |(target, _)| target);
         let draw_settings = draw_settings.as_entire_binding();
         let (passes, draw) = match method {
             Method::Xbrz => {
                 let blend = texture("xBRZ corners", CODES, source);
-                let classify = bind(&chain.passes[0], &[(0, view(&decoded))]);
+                let classify = bind(&chain.passes[0], &[(0, view(decoded))]);
                 let draw = bind(
                     &chain.draw,
-                    &[(0, view(&decoded)), (1, view(&blend)), (2, draw_settings)],
+                    &[(0, view(decoded)), (1, view(&blend)), (2, draw_settings)],
                 );
                 (vec![(blend, classify)], draw)
             }
@@ -307,7 +370,7 @@ impl Targets {
                 let corners = texture("ScaleFX corners", CODES, source);
                 let levels = texture("ScaleFX levels", CODES, source);
                 let inputs = [
-                    bind(&chain.passes[0], &[(0, view(&decoded))]),
+                    bind(&chain.passes[0], &[(0, view(decoded))]),
                     bind(&chain.passes[1], &[(1, view(&metric))]),
                     bind(
                         &chain.passes[2],
@@ -317,7 +380,7 @@ impl Targets {
                 ];
                 let draw = bind(
                     &chain.draw,
-                    &[(0, view(&decoded)), (4, view(&levels)), (5, draw_settings)],
+                    &[(0, view(decoded)), (4, view(&levels)), (5, draw_settings)],
                 );
                 let [a, b, c, d] = inputs;
                 (
@@ -330,7 +393,7 @@ impl Targets {
                 let easu = bind(
                     &chain.passes[0],
                     &[
-                        (0, view(&decoded)),
+                        (0, view(decoded)),
                         (1, enlarge_settings.as_entire_binding()),
                     ],
                 );
@@ -338,15 +401,17 @@ impl Targets {
                 (vec![(enlarged, easu)], draw)
             }
             Method::Nearest | Method::Bilinear | Method::Bicubic | Method::Lanczos => {
-                let draw = bind(&chain.draw, &[(0, view(&decoded)), (1, draw_settings)]);
+                let draw = bind(&chain.draw, &[(0, view(decoded)), (1, draw_settings)]);
                 (Vec::new(), draw)
             }
         };
         Self {
             method,
+            fxaa: fxaa.is_some(),
             source,
             output,
-            decoded,
+            decoded: decoded_texture,
+            antialiased,
             passes,
             draw,
         }

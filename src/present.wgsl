@@ -183,32 +183,52 @@ fn adjusted(rgb: vec3f) -> vec3f {
     return pow(color, vec3f(1.0 / factors.w));
 }
 
-// The source pixel with its edges sharpened: the difference from its four
-// neighbours is added back, held inside their range so edges gain no halo.
+// The source pixel sharpened by contrast-adaptive sharpening, after AMD's
+// FidelityFX CAS: the center is pushed away from its four neighbours by a
+// weight that shrinks where the 3 × 3 neighbourhood already spans most of
+// the range, so soft detail gains the most and sharp edges and noise little.
+// The result stays inside the neighbours' range, so edges gain no halo.
 // The taps are read in a loop, for the reason `deinterlaced` gives.
 fn sharpened(position: vec2f) -> vec3f {
-    let strength = video.field.z;
-    let offsets = array(vec2f(0.0, 0.0), vec2f(-1.0, 0.0), vec2f(1.0, 0.0), vec2f(0.0, -1.0), vec2f(0.0, 1.0));
-    let taps = select(1, 5, strength > 0.0);
+    let sharpness = video.field.z;
+    // The center, its four neighbours, then the four corners.
+    let offsets = array(
+        vec2f(0.0, 0.0), vec2f(-1.0, 0.0), vec2f(1.0, 0.0), vec2f(0.0, -1.0), vec2f(0.0, 1.0),
+        vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(-1.0, 1.0), vec2f(1.0, 1.0),
+    );
+    let taps = select(1, 9, sharpness > 0.0);
     var center = vec3f(0.0);
-    var sum = vec3f(0.0);
-    var low = vec3f(1.0);
-    var high = vec3f(0.0);
+    var cross_sum = vec3f(0.0);
+    var cross_low = vec3f(1.0);
+    var cross_high = vec3f(0.0);
+    var box_low = vec3f(1.0);
+    var box_high = vec3f(0.0);
     for (var tap = 0; tap < taps; tap++) {
         let rgb = deinterlaced(position + offsets[tap]);
         if tap == 0 {
             center = rgb;
-        } else {
-            sum += rgb;
+        } else if tap < 5 {
+            cross_sum += rgb;
         }
-        low = min(low, rgb);
-        high = max(high, rgb);
+        if tap < 5 {
+            cross_low = min(cross_low, rgb);
+            cross_high = max(cross_high, rgb);
+        }
+        box_low = min(box_low, rgb);
+        box_high = max(box_high, rgb);
     }
     if taps == 1 {
         return center;
     }
-    let average = sum * 0.25;
-    return clamp(center + (center - average) * strength, low, high);
+    // Soft minimum and maximum: the cross's plus the whole square's, 0 to 2.
+    let low = cross_low + box_low;
+    let high = cross_high + box_high;
+    // How far the neighbourhood is from black and white, relative to its
+    // brightest pixel: the room left to sharpen.
+    let room = sqrt(clamp(min(low, 2.0 - high) / max(high, vec3f(1e-5)), vec3f(0.0), vec3f(1.0)));
+    let weight = room * (-1.0 / mix(8.0, 5.0, sharpness));
+    let rgb = (cross_sum * weight + center) / (1.0 + 4.0 * weight);
+    return clamp(rgb, cross_low, cross_high);
 }
 
 // The color through the 3D LUT, blended by its strength, as `graded` in

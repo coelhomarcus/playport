@@ -5,7 +5,7 @@ struct Settings {
     // Where the picture goes in the target: left, top, width and height in
     // pixels.
     rect: vec4f,
-    // The smooth kernel (1 bilinear, 2 bicubic, 3 Lanczos), 1 to decode sRGB
+    // The smooth kernel (0 nearest, 1 bilinear, 2 bicubic, 3 Lanczos), 1 to decode sRGB
     // for an sRGB target, RCAS sharpening weight, then unused.
     options: vec4f,
 };
