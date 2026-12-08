@@ -117,6 +117,9 @@ impl Chain {
 pub(super) struct ResamplePasses {
     format: TextureFormat,
     decode: Option<RenderPipeline>,
+    /// The settings the textures were last prepared for, which may stand
+    /// in for the picture's own when it is drawn smaller than its source.
+    prepared: Option<Resample>,
     /// FXAA's pass, built the first time it is used.
     fxaa: Option<RenderPipeline>,
     /// Linear filtering for FXAA's reads between pixels.
@@ -158,6 +161,7 @@ impl ResamplePasses {
         Self {
             format,
             decode: None,
+            prepared: None,
             fxaa: None,
             sampler: device.create_sampler(&SamplerDescriptor {
                 label: Some("FXAA"),
@@ -254,7 +258,13 @@ impl ResamplePasses {
             queue.write_buffer(&self.enlarge_settings, 0, bytemuck::bytes_of(&enlarge));
         }
         queue.write_buffer(&self.draw_settings, 0, bytemuck::bytes_of(settings));
+        self.prepared = Some(resample);
         fresh
+    }
+
+    /// The settings the passes hold a picture for, while they hold one.
+    pub fn prepared(&self) -> Option<Resample> {
+        self.prepared.filter(|_| self.targets.is_some())
     }
 
     /// Replaces the draw settings, as for a screenshot drawn at the origin

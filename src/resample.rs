@@ -88,6 +88,12 @@ impl Method {
         matches!(self, Self::Xbrz | Self::ScaleFx)
     }
 
+    /// Whether the method only enlarges: drawn smaller than the source in
+    /// both directions, the picture is averaged instead.
+    pub fn enlarges_only(self) -> bool {
+        matches!(self, Self::Xbrz | Self::ScaleFx | Self::Fsr)
+    }
+
     /// The smooth shader's kernel: 0 nearest, 1 bilinear, 2 bicubic,
     /// 3 Lanczos.
     pub fn kernel(self) -> f32 {
@@ -181,6 +187,24 @@ impl Default for Resample {
 impl Resample {
     pub const SHARPNESS: std::ops::RangeInclusive<i32> = 0..=100;
 
+    /// The settings to draw with when the picture's visible `source`
+    /// region is drawn at `output` size: drawn smaller in either direction,
+    /// the resampling passes average the source pixels each screen pixel
+    /// covers, and a method that only enlarges gives way to bilinear's
+    /// average when it is smaller in both. `None` when the video shader
+    /// draws the picture directly.
+    pub fn for_size(self, source: (u32, u32), output: (f32, f32)) -> Option<Self> {
+        let narrower = output.0 < source.0 as f32 - 0.5;
+        let shorter = output.1 < source.1 as f32 - 0.5;
+        if narrower && shorter && self.method.enlarges_only() {
+            return Some(Self {
+                method: Method::Bilinear,
+                ..self
+            });
+        }
+        (self.active().is_some() || narrower || shorter).then_some(self)
+    }
+
     /// The method, when it or FXAA needs its own passes.
     pub fn active(self) -> Option<Method> {
         (self.method != Method::Nearest || self.fxaa).then_some(self.method)
@@ -215,6 +239,33 @@ impl Resample {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_drawn_smaller_is_averaged() {
+        let source = (1920, 1080);
+        let nearest = Resample::default();
+        // Enlarged or at its own size, nearest needs no passes.
+        assert_eq!(nearest.for_size(source, (3840.0, 2160.0)), None);
+        assert_eq!(nearest.for_size(source, (1920.0, 1080.0)), None);
+        // Smaller in either direction, it is averaged in the passes.
+        assert_eq!(nearest.for_size(source, (1280.0, 720.0)), Some(nearest));
+        assert_eq!(nearest.for_size(source, (1600.0, 1080.0)), Some(nearest));
+        // A method that only enlarges gives way to bilinear's average when
+        // the picture is smaller both ways, and keeps its place otherwise.
+        let fsr = Resample {
+            method: Method::Fsr,
+            ..Resample::default()
+        };
+        assert_eq!(
+            fsr.for_size(source, (1280.0, 720.0)).map(|r| r.method),
+            Some(Method::Bilinear)
+        );
+        assert_eq!(
+            fsr.for_size(source, (1600.0, 1440.0)).map(|r| r.method),
+            Some(Method::Fsr)
+        );
+        assert_eq!(fsr.for_size(source, (3840.0, 2160.0)), Some(fsr));
+    }
 
     #[test]
     fn nearest_is_the_default_and_needs_no_pass() {

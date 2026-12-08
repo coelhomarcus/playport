@@ -1682,6 +1682,68 @@ fn gpu_fxaa_softens_stair_steps_and_keeps_flat_areas() -> Result<()> {
     Ok(())
 }
 
+#[test]
+#[ignore = "requires a physical DX12 adapter"]
+fn gpu_a_picture_drawn_smaller_averages_what_each_pixel_covers() -> Result<()> {
+    use crate::resample::{Method, Resample};
+    let instance = Instance::new(InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&RequestAdapterOptions::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&DeviceDescriptor::default()))?;
+    // One-pixel black and white columns, drawn at half their width: each
+    // screen pixel covers one of each, so it should be their gray average
+    // rather than whichever column it happened to land on.
+    let columns: [u8; 64] = std::array::from_fn(|i| if i % 2 == 0 { 255 } else { 0 });
+    let half_width = [0.0, 0.0, 4.0, 8.0];
+    for method in [
+        Method::Nearest,
+        Method::Bilinear,
+        Method::Bicubic,
+        Method::Lanczos,
+    ] {
+        let resample = Resample {
+            method,
+            ..Resample::default()
+        };
+        let rows = render_resample(&device, &queue, resample, &columns, half_width)?;
+        // Bicubic and Lanczos stretch past the picture's edge, which repeats
+        // its last column, so only the middle columns are an even mix.
+        let middle = if method.kernel() >= 2.0 { 1..3 } else { 0..4 };
+        for row in &rows[..8] {
+            ensure!(
+                row[middle.clone()]
+                    .iter()
+                    .all(|&red| red.abs_diff(128) <= 16),
+                "{method:?} skipped columns: {:?}",
+                &row[..4]
+            );
+        }
+    }
+    // A fine checkerboard at a quarter of its size turns an even gray.
+    let checks: [u8; 64] = std::array::from_fn(|i| if (i % 8 + i / 8) % 2 == 0 { 255 } else { 0 });
+    let quarter = [0.0, 0.0, 4.0, 4.0];
+    let rows = render_resample(&device, &queue, Resample::default(), &checks, quarter)?;
+    ensure!(
+        rows[..4]
+            .iter()
+            .all(|row| row[..4].iter().all(|&red| red.abs_diff(128) <= 4)),
+        "nearest checkerboard: {:?}",
+        &rows[..4]
+    );
+    // Enlarged, nearest keeps its sharp blocks.
+    let rows = render_resample(
+        &device,
+        &queue,
+        Resample::default(),
+        &checks,
+        [0.0, 0.0, 32.0, 32.0],
+    )?;
+    ensure!(
+        rows.iter().flatten().all(|&red| red <= 2 || red >= 253),
+        "nearest enlarged blended"
+    );
+    Ok(())
+}
+
 /// A full-range NV12 source and the look passes that draw it.
 struct LookRig {
     device: Device,

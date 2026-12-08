@@ -2121,13 +2121,14 @@ impl Presenter {
             filters.active_look()
         };
         let look = look.zip(self.look.draw());
-        // The resampling passes hold the frame on screen. They are released
-        // while a filter draws its own pixels.
-        let resample = picture
+        // The resampling passes hold the frame on screen while they are in
+        // use: for a method, FXAA or a picture drawn smaller than its
+        // source. They are released while a filter draws its own pixels.
+        let prepared = self
             .resample
-            .active()
-            .filter(|_| !filters.draws_picture())
-            .and(self.resample.draw());
+            .prepared()
+            .filter(|_| !filters.draws_picture());
+        let resample = prepared.zip(self.resample.draw());
         let texture = match (crt, look, resample) {
             (_, Some((look, (pipeline, inputs))), _) => {
                 let width = window[2].round().max(1.0) as u32;
@@ -2144,7 +2145,7 @@ impl Presenter {
                 offscreen(&mut encoder, &view, pipeline, inputs);
                 texture
             }
-            (None, None, Some((pipeline, inputs))) => {
+            (None, None, Some((prepared, (pipeline, inputs)))) => {
                 // The picture at its size in the window, as the method drew it.
                 let width = window[2].round().max(1.0) as u32;
                 let height = window[3].round().max(1.0) as u32;
@@ -2153,7 +2154,7 @@ impl Presenter {
                 {
                     // Decode again without the sharpen filter and the LUT.
                     // The next draw decodes the frame with them.
-                    let (columns, lines) = picture.resample.grid(visible_width, visible_height);
+                    let (columns, lines) = prepared.grid(visible_width, visible_height);
                     let mut settings = uniforms(
                         mode,
                         color,
@@ -2172,7 +2173,7 @@ impl Presenter {
                     &self.queue,
                     &resample_pass::Settings::new(
                         [0.0, 0.0, width as f32, height as f32],
-                        picture.resample,
+                        prepared,
                         format.is_srgb(),
                     ),
                 );
@@ -2532,14 +2533,29 @@ impl Presenter {
             }
         }
         let field = (self.field ^ u32::from(picture.bottom_field_first)) as f32;
-        // Resampling other than nearest neighbour has its own passes. The
-        // CRT and look filters draw their own picture, and HDR stays
-        // untouched.
-        let resample = picture
-            .resample
-            .active()
-            .filter(|_| !hdr && crt_settings.is_none() && !has_look)
-            .map(|_| picture.resample);
+        // The picture fits the window below the title bar.
+        let top = self.title_bar_pixels().min(size.height.saturating_sub(1));
+        // Resampling other than nearest neighbour, FXAA and a picture drawn
+        // smaller than its source have their own passes. The CRT and look
+        // filters draw their own picture, and HDR stays untouched.
+        let resample = mode
+            .and_then(|mode| {
+                let [_, _, width, height] = picture.region(mode);
+                let rect = uniforms(
+                    mode,
+                    &mode.color,
+                    size.width,
+                    size.height - top,
+                    *controls.scaling,
+                    &picture,
+                    false,
+                )
+                .rect;
+                picture
+                    .resample
+                    .for_size((width, height), (rect[2], rect[3]))
+            })
+            .filter(|_| !hdr && crt_settings.is_none() && !has_look);
         if resample.is_none() {
             self.resample.release();
         }
@@ -2547,8 +2563,6 @@ impl Presenter {
         let mut shot_input = None;
         if let (Some(mode), Some(_)) = (mode, video_bind) {
             let color = self.observed_color.as_deref().unwrap_or(&mode.color);
-            // The picture fits the window below the title bar.
-            let top = self.title_bar_pixels().min(size.height.saturating_sub(1));
             let mut uniforms = uniforms(
                 mode,
                 color,
