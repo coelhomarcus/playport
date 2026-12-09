@@ -605,6 +605,28 @@ impl App {
         event_loop.exit();
     }
 
+    /// Draws a waiting frame from the event that announced it or freed the
+    /// GPU. The window's menu runs a loop of its own that delivers these
+    /// events but never reaches `about_to_wait`, so a redraw asked for
+    /// there would leave the picture frozen until the menu closed.
+    fn present_frame(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(presenter) = &mut self.presenter else {
+            return;
+        };
+        if self.setup.is_some() || self.occluded_since.is_some() || self.mailbox.is_empty() {
+            return;
+        }
+        // Only a poll tells that the GPU finished the frame before.
+        let result = if presenter.in_flight {
+            presenter.poll()
+        } else {
+            self.redraw()
+        };
+        if let Err(error) = result {
+            self.fail(event_loop, format!("{error:#}"));
+        }
+    }
+
     fn update_mix(&mut self, mix: audio::Mix) {
         if let Some(audio) = &self.audio {
             audio.set_mix(mix);
@@ -2076,12 +2098,13 @@ impl ApplicationHandler<Event> for App {
                 self.mode = Some(effective);
                 self.ui_dirty = true;
             }
-            Event::FrameReady => {}
+            Event::FrameReady => self.present_frame(event_loop),
             Event::ShadersReady => self.ui_dirty = true,
             Event::GpuReady => {
                 if let Some(presenter) = &mut self.presenter {
                     presenter.in_flight = false;
                 }
+                self.present_frame(event_loop);
             }
             Event::ScreenshotSaved(saved) => {
                 let lang = self.language;

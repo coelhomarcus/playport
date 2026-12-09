@@ -521,9 +521,10 @@ impl Publisher {
             self.metrics
                 .replaced_arrival_intervals
                 .record(arrival.saturating_duration_since(replaced.arrival));
-        } else {
-            let _ = self.proxy.send_event(Event::FrameReady);
         }
+        // A frame that replaced another is announced too: inside a window's
+        // modal loop only these events poll the GPU for the frame before.
+        let _ = self.proxy.send_event(Event::FrameReady);
     }
 
     pub fn record_arrival(&self, arrival: Instant) {
