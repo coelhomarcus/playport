@@ -1857,6 +1857,74 @@ fn gpu_crt_draws_the_graded_palette() -> Result<()> {
 
 #[test]
 #[ignore = "requires a physical DX12 adapter"]
+fn gpu_lut_after_the_crt_grades_what_it_drew() -> Result<()> {
+    use crate::crt::{Crt, Lines, Preset, Uniforms};
+    let instance = Instance::new(InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&RequestAdapterOptions::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&DeviceDescriptor::default()))?;
+    let crt = Crt {
+        preset: Preset::Arcade,
+        lines: Lines::Native,
+        ..Crt::default()
+    };
+    let format = TextureFormat::Rgba8Unorm;
+    let lut = negative();
+    let render = |last: bool| {
+        let mut passes = crt_pass::CrtPasses::new(&device, format);
+        let settings = Uniforms::new(crt, 8, 8, [0.0, 0.0, 32.0, 32.0], 1.0, true);
+        passes.prepare(&device, &queue, crt, (8, 8), &settings);
+        let mut grade = grade_pass::GradePass::new(&device, format);
+        render_video(
+            &device,
+            &queue,
+            &[180; 64],
+            None,
+            (8, 8),
+            true,
+            |encoder, video, target| {
+                passes.encode(encoder, video);
+                let (draw, inputs) = passes.draw().context("no CRT passes")?;
+                if last {
+                    let canvas = grade.prepare(
+                        &device,
+                        &queue,
+                        (32, 32),
+                        &crate::grade::Grade::default(),
+                        &lut,
+                    );
+                    offscreen(encoder, grade.view(canvas), draw, inputs);
+                    let (pipeline, bind) = grade.draw(canvas);
+                    offscreen(encoder, target, pipeline, bind);
+                } else {
+                    offscreen(encoder, target, draw, inputs);
+                }
+                Ok(())
+            },
+        )
+    };
+    // The negative of what the CRT drew: its dark scanline gaps turn
+    // light, as a LUT first could not make them.
+    let drawn = render(false)?;
+    let graded = render(true)?;
+    let flat: Vec<_> = drawn.iter().flatten().collect();
+    let (darkest, lightest) = (**flat.iter().min().unwrap(), **flat.iter().max().unwrap());
+    ensure!(
+        lightest > darkest + 40,
+        "the CRT drew no scanlines: {darkest}..{lightest}"
+    );
+    for (row, graded_row) in drawn.iter().zip(&graded) {
+        for (&before, &after) in row.iter().zip(graded_row) {
+            ensure!(
+                (255 - before).abs_diff(after) <= 2,
+                "drawn {before}, graded {after}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a physical DX12 adapter"]
 fn gpu_resampling_shaders_compile_on_another_thread() -> Result<()> {
     use crate::resample::{Method, Resample};
     let instance = Instance::new(InstanceDescriptor::new_without_display_handle());

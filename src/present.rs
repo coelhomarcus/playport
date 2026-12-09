@@ -94,6 +94,8 @@ pub struct Presenter {
     uniforms: Buffer,
     video: Option<UploadTextures>,
     video_lut: VideoLut,
+    /// The color LUT after a screen filter.
+    grade_last: grade_pass::GradePass,
     observed_color: Option<Arc<video::Color>>,
     context: egui::Context,
     ui: egui_winit::State,
@@ -1053,16 +1055,44 @@ fn filter_controls(
     ) {
         filters.grade = filters.grade.restored();
     }
+    let screen_filter = matches!(filters.kind, Kind::Crt | Kind::Lcd | Kind::Art);
     toggle_row(
         ui,
         &mut filters.lut,
         lang.text("Grade the colors", "Ajustar as cores"),
-        Some(lang.text(
-            "Before upscaling and the screen filter",
-            "Antes da ampliação e do filtro de tela",
-        )),
+        Some(if screen_filter && filters.lut_last {
+            lang.text("After the screen filter", "Depois do filtro de tela")
+        } else {
+            lang.text(
+                "Before upscaling and the screen filter",
+                "Antes da ampliação e do filtro de tela",
+            )
+        }),
     );
     if filters.lut {
+        if screen_filter {
+            let order = [
+                (
+                    lang.text("LUT first", "LUT primeiro"),
+                    lang.text(
+                        "The filter draws the graded picture",
+                        "O filtro desenha a imagem já ajustada",
+                    ),
+                ),
+                (
+                    lang.text("Filter first", "Filtro primeiro"),
+                    lang.text(
+                        "The LUT grades what the filter drew, glow and mask included",
+                        "A LUT ajusta o que o filtro desenhou, com brilho e máscara",
+                    ),
+                ),
+            ];
+            if let Some(index) =
+                crate::overlay::dropdown(ui, "lut order", &order, usize::from(filters.lut_last))
+            {
+                filters.lut_last = index == 1;
+            }
+        }
         let grid = filters.kind == Kind::None;
         grade_controls(ui, &mut filters.grade, region, grid, lut_import, lang);
     }
@@ -2034,6 +2064,7 @@ impl Presenter {
         );
         let renderer = Renderer::new(&device, config.format, RendererOptions::default());
         let video_lut = VideoLut::new(&device);
+        let grade_last = grade_pass::GradePass::new(&device, config.format);
         progress(1.0);
         Ok(Self {
             window,
@@ -2051,6 +2082,7 @@ impl Presenter {
             uniforms,
             video: None,
             video_lut,
+            grade_last,
             observed_color: None,
             context,
             ui,
@@ -2310,7 +2342,7 @@ impl Presenter {
     /// Draws the picture into `target`, `size` pixels, as `drawn` says.
     #[allow(clippy::too_many_arguments)]
     fn render_picture(
-        &self,
+        &mut self,
         encoder: &mut CommandEncoder,
         target: &TextureView,
         size: (u32, u32),
@@ -2329,6 +2361,20 @@ impl Presenter {
         let [_, _, visible_width, visible_height] = picture.region(mode);
         let (width, height) = size;
         let rect = [0.0, 0.0, width as f32, height as f32];
+        // With the LUT last, a screen filter draws into a canvas the LUT
+        // grades into the target.
+        let canvas = match filters.active_lut() {
+            Some((grade, lut))
+                if !plain && filters.grades_last() && matches!(drawn, Drawn::Look | Drawn::Crt) =>
+            {
+                Some(
+                    self.grade_last
+                        .prepare(&self.device, &self.queue, size, grade, &lut),
+                )
+            }
+            _ => None,
+        };
+        let filter_target = canvas.map_or(target, |canvas| self.grade_last.view(canvas));
         match drawn {
             Drawn::Look => {
                 let (Some(look), Some((pipeline, inputs))) =
@@ -2338,7 +2384,7 @@ impl Presenter {
                 };
                 let settings = look.uniforms(visible_width, visible_height, rect, format.is_srgb());
                 self.look.write_settings(&self.queue, &settings);
-                offscreen(encoder, target, pipeline, inputs);
+                offscreen(encoder, filter_target, pipeline, inputs);
             }
             Drawn::Resample => {
                 let (Some(prepared), Some((pipeline, inputs))) =
@@ -2384,7 +2430,7 @@ impl Presenter {
                     !format.is_srgb(),
                 );
                 self.crt.write_settings(&self.queue, &settings);
-                offscreen(encoder, target, pipeline, inputs);
+                offscreen(encoder, filter_target, pipeline, inputs);
             }
             Drawn::Plain => {
                 let mut settings = uniforms(
@@ -2407,6 +2453,10 @@ impl Presenter {
                     .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&settings));
                 offscreen(encoder, target, &self.pipeline, bind);
             }
+        }
+        if let Some(canvas) = canvas {
+            let (pipeline, inputs) = self.grade_last.draw(canvas);
+            offscreen(encoder, target, pipeline, inputs);
         }
         Ok(())
     }
@@ -2642,19 +2692,29 @@ impl Presenter {
         };
         // The color LUT grades in the decode pass, before the resampling
         // method or the screen filter.
-        let lut_settings = filters.active_lut().filter(|_| !hdr).map(|(grade, lut)| {
-            if self.video_lut.set(&self.device, &self.queue, &lut)
-                && let Some(video) = &mut self.video
-            {
-                video.rebind(
-                    &self.device,
-                    &self.pipeline,
-                    &self.uniforms,
-                    &self.video_lut,
-                );
-            }
-            grade.decode_settings(&lut)
-        });
+        // Or after the CRT, LCD or artistic filter, when asked.
+        let lut_last = filters
+            .active_lut()
+            .filter(|_| !hdr && filters.grades_last());
+        if lut_last.is_none() {
+            self.grade_last.release();
+        }
+        let lut_settings = filters
+            .active_lut()
+            .filter(|_| !hdr && lut_last.is_none())
+            .map(|(grade, lut)| {
+                if self.video_lut.set(&self.device, &self.queue, &lut)
+                    && let Some(video) = &mut self.video
+                {
+                    video.rebind(
+                        &self.device,
+                        &self.pipeline,
+                        &self.uniforms,
+                        &self.video_lut,
+                    );
+                }
+                grade.decode_settings(&lut)
+            });
         let video_bind = if !showing_setup && (controls.show_picture || observation.is_some()) {
             self.video.as_ref().and_then(UploadTextures::bind_group)
         } else {
@@ -2882,6 +2942,21 @@ impl Presenter {
         } else {
             None
         };
+        // The LUT last: the filter draws into a canvas the LUT grades into
+        // the window.
+        let mut graded = None;
+        if let (Some((grade, lut)), Some((pipeline, inputs))) = (&lut_last, crt_draw.or(look_draw))
+        {
+            let canvas = self.grade_last.prepare(
+                &self.device,
+                &self.queue,
+                (size.width, size.height),
+                grade,
+                lut,
+            );
+            offscreen(&mut encoder, self.grade_last.view(canvas), pipeline, inputs);
+            graded = Some(self.grade_last.draw(canvas));
+        }
         {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("video and control surface"),
@@ -2896,7 +2971,7 @@ impl Presenter {
                 })],
                 ..Default::default()
             });
-            if let Some((pipeline, inputs)) = crt_draw.or(look_draw).or(resample_draw) {
+            if let Some((pipeline, inputs)) = graded.or(crt_draw).or(look_draw).or(resample_draw) {
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, inputs, &[]);
                 pass.draw(0..3, 0..1);
@@ -3366,6 +3441,7 @@ fn video_bind_group(
 }
 
 mod crt_pass;
+mod grade_pass;
 mod look_pass;
 mod performance;
 mod record_pass;

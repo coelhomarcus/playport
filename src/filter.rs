@@ -162,6 +162,9 @@ pub struct Filters {
     pub kind: Kind,
     /// Whether the color LUT grades the picture, with any main filter.
     pub lut: bool,
+    /// Whether the LUT grades the picture the CRT, LCD or artistic filter
+    /// drew, instead of the picture they start from.
+    pub lut_last: bool,
     pub crt: Crt,
     pub sharpen: Sharpen,
     pub lcd: Lcd,
@@ -176,6 +179,7 @@ impl Default for Filters {
         Self {
             kind: Kind::None,
             lut: false,
+            lut_last: false,
             crt: Crt {
                 preset: Preset::Arcade,
                 ..Crt::default()
@@ -210,6 +214,7 @@ enum SavedKind {
 struct Saved {
     kind: SavedKind,
     lut: bool,
+    lut_last: bool,
     crt: Crt,
     sharpen: Sharpen,
     lcd: Lcd,
@@ -224,6 +229,7 @@ impl Default for Saved {
         Self {
             kind: SavedKind::None,
             lut: defaults.lut,
+            lut_last: defaults.lut_last,
             crt: defaults.crt,
             sharpen: defaults.sharpen,
             lcd: defaults.lcd,
@@ -246,6 +252,7 @@ impl From<Saved> for Filters {
         Self {
             kind,
             lut: saved.lut || matches!(saved.kind, SavedKind::Grade),
+            lut_last: saved.lut_last,
             crt: saved.crt,
             sharpen: saved.sharpen,
             lcd: saved.lcd,
@@ -337,6 +344,15 @@ impl Filters {
         self.grade.lut().ok().map(|lut| (&self.grade, lut))
     }
 
+    /// Whether the LUT grades after the filter that draws the picture: on,
+    /// asked to go last, and with a CRT, LCD or artistic filter to follow.
+    pub fn grades_last(&self) -> bool {
+        self.lut_last
+            && self.kind != Kind::None
+            && self.draws_picture()
+            && self.active_lut().is_some()
+    }
+
     /// Whether the filter draws the picture with its own passes, instead of
     /// the resampling method.
     pub fn draws_picture(&self) -> bool {
@@ -356,6 +372,30 @@ impl Filters {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_lut_goes_last_only_after_a_screen_filter() {
+        let mut filters = Filters {
+            lut: true,
+            lut_last: true,
+            ..Filters::default()
+        };
+        assert!(!filters.grades_last(), "no filter to follow");
+        filters.kind = Kind::Sharpen;
+        assert!(!filters.grades_last(), "sharpening is in the decode pass");
+        for kind in [Kind::Crt, Kind::Lcd, Kind::Art] {
+            filters.kind = kind;
+            assert!(filters.grades_last());
+        }
+        filters.lut_last = false;
+        assert!(!filters.grades_last());
+        filters.lut_last = true;
+        let saved = serde_json::to_string(&filters).unwrap();
+        let read: Filters = serde_json::from_str(&saved).unwrap();
+        assert!(read.lut_last);
+        let older: Filters = serde_json::from_str(r#"{"kind":"crt","lut":true}"#).unwrap();
+        assert!(!older.lut_last);
+    }
 
     #[test]
     fn old_crt_settings_become_the_crt_filter() {

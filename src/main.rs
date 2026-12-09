@@ -158,8 +158,8 @@ const HELP: &str = "PlayPort — video diagnostics
   playport [--setup] [--profile file]
   playport --list
   playport --list-audio
-  playport --capture <device> <mode> [--preview-p010|--capture-hdr pq|hlg] [--seconds N] [--report file] [--hide-controls] [--crt arcade|tube|pvm] [--crt-signal rgb|s-video|composite] [--crt-scan] [--lcd gb|pocket|gbc|gba|lcd] [--lut preset|file.cube] [--art cartoon|posterize|palette|dither|mono] [--sharpen 0-100] [--resample nearest|bilinear|bicubic|lanczos|xbrz|scalefx|fsr] [--fxaa]
-  playport --synthetic [nv12|yuy2|uyvy|mjpeg|p010|hdr-pq|hdr-hlg|signal|reconnect] [--seconds N] [--report file] [--hide-controls] [--crt arcade|tube|pvm] [--crt-signal rgb|s-video|composite] [--crt-scan] [--lcd gb|pocket|gbc|gba|lcd] [--lut preset|file.cube] [--art cartoon|posterize|palette|dither|mono] [--sharpen 0-100] [--resample nearest|bilinear|bicubic|lanczos|xbrz|scalefx|fsr] [--fxaa]
+  playport --capture <device> <mode> [--preview-p010|--capture-hdr pq|hlg] [--seconds N] [--report file] [--hide-controls] [--crt arcade|tube|pvm] [--crt-signal rgb|s-video|composite] [--crt-scan] [--lcd gb|pocket|gbc|gba|lcd] [--lut preset|file.cube [--lut-last]] [--art cartoon|posterize|palette|dither|mono] [--sharpen 0-100] [--resample nearest|bilinear|bicubic|lanczos|xbrz|scalefx|fsr] [--fxaa]
+  playport --synthetic [nv12|yuy2|uyvy|mjpeg|p010|hdr-pq|hdr-hlg|signal|reconnect] [--seconds N] [--report file] [--hide-controls] [--crt arcade|tube|pvm] [--crt-signal rgb|s-video|composite] [--crt-scan] [--lcd gb|pocket|gbc|gba|lcd] [--lut preset|file.cube [--lut-last]] [--art cartoon|posterize|palette|dither|mono] [--sharpen 0-100] [--resample nearest|bilinear|bicubic|lanczos|xbrz|scalefx|fsr] [--fxaa]
 
 Replay and recording
   --record records from the first picture until PlayPort closes
@@ -247,6 +247,7 @@ fn parse_args() -> Result<Command> {
     let mut sharpen = None;
     let mut lcd = None;
     let mut lut = None;
+    let mut lut_last = false;
     let mut art = None;
     let mut picture = picture::Picture::default();
     let mut preview_p010 = false;
@@ -287,6 +288,7 @@ fn parse_args() -> Result<Command> {
                     .context("--crt requires off, arcade, tube or pvm")?;
             }
             "--crt-scan" => crt.scan = true,
+            "--lut-last" => lut_last = true,
             "--lut" => {
                 let value = args
                     .next()
@@ -483,6 +485,7 @@ fn parse_args() -> Result<Command> {
     };
     if let Some(grade) = lut {
         filters.lut = true;
+        filters.lut_last = lut_last;
         filters.grade = grade;
     }
     Ok(Command::Preview {
