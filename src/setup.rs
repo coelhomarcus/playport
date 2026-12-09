@@ -1226,6 +1226,47 @@ pub(crate) fn shortcuts(ui: &mut egui::Ui, alternate_audio: bool, lang: Language
             }
         }
     }
+    gap(ui);
+    section(ui, lang.text("Other windows", "Outras janelas"));
+    let mut global = map.global;
+    crate::overlay::toggle_row(
+        ui,
+        &mut global,
+        lang.text("Work in the background", "Funcionar em segundo plano"),
+        None,
+    );
+    if global != map.global {
+        let mut map = map.clone();
+        map.global = global;
+        crate::keys::set(map);
+    }
+    note(
+        ui,
+        lang.text(
+            "The shortcuts also work while another window has the focus, except the one that is held. Only keys do, not mouse buttons or Ctrl, Shift and Alt alone, and other apps no longer receive those keys.",
+            "Os atalhos também funcionam enquanto outra janela está em foco, menos o que é segurado. Vale só para teclas, não para botões do mouse nem Ctrl, Shift e Alt sozinhos, e os outros apps deixam de receber essas teclas.",
+        ),
+        crate::ui::MUTED,
+    );
+    let refused = crate::keys::refused();
+    if map.global && !refused.is_empty() {
+        let keys: Vec<_> = refused
+            .into_iter()
+            .filter_map(crate::keys::shortcut)
+            .collect();
+        note(
+            ui,
+            &format!(
+                "{} {}",
+                lang.text(
+                    "Windows keeps F12 for itself, and a key another app took first is not available either. Not working in the background:",
+                    "O Windows reserva a tecla F12, e uma tecla que outro app pegou antes também não fica disponível. Sem funcionar em segundo plano:"
+                ),
+                keys.join(", ")
+            ),
+            crate::ui::WARN,
+        );
+    }
 }
 
 /// The resolution, frame rate and format rows for `device`. Each choice

@@ -32,6 +32,7 @@ mod filter;
 mod gallery;
 mod grade;
 mod home;
+mod hotkeys;
 mod hotplug;
 mod i18n;
 mod keys;
@@ -115,6 +116,10 @@ enum Event {
     RecordFolder(record::Folder, Result<Option<PathBuf>, String>),
     /// The title bar's close button was clicked.
     Close,
+    /// A shortcut pressed while another window had the focus.
+    GlobalShortcut(keys::Action),
+    /// The global shortcuts Windows refused, as another app holds them.
+    GlobalShortcutsRefused(Vec<keys::Action>),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -562,6 +567,10 @@ struct App {
     awake: awake::KeepAwake,
     /// Reports connected and removed capture devices.
     _hotplug: Option<hotplug::Watch>,
+    /// The shortcuts registered with Windows while the window has no focus.
+    hotkeys: hotkeys::Hotkeys,
+    /// Whether PlayPort's window has the keyboard focus.
+    focused: bool,
     /// When to list devices again after one was connected or removed.
     devices_changed_at: Option<Instant>,
     previous_audio_reports: std::collections::VecDeque<String>,
@@ -844,6 +853,21 @@ impl App {
         if let Some(presenter) = &self.presenter {
             presenter.window.request_redraw();
         }
+    }
+
+    /// Registers the global shortcuts while another window has the focus and
+    /// a preview runs, and releases them otherwise.
+    fn sync_hotkeys(&mut self) {
+        // A window opened behind another never hears that it lost the focus.
+        if let Some(presenter) = &self.presenter {
+            self.focused = presenter.window.has_focus();
+        }
+        let wanted = if !self.focused && self.setup.is_none() && self.preview_menu_enabled {
+            keys::current().global_bindings()
+        } else {
+            Vec::new()
+        };
+        self.hotkeys.set(wanted);
     }
 
     /// Runs the action of a keyboard or mouse shortcut, or starts one that
@@ -1161,6 +1185,7 @@ impl App {
     }
 
     fn redraw(&mut self) -> Result<()> {
+        self.sync_hotkeys();
         if let Some(setup) = &mut self.setup {
             let page = &mut setup.recording;
             page.settings.clone_from(&self.recorder.settings);
@@ -2055,6 +2080,17 @@ impl ApplicationHandler<Event> for App {
                 }
             }
             Event::Close => event_loop.exit(),
+            Event::GlobalShortcut(action) => {
+                // A hidden window draws nothing to save.
+                if action != keys::Action::Screenshot || self.occluded_since.is_none() {
+                    self.run_shortcut(action);
+                    self.ui_dirty = true;
+                }
+            }
+            Event::GlobalShortcutsRefused(actions) => {
+                keys::set_refused(actions);
+                self.ui_dirty = true;
+            }
             Event::ProfileFile(request, picked) => self.finish_file(request, picked),
             Event::LutFile(picked) => self.finish_lut(picked),
             Event::Record(notice) => self.record_notice(notice),
@@ -2335,7 +2371,9 @@ impl ApplicationHandler<Event> for App {
                 presenter.set_cursor_hidden(false);
                 // The release of a held shortcut goes to another window.
                 self.show_original(false);
+                self.sync_hotkeys();
             }
+            WindowEvent::Focused(true) => self.sync_hotkeys(),
             WindowEvent::CursorLeft { .. } => {
                 self.pointer = preview_pointer::Pointer::default();
                 presenter.set_cursor_hidden(false);
@@ -2864,6 +2902,8 @@ fn run() -> Result<()> {
         audio_delay_ms: 0,
         audio_delay_at: None,
         awake: awake::KeepAwake::default(),
+        hotkeys: hotkeys::Hotkeys::new(event_loop.create_proxy()),
+        focused: true,
         _hotplug: hotplug::Watch::new(event_loop.create_proxy())
             .inspect_err(|error| {
                 diagnostics::event("setup", format_args!("Device notifications off: {error:#}"))

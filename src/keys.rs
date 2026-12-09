@@ -61,6 +61,12 @@ impl Action {
         self == Self::ShowOriginal
     }
 
+    /// Whether the action can run while another window has the focus. One
+    /// that lasts while held cannot: Windows reports only the press.
+    pub fn global(self) -> bool {
+        !self.held()
+    }
+
     fn default_binding(self) -> Binding {
         let key = match self {
             Self::Screenshot => egui::Key::F12,
@@ -257,7 +263,12 @@ impl ModifierTap {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Keymap {
     bindings: BTreeMap<Action, Option<Binding>>,
+    /// Whether the shortcuts also work while another window has the focus.
+    pub global: bool,
 }
+
+/// The name `keys.json` gives the `global` setting, beside the actions.
+const GLOBAL: &str = "global";
 
 impl Default for Keymap {
     fn default() -> Self {
@@ -266,6 +277,7 @@ impl Default for Keymap {
                 .into_iter()
                 .map(|action| (action, Some(action.default_binding())))
                 .collect(),
+            global: false,
         }
     }
 }
@@ -273,24 +285,30 @@ impl Default for Keymap {
 impl Keymap {
     /// The saved shortcuts; actions the file leaves out keep their defaults.
     pub fn load(path: &Path) -> Self {
-        let saved: BTreeMap<Action, Option<String>> = std::fs::read(path)
+        let saved: BTreeMap<String, serde_json::Value> = std::fs::read(path)
             .ok()
             .and_then(|data| serde_json::from_slice(&data).ok())
             .unwrap_or_default();
         let mut map = Self::default();
-        for (action, text) in saved {
-            map.bindings
-                .insert(action, text.as_deref().and_then(Binding::parse));
+        for (name, value) in saved {
+            if name == GLOBAL {
+                map.global = value.as_bool().unwrap_or(false);
+            } else if let Ok(action) = serde_json::from_value(serde_json::Value::String(name)) {
+                map.bindings
+                    .insert(action, value.as_str().and_then(Binding::parse));
+            }
         }
         map
     }
 
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
-        let saved: BTreeMap<Action, Option<String>> = self
-            .bindings
-            .iter()
-            .map(|(action, binding)| (*action, binding.map(Binding::text)))
-            .collect();
+        let mut saved = serde_json::Map::new();
+        for (action, binding) in &self.bindings {
+            if let serde_json::Value::String(name) = serde_json::to_value(action)? {
+                saved.insert(name, serde_json::to_value(binding.map(Binding::text))?);
+            }
+        }
+        saved.insert(GLOBAL.into(), self.global.into());
         crate::setup::save_json(path, &saved)
     }
 
@@ -314,6 +332,25 @@ impl Keymap {
         *self == Self::default()
     }
 
+    /// The shortcuts Windows can deliver while another window has the
+    /// focus: those of the actions that run on a press, bound to a key.
+    pub fn global_bindings(&self) -> Vec<(Action, egui::Key, Mods)> {
+        if !self.global {
+            return Vec::new();
+        }
+        self.bindings
+            .iter()
+            .filter(|(action, _)| action.global())
+            .filter_map(|(action, binding)| match binding {
+                Some(Binding {
+                    input: Input::Key(key),
+                    modifiers,
+                }) => Some((*action, *key, *modifiers)),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The action bound to `input` with exactly these modifiers.
     pub fn action(&self, input: Input, modifiers: Mods) -> Option<Action> {
         let pressed = Some(Binding { input, modifiers });
@@ -332,6 +369,8 @@ struct State {
     capturing: Option<Action>,
     /// Whether a Shortcuts view drew this frame; a capture ends when none did.
     shown: bool,
+    /// The global shortcuts Windows refused, as another app holds them.
+    refused: Vec<Action>,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
@@ -339,6 +378,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     path: None,
     capturing: None,
     shown: false,
+    refused: Vec::new(),
 });
 
 /// Called before the interface draws.
@@ -387,6 +427,15 @@ pub fn set(keymap: Keymap) {
     {
         eprintln!("Could not save the shortcuts: {error:#}");
     }
+}
+
+/// The global shortcuts Windows refused when they were last registered.
+pub fn refused() -> Vec<Action> {
+    state().refused.clone()
+}
+
+pub fn set_refused(actions: Vec<Action>) {
+    state().refused = actions;
 }
 
 /// The action's current shortcut as text, such as `F9`, if it has one.
@@ -614,6 +663,34 @@ mod tests {
         let mut map = map;
         map.set(Action::Screenshot, Binding::parse("C"));
         assert_eq!(map.get(Action::ShowOriginal), None);
+    }
+
+    #[test]
+    fn the_global_setting_is_saved_beside_the_actions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("keys.json");
+        let mut map = Keymap::default();
+        assert!(!map.global && map.global_bindings().is_empty());
+        map.global = true;
+        map.set(Action::Mute, Binding::parse("Mouse4"));
+        map.save(&path).unwrap();
+        let loaded = Keymap::load(&path);
+        assert_eq!(loaded, map);
+        // Keys only, and never the action that lasts while held.
+        let global: Vec<_> = loaded
+            .global_bindings()
+            .into_iter()
+            .map(|(action, ..)| action)
+            .collect();
+        assert_eq!(
+            global,
+            [
+                Action::Screenshot,
+                Action::SwitchOutput,
+                Action::SaveReplay,
+                Action::ToggleRecording
+            ]
+        );
     }
 
     #[test]
