@@ -1033,8 +1033,7 @@ pub fn length_prefixed(data: &[u8], sets: &mut ParameterSets, codec: Codec) -> (
     (sample, keyframe)
 }
 
-/// Reads boxes back, for the tests.
-#[cfg(test)]
+/// The body of the first box along `path`, for reading a file back.
 pub(crate) fn find_box<'a>(data: &'a [u8], path: &[&[u8; 4]]) -> Option<&'a [u8]> {
     let (first, rest) = path.split_first()?;
     let mut index = 0;

@@ -20,6 +20,8 @@ pub enum Action {
     Mute,
     SwitchOutput,
     SaveReplay,
+    /// Saves only the last few seconds of the replay.
+    SaveShortReplay,
     ToggleRecording,
     /// Shows the picture without filters, the LUT, the picture adjustments,
     /// deinterlacing and the resampling method while it is held.
@@ -30,11 +32,12 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Screenshot,
         Self::Mute,
         Self::SwitchOutput,
         Self::SaveReplay,
+        Self::SaveShortReplay,
         Self::ToggleRecording,
         Self::ShowOriginal,
         Self::MiniPlayer,
@@ -48,6 +51,10 @@ impl Action {
             Self::SaveReplay => lang.text(
                 "Save the last seconds (replay)",
                 "Salvar os últimos segundos (replay)",
+            ),
+            Self::SaveShortReplay => lang.text(
+                "Save only the last few seconds",
+                "Salvar só os últimos segundos",
             ),
             Self::ToggleRecording => {
                 lang.text("Start or stop recording", "Iniciar ou parar a gravação")
@@ -76,11 +83,21 @@ impl Action {
     }
 
     fn default_binding(self) -> Binding {
+        // The short replay is the replay's key with Shift.
+        if self == Self::SaveShortReplay {
+            return Binding {
+                input: Input::Key(egui::Key::F9),
+                modifiers: Mods {
+                    shift: true,
+                    ..Mods::default()
+                },
+            };
+        }
         let key = match self {
             Self::Screenshot => egui::Key::F12,
             Self::Mute => egui::Key::M,
             Self::SwitchOutput => egui::Key::O,
-            Self::SaveReplay => egui::Key::F9,
+            Self::SaveReplay | Self::SaveShortReplay => egui::Key::F9,
             Self::ToggleRecording => egui::Key::F8,
             Self::ShowOriginal => egui::Key::C,
             Self::MiniPlayer => egui::Key::P,
@@ -697,6 +714,7 @@ mod tests {
                 Action::Screenshot,
                 Action::SwitchOutput,
                 Action::SaveReplay,
+                Action::SaveShortReplay,
                 Action::ToggleRecording,
                 Action::MiniPlayer
             ]

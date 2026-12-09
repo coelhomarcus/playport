@@ -25,6 +25,7 @@ mod art;
 mod audio;
 mod awake;
 mod capture;
+mod clipboard;
 mod clock;
 mod crt;
 mod diagnostics;
@@ -983,6 +984,9 @@ impl App {
             keys::Action::SaveReplay if self.setup.is_none() => {
                 self.run_record_request(record::Request::SaveReplay);
             }
+            keys::Action::SaveShortReplay if self.setup.is_none() => {
+                self.run_record_request(record::Request::SaveShortReplay);
+            }
             keys::Action::ToggleRecording if self.setup.is_none() => {
                 self.run_record_request(record::Request::ToggleRecording);
             }
@@ -991,7 +995,9 @@ impl App {
                     audio.switch_output();
                 }
             }
-            keys::Action::SaveReplay | keys::Action::ToggleRecording => {}
+            keys::Action::SaveReplay
+            | keys::Action::SaveShortReplay
+            | keys::Action::ToggleRecording => {}
         }
     }
 
@@ -1000,8 +1006,9 @@ impl App {
     /// pause overlay.
     fn run_record_request(&mut self, request: record::Request) {
         match request {
-            record::Request::SaveReplay => {
-                if let Err(refusal) = self.recorder.save_replay() {
+            record::Request::SaveReplay | record::Request::SaveShortReplay => {
+                let short = request == record::Request::SaveShortReplay;
+                if let Err(refusal) = self.recorder.save_replay(short) {
                     self.refuse(refusal);
                 }
             }
@@ -2270,6 +2277,19 @@ impl ApplicationHandler<Event> for App {
             }
             Event::ScreenshotSaved(saved) => {
                 let lang = self.language;
+                if let Ok(path) = &saved
+                    && self.recorder.settings.copy_screenshots
+                {
+                    let path = path.clone();
+                    std::thread::spawn(move || {
+                        if let Err(error) = clipboard::copy_png(&path) {
+                            diagnostics::event(
+                                "screenshot",
+                                format_args!("Could not copy the screenshot: {error:#}"),
+                            );
+                        }
+                    });
+                }
                 self.toast = Some(match saved {
                     Ok(path) => Toast {
                         title: lang.text("Screenshot saved", "Print salvo").to_owned(),

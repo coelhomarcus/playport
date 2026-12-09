@@ -267,6 +267,8 @@ enum Shown {
 struct Viewer {
     item: Item,
     shown: Shown,
+    /// The clip being chosen in a video, from and to, in seconds.
+    cut: Option<(f64, f64)>,
     /// Where the seek bar is held while it is dragged, in seconds.
     dragging: Option<f64>,
     last_motion: Instant,
@@ -283,6 +285,9 @@ pub struct Gallery {
     /// The file waiting for the user to confirm its deletion.
     confirm: Option<PathBuf>,
     message: Option<(String, bool)>,
+    /// Cuts being saved and pictures being copied, each with what to say
+    /// once it is done.
+    jobs: Vec<Receiver<Result<String, String>>>,
     volume: f32,
     muted: bool,
     /// The viewer fills the window, which it made fullscreen if it was not.
@@ -301,12 +306,25 @@ impl Default for Gallery {
             viewer: None,
             confirm: None,
             message: None,
+            jobs: Vec::new(),
             volume: 1.0,
             muted: false,
             fullscreen: false,
             restore_window: false,
         }
     }
+}
+
+/// Runs `work` on its own thread; what it returns becomes the gallery's
+/// message.
+fn job(
+    work: impl FnOnce() -> Result<String, String> + Send + 'static,
+) -> Receiver<Result<String, String>> {
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = send.send(work());
+    });
+    receive
 }
 
 /// What the page needs from the app.
@@ -446,9 +464,32 @@ impl Gallery {
         self.viewer = Some(Viewer {
             item,
             shown,
+            cut: None,
             dragging: None,
             last_motion: Instant::now(),
         });
+    }
+
+    /// Takes the cuts and copies that finished, says how they went, and
+    /// lists a new cut. Returns whether one is still running.
+    fn poll_jobs(&mut self) -> bool {
+        let mut finished = Vec::new();
+        self.jobs.retain(|job| match job.try_recv() {
+            Ok(result) => {
+                finished.push(result);
+                false
+            }
+            Err(mpsc::TryRecvError::Empty) => true,
+            Err(mpsc::TryRecvError::Disconnected) => false,
+        });
+        for result in finished {
+            self.message = Some(match result {
+                Ok(message) => (message, false),
+                Err(message) => (message, true),
+            });
+            self.scanned = None;
+        }
+        !self.jobs.is_empty()
     }
 
     fn close_viewer(&mut self, cx: &mut Context) {
@@ -491,8 +532,9 @@ impl Gallery {
     /// Draws the grid, in the page's scrolling body.
     pub fn draw_grid(&mut self, ui: &mut Ui, cx: &mut Context) {
         let lang = cx.lang;
+        let working = self.poll_jobs();
         self.rescan(cx);
-        let pending = self.thumbnails(ui.ctx());
+        let pending = self.thumbnails(ui.ctx()) || working;
         ui.ctx().request_repaint_after(if pending {
             Duration::from_millis(60)
         } else {
@@ -729,6 +771,7 @@ impl Gallery {
         let ctx = ui.ctx().clone();
         let painter = ui.painter_at(area);
         painter.rect_filled(area, 0.0, Color32::from_rgb(8, 6, 12));
+        let working = !self.jobs.is_empty();
         // Covers what lies behind, so nothing there reacts.
         let backdrop = ui.interact(area, Id::unique("gallery viewer"), Sense::click());
         let mut close = false;
@@ -758,7 +801,24 @@ impl Gallery {
                 if input.consume_key(egui::Modifiers::NONE, Key::Delete) {
                     action = Some(3);
                 }
+                if input.consume_key(egui::Modifiers::COMMAND, Key::C) {
+                    action = Some(8);
+                }
                 if let Shown::Video(player) = &mut viewer.shown {
+                    if input.consume_key(egui::Modifiers::NONE, Key::X) {
+                        action = Some(7);
+                    }
+                    // The clip starts and ends where the video is, as in
+                    // video editors.
+                    let at = player.position();
+                    if input.consume_key(egui::Modifiers::NONE, Key::I) {
+                        let end = viewer.cut.map_or(f64::MAX, |(_, end)| end);
+                        viewer.cut = Some((at, end.max(at + 0.5)));
+                    }
+                    if input.consume_key(egui::Modifiers::NONE, Key::O) {
+                        let start = viewer.cut.map_or(0.0, |(start, _)| start);
+                        viewer.cut = Some((start.min((at - 0.5).max(0.0)), at));
+                    }
                     if input.consume_key(egui::Modifiers::NONE, Key::Space)
                         || input.consume_key(egui::Modifiers::NONE, Key::K)
                     {
@@ -842,6 +902,13 @@ impl Gallery {
         let video = viewer.item.kind.video();
         let top = Rect::from_min_size(area.min, vec2(area.width(), BAR));
         let bottom = Rect::from_min_max(pos2(area.left(), area.bottom() - CONTROLS), area.max);
+        // The clip being cut has a bar of its own above the controls.
+        let cut_bar = (video && viewer.cut.is_some()).then(|| {
+            Rect::from_min_max(
+                pos2(area.left(), bottom.top() - BAR),
+                pos2(area.right(), bottom.top()),
+            )
+        });
         let media = if self.fullscreen {
             area
         } else {
@@ -849,7 +916,11 @@ impl Gallery {
                 pos2(area.left(), top.bottom()),
                 pos2(
                     area.right(),
-                    if video { bottom.top() } else { area.bottom() },
+                    match cut_bar {
+                        Some(bar) => bar.top(),
+                        None if video => bottom.top(),
+                        None => area.bottom(),
+                    },
                 ),
             )
             .shrink(8.0)
@@ -943,7 +1014,27 @@ impl Gallery {
                     1,
                 ),
             ];
-            if !video {
+            if video {
+                buttons.insert(
+                    0,
+                    (
+                        Icon::Scissors,
+                        lang.text("Cut a clip · X", "Cortar um trecho · X"),
+                        7,
+                    ),
+                );
+            } else {
+                buttons.insert(
+                    0,
+                    (
+                        Icon::Copy,
+                        lang.text(
+                            "Copy to the clipboard · Ctrl+C",
+                            "Copiar para a área de transferência · Ctrl+C",
+                        ),
+                        8,
+                    ),
+                );
                 buttons.insert(
                     0,
                     if self.fullscreen {
@@ -1093,6 +1184,100 @@ impl Gallery {
             if response.drag_stopped() || (viewer.dragging.is_some() && !response.dragged()) {
                 viewer.dragging = None;
             }
+            // The clip over the seek bar.
+            if let Some((start, end)) = viewer.cut {
+                let x = |time: f64| {
+                    seek.left() + seek.width() * (time / duration.max(0.001)).clamp(0.0, 1.0) as f32
+                };
+                let span = Rect::from_min_max(
+                    pos2(x(start), seek.center().y - 7.0),
+                    pos2(x(end.min(duration)), seek.center().y + 7.0),
+                );
+                painter.rect_filled(span, 3.0, pal().accent.gamma_multiply(0.35));
+                painter.rect_stroke(
+                    span,
+                    3.0,
+                    egui::Stroke::new(1.5, pal().accent),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            if let (Some(bar), Some((start, end))) = (cut_bar, viewer.cut) {
+                let end = end.min(duration);
+                painter.rect_filled(
+                    bar,
+                    0.0,
+                    Color32::from_black_alpha(if self.fullscreen { 170 } else { 0 }),
+                );
+                let y = bar.center().y;
+                let mut x = bar.left() + 12.0;
+                let mut button = |ui: &mut Ui, label: &str, width: f32, primary: bool| {
+                    let rect = Rect::from_min_size(pos2(x, y - 17.0), vec2(width, 34.0));
+                    x += width + 8.0;
+                    plain_button(ui, rect, label, primary).clicked()
+                };
+                if button(
+                    ui,
+                    lang.text("Start here · I", "Início aqui · I"),
+                    130.0,
+                    false,
+                ) {
+                    viewer.cut = Some((position.min((end - 0.5).max(0.0)), end));
+                }
+                if button(ui, lang.text("End here · O", "Fim aqui · O"), 120.0, false) {
+                    viewer.cut = Some((start, position.max(start + 0.5)));
+                }
+                let label = format!(
+                    "{} – {} · {}",
+                    format_time(start),
+                    format_time(end),
+                    format_time((end - start).max(0.0))
+                );
+                let galley =
+                    ui.painter()
+                        .layout_no_wrap(label, FontId::proportional(13.0), pal().bright);
+                painter.galley(
+                    pos2(x + 4.0, y - galley.size().y / 2.0),
+                    galley,
+                    pal().bright,
+                );
+                let save =
+                    Rect::from_min_size(pos2(bar.right() - 252.0, y - 17.0), vec2(140.0, 34.0));
+                let cancel =
+                    Rect::from_min_size(pos2(bar.right() - 104.0, y - 17.0), vec2(92.0, 34.0));
+                let save_label = if working {
+                    lang.text("Saving…", "Salvando…")
+                } else {
+                    lang.text("Save the clip", "Salvar o trecho")
+                };
+                if plain_button(ui, save, save_label, true).clicked() && !working {
+                    action = Some(9);
+                }
+                if plain_button(ui, cancel, lang.text("Cancel", "Cancelar"), false).clicked() {
+                    viewer.cut = None;
+                }
+            }
+        }
+        // What a cut or a copy said, over the picture.
+        if let Some((message, warning)) = &self.message {
+            let galley = ui.painter().layout(
+                message.clone(),
+                FontId::proportional(13.0),
+                if *warning {
+                    crate::ui::WARN
+                } else {
+                    pal().bright
+                },
+                media.width() - 40.0,
+            );
+            let rect = Rect::from_center_size(
+                pos2(
+                    media.center().x,
+                    media.bottom() - 24.0 - galley.size().y / 2.0,
+                ),
+                galley.size() + vec2(24.0, 14.0),
+            );
+            painter.rect_filled(rect, 8.0, Color32::from_black_alpha(190));
+            painter.galley(rect.min + vec2(12.0, 7.0), galley, pal().bright);
         }
 
         // The picture itself: a click plays or pauses, a double click
@@ -1129,6 +1314,51 @@ impl Gallery {
             Some(4) => toggle_fullscreen = true,
             Some(5) => step = -1,
             Some(6) => step = 1,
+            Some(7) => {
+                if let Shown::Video(player) = &mut viewer.shown {
+                    // A clip of ten seconds from where the video is, to
+                    // move from there.
+                    let at = player.position();
+                    viewer.cut = match viewer.cut {
+                        Some(_) => None,
+                        None => Some((at, at + 10.0)),
+                    };
+                }
+            }
+            Some(8) if !video => {
+                let done = lang
+                    .text(
+                        "Copied to the clipboard",
+                        "Copiado para a área de transferência",
+                    )
+                    .to_owned();
+                self.jobs.push(job(move || {
+                    crate::clipboard::copy_png(&path)
+                        .map(|()| done)
+                        .map_err(|error| format!("{error:#}"))
+                }));
+            }
+            Some(9) => {
+                if let (Some((start, end)), Shown::Video(player)) = (viewer.cut, &mut viewer.shown)
+                {
+                    player.pause();
+                    let duration = player
+                        .info()
+                        .map_or(end, |info| info.duration.as_secs_f64());
+                    let saved = lang.text("Clip saved", "Trecho salvo").to_owned();
+                    self.jobs.push(job(move || {
+                        crate::record::trim::trim(&path, start, end.min(duration))
+                            .map(|cut| {
+                                format!(
+                                    "{saved}: {}",
+                                    cut.file_name().unwrap_or_default().to_string_lossy()
+                                )
+                            })
+                            .map_err(|error| format!("{error:#}"))
+                    }));
+                    viewer.cut = None;
+                }
+            }
             _ => {}
         }
         if step != 0

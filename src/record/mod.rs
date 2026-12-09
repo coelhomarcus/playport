@@ -13,6 +13,7 @@ mod mixer;
 mod mp4;
 pub mod page;
 mod ring;
+pub mod trim;
 
 use std::{
     fs::File,
@@ -105,6 +106,10 @@ fn memory_budget() -> usize {
         Err(_) => 4 << 30,
     }
 }
+
+/// The shortest and longest short replay, in seconds.
+pub const SHORT_REPLAY_MIN_SECONDS: u32 = 5;
+pub const SHORT_REPLAY_MAX_SECONDS: u32 = 60;
 
 /// The shortest and longest replay, in seconds.
 pub const REPLAY_MIN_SECONDS: u32 = 30;
@@ -209,6 +214,9 @@ pub struct Settings {
     pub replay: bool,
     /// How long a saved replay is, from 30 seconds to 20 minutes.
     pub replay_seconds: u32,
+    /// How long a short replay is, from its own shortcut: 5 to 60 seconds,
+    /// at most the replay's length.
+    pub short_replay_seconds: u32,
     pub quality: Quality,
     pub codec: Codec,
     pub frame_rate: FrameRate,
@@ -219,6 +227,8 @@ pub struct Settings {
     pub recording_folder: Option<PathBuf>,
     /// Where screenshots go; PlayPort in the Pictures folder when unset.
     pub screenshot_folder: Option<PathBuf>,
+    /// Puts each new screenshot on the clipboard too.
+    pub copy_screenshots: bool,
     /// Records the picture as the window shows it, with the filters, at
     /// 1080 lines or more, instead of the captured frames.
     pub as_shown: bool,
@@ -235,12 +245,14 @@ impl Default for Settings {
         Self {
             replay: false,
             replay_seconds: 30,
+            short_replay_seconds: 15,
             quality: Quality::default(),
             codec: Codec::default(),
             frame_rate: FrameRate::default(),
             replay_folder: None,
             recording_folder: None,
             screenshot_folder: None,
+            copy_screenshots: false,
             as_shown: false,
             game_audio: true,
             game_volume: 100,
@@ -264,6 +276,15 @@ impl Settings {
             self.replay_seconds
                 .clamp(REPLAY_MIN_SECONDS, REPLAY_MAX_SECONDS),
         ))
+    }
+
+    /// How long a short replay is.
+    pub fn short_replay_length(&self) -> Duration {
+        Duration::from_secs(u64::from(
+            self.short_replay_seconds
+                .clamp(SHORT_REPLAY_MIN_SECONDS, SHORT_REPLAY_MAX_SECONDS),
+        ))
+        .min(self.replay_length())
     }
 
     /// Where files of this kind are saved.
@@ -365,6 +386,8 @@ pub struct Cli {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
     SaveReplay,
+    /// Saves only the last few seconds of the replay.
+    SaveShortReplay,
     ToggleRecording,
 }
 
@@ -902,14 +925,18 @@ impl Recorder {
     /// Saves the last stretch of the game, as long as the replay length.
     /// The file is written on its own
     /// thread, which reports through a notice.
-    pub fn save_replay(&mut self) -> Result<(), Refusal> {
+    pub fn save_replay(&mut self, short: bool) -> Result<(), Refusal> {
         self.refuse_without_picture()?;
         let settings = self.effective();
         if !settings.replay {
             return Err(Refusal::ReplayOff);
         }
         let session = self.session.as_ref().ok_or(Refusal::NotReady)?;
-        let length = settings.replay_length();
+        let length = if short {
+            settings.short_replay_length()
+        } else {
+            settings.replay_length()
+        };
         let (video, audio, packets) = {
             let outputs = session.shared.outputs();
             let video = outputs.video.clone().ok_or(Refusal::NotReady)?;
@@ -997,7 +1024,7 @@ impl Recorder {
             self.save_settings();
         }
         if self.cli.save_replay
-            && let Err(refusal) = self.save_replay()
+            && let Err(refusal) = self.save_replay(false)
         {
             remember(&self.log, "replay", &Err(format!("{refusal:?}")));
         }
@@ -1651,6 +1678,21 @@ mod tests {
         assert!(sounds >= 40, "{name}: {sounds} audio samples recorded");
         crate::gallery::media::check_clip(&finished)?;
         crate::gallery::player::check_playback(&finished)?;
+        // A cut from the keyframe at 1 s plays as its own file.
+        let cut = trim::trim(&finished, 1.2, 1.8)?;
+        let (pictures, sounds, _) = encode::decode_counts(&cut)?;
+        assert!(
+            (45..=50).contains(&pictures),
+            "{name}: {pictures} pictures in the cut"
+        );
+        assert!(sounds >= 15, "{name}: {sounds} audio samples in the cut");
+        let seconds = crate::gallery::media::Reader::open(&cut, false, None)?
+            .duration
+            .as_secs_f64();
+        assert!(
+            (0.75..=0.9).contains(&seconds),
+            "{name}: the cut lasts {seconds} s"
+        );
 
         let path = save_clip(
             folder.path(),

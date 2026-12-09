@@ -175,6 +175,8 @@ pub enum Icon {
     ChevronRight,
     /// Corners turned inward: leave fullscreen.
     ExitFullscreen,
+    /// Open scissors: cut a clip.
+    Scissors,
 }
 
 pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
@@ -433,6 +435,12 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
         Icon::Copy => {
             frame((8.0, 8.0), (20.0, 20.0));
             line(&[(4.0, 16.0), (4.0, 4.0), (16.0, 4.0)]);
+        }
+        Icon::Scissors => {
+            arc((6.5, 17.5), 3.0, 0.0, 360.0);
+            arc((17.5, 17.5), 3.0, 0.0, 360.0);
+            line(&[(8.5, 15.2), (18.0, 3.5)]);
+            line(&[(15.5, 15.2), (6.0, 3.5)]);
         }
         Icon::Export => {
             line(&[(4.0, 14.0), (4.0, 20.0), (20.0, 20.0), (20.0, 14.0)]);

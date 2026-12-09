@@ -9,8 +9,8 @@ use crate::{
 };
 
 use super::{
-    Codec, Folder, FrameRate, Quality, REPLAY_MAX_SECONDS, REPLAY_MIN_SECONDS, Settings,
-    replay_memory,
+    Codec, Folder, FrameRate, Quality, REPLAY_MAX_SECONDS, REPLAY_MIN_SECONDS,
+    SHORT_REPLAY_MAX_SECONDS, SHORT_REPLAY_MIN_SECONDS, Settings, replay_memory,
 };
 
 /// The replay length moves in steps of this many seconds.
@@ -130,6 +130,34 @@ pub fn draw(
                 settings.replay,
             ) {
                 settings.replay_seconds = REPLAY_MIN_SECONDS + step as u32 * REPLAY_STEP_SECONDS;
+            }
+            let short_steps = (SHORT_REPLAY_MAX_SECONDS - SHORT_REPLAY_MIN_SECONDS) / 5;
+            let mut short_step = ((settings.short_replay_length().as_secs() as u32)
+                .saturating_sub(SHORT_REPLAY_MIN_SECONDS)
+                / 5) as usize;
+            let short_info = match lang {
+                Language::English => format!(
+                    "Saving the replay with its own shortcut{} keeps only this much, for a quick clip to share.",
+                    keys::in_parens(Action::SaveShortReplay)
+                ),
+                Language::Portuguese => format!(
+                    "Salvar o replay com o atalho próprio{} guarda só esse tanto, para um clipe rápido de compartilhar.",
+                    keys::in_parens(Action::SaveShortReplay)
+                ),
+            };
+            if home::step_slider(
+                ui,
+                "short replay length",
+                lang.text("Short replay", "Replay curto"),
+                Some(&short_info),
+                &mut short_step,
+                short_steps as usize,
+                2,
+                1,
+                |step| format_length(SHORT_REPLAY_MIN_SECONDS + step as u32 * 5),
+                settings.replay,
+            ) {
+                settings.short_replay_seconds = SHORT_REPLAY_MIN_SECONDS + short_step as u32 * 5;
             }
             let status = match page.held {
                 Some(held) if held.as_secs() > 0 => format!(
@@ -396,8 +424,25 @@ pub fn draw(
             );
             home::key(
                 ui,
+                lang.text("Save the short replay", "Salvar o replay curto"),
+                &keys::shortcut(Action::SaveShortReplay).unwrap_or_else(|| none.to_owned()),
+            );
+            home::key(
+                ui,
                 lang.text("Start or stop recording", "Iniciar ou parar a gravação"),
                 &keys::shortcut(Action::ToggleRecording).unwrap_or_else(|| none.to_owned()),
+            );
+            home::switch(
+                ui,
+                "copy screenshots",
+                lang.text("Copy screenshots", "Copiar prints"),
+                Some(lang.text(
+                    "Puts each new screenshot on the clipboard too, ready to paste into a chat.",
+                    "Coloca cada print novo também na área de transferência, pronto para colar num chat.",
+                )),
+                &mut settings.copy_screenshots,
+                on_off,
+                true,
             );
         },
     );
