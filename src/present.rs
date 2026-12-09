@@ -327,13 +327,23 @@ impl Tool {
         }
     }
 
-    /// Where the window opens the first time, as its top-left corner. Windows
-    /// that are often open together start apart.
+    /// The widest a window gets: half again its opening width, where its
+    /// rows stay easy to read across. The gallery takes all it is given.
+    fn max_width(self) -> f32 {
+        match self {
+            Self::Gallery => f32::INFINITY,
+            _ => self.width() * 1.5,
+        }
+    }
+
+    /// Where the window opens the first time, as its top-left corner, in
+    /// the `area` under the header and over the icon bar. Windows that are
+    /// often open together start apart.
     fn position(self, area: egui::Rect) -> egui::Pos2 {
-        let width = self.width().min(area.width() - 8.0);
-        let top = area.top() + 8.0;
-        let left = area.left() + 8.0;
-        let right = area.right() - width - 8.0;
+        let width = self.width().min(area.width());
+        let top = area.top();
+        let left = area.left();
+        let right = area.right() - width;
         let center = area.center().x - width / 2.0;
         match self {
             Self::Display => egui::pos2(center, top),
@@ -344,6 +354,26 @@ impl Tool {
             Self::Performance => egui::pos2(right, top),
             Self::Shortcuts => egui::pos2(center + 36.0, top + 48.0),
             Self::Gallery => egui::pos2(center, top + 24.0),
+        }
+    }
+
+    /// The window to draw in `space`, in the menu or pinned over the preview.
+    fn window(
+        self,
+        space: &crate::overlay::Space,
+        interactive: bool,
+        lang: crate::i18n::Language,
+    ) -> crate::overlay::Window<'static> {
+        let (icon, title) = self.name(lang);
+        crate::overlay::Window {
+            id: self.id(),
+            icon,
+            title,
+            default_pos: self.position(space.comfort()),
+            width: self.width(),
+            max_width: self.max_width(),
+            interactive,
+            lang,
         }
     }
 }
@@ -1759,18 +1789,10 @@ fn preview_overlay(
         }
         None => {}
     }
-    let screen = ctx.content_rect();
-    let mut area = egui::Rect::from_min_max(
-        egui::pos2(screen.left() + 8.0, header.bottom),
-        egui::pos2(screen.right() - 8.0, taskbar.top() - 12.0),
-    );
-    if area.height() < 220.0 {
-        // Small windows: let the tool windows cover the header.
-        area = egui::Rect::from_min_max(
-            screen.min + egui::vec2(4.0, 4.0),
-            egui::pos2(screen.right() - 4.0, taskbar.top() - 6.0),
-        );
-    }
+    // Windows open under the header and never cover the icon bar, and the
+    // windows pinned over the preview keep to the same space.
+    let space = overlay::Space::menu(ctx.content_rect(), header.bottom, taskbar);
+    space.remember(&ctx);
     let mut output = OverlayOutput {
         rects: vec![taskbar],
         crop_guide: false,
@@ -1781,7 +1803,6 @@ fn preview_overlay(
         .collect();
     // Closed windows are drawn too, while they fade out.
     for tool in Tool::ALL {
-        let id = tool.id();
         let was_open = tool.state(controls.layout).open;
         let others: Vec<_> = open
             .iter()
@@ -1792,17 +1813,11 @@ fn preview_overlay(
             })
             .collect();
         let mut state = *tool.state(controls.layout);
-        let (icon, title) = tool.name(lang);
         let mut crop_guide = false;
         if let Some(rect) = overlay::window(
             &ctx,
-            id,
-            icon,
-            title,
-            tool.position(area),
-            area,
-            true,
-            tool.width(),
+            &tool.window(&space, true, lang),
+            &space,
             &others,
             &mut state,
             |ui| crop_guide = tool_content(ui, tool, controls, mode, display_rate, perf, false),
@@ -1839,22 +1854,16 @@ fn pinned_windows(
         return;
     }
     let lang = *controls.language;
-    let area = ctx.content_rect().shrink(8.0);
+    let space = crate::overlay::Space::recall(&ctx);
     for tool in Tool::ALL {
         let mut state = *tool.state(controls.layout);
         if !(state.open && state.pinned) {
             continue;
         }
-        let (icon, title) = tool.name(lang);
         crate::overlay::window(
             &ctx,
-            tool.id(),
-            icon,
-            title,
-            tool.position(area),
-            area,
-            false,
-            tool.width(),
+            &tool.window(&space, false, lang),
+            &space,
             &[],
             &mut state,
             |ui| {

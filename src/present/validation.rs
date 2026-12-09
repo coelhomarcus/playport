@@ -803,7 +803,10 @@ fn tool_windows_resize_from_their_edges_and_keep_the_size_when_pinned() {
 
     // The layout to save has the new width.
     let saved = *Tool::Display.state(controls.layout);
-    assert_eq!(saved.width, Some(after.width().round()));
+    assert!(
+        (saved.width.unwrap() - after.width()).abs() < 0.5,
+        "{saved:?}"
+    );
 
     // Pinned, the window keeps the new width over the preview.
     Tool::Display.state(controls.layout).pinned = true;
@@ -1182,26 +1185,59 @@ fn a_dropped_window_snaps_beside_another() {
     };
     frame(vec![egui::Event::PointerMoved(grab)], &mut controls);
     frame(vec![button(grab, true)], &mut controls);
+    let mut held = before;
     for step in 1..=8 {
         let pos = grab + offset * (step as f32 / 8.0);
-        frame(vec![egui::Event::PointerMoved(pos)], &mut controls);
+        held = frame(vec![egui::Event::PointerMoved(pos)], &mut controls)[2];
     }
+    // It is already in place while still held: one gap from Display's
+    // side, with the tops lined up.
+    assert!(
+        (held.right() - (display.left() - 8.0)).abs() < 1.0,
+        "{display:?} {held:?}"
+    );
+    assert!(
+        (held.top() - display.top()).abs() < 1.0,
+        "{display:?} {held:?}"
+    );
+    // Dropped, it stays there.
     frame(vec![button(grab + offset, false)], &mut controls);
-    // It slides into place over a few frames.
-    for _ in 0..12 {
+    for _ in 0..3 {
         frame(vec![], &mut controls);
     }
     let after = frame(vec![], &mut controls)[2];
+    assert_eq!(after, held);
+    // The layout to save puts it back there.
+    let saved = *Tool::Picture.state(controls.layout);
+    let space = crate::overlay::Space::recall(&ctx);
+    let again = crate::overlay::fit(saved.place.unwrap(), after.size(), &space);
     assert!(
-        (after.right() - (display.left() - 8.0)).abs() < 1.0,
-        "{display:?} {after:?}"
+        (again.min - after.min).length() < 1.0,
+        "{again:?} {after:?}"
+    );
+
+    // With Ctrl held it goes where the pointer takes it, lined up with
+    // nothing.
+    let grab = egui::pos2(after.left() + 30.0, after.top() + 20.0);
+    let ctrl = |held| {
+        egui::Event::ModifiersChanged(egui::Modifiers {
+            ctrl: held,
+            ..Default::default()
+        })
+    };
+    frame(vec![ctrl(true), button(grab, true)], &mut controls);
+    let nudged = frame(
+        vec![egui::Event::PointerMoved(grab + egui::vec2(-4.0, 5.0))],
+        &mut controls,
+    )[2];
+    frame(
+        vec![button(grab + egui::vec2(-4.0, 5.0), false), ctrl(false)],
+        &mut controls,
     );
     assert!(
-        (after.top() - display.top()).abs() < 1.0,
-        "{display:?} {after:?}"
+        (nudged.min - (after.min + egui::vec2(-4.0, 5.0))).length() < 1.0,
+        "{after:?} {nudged:?}"
     );
-    let saved = Tool::Picture.state(controls.layout).position.unwrap();
-    assert!((saved[1] * window.height() - display.top()).abs() < 1.0);
 
     // Double-clicking the picture beside the windows toggles fullscreen.
     let empty = egui::pos2(1300.0, 700.0);
@@ -1212,6 +1248,191 @@ fn a_dropped_window_snaps_beside_another() {
         frame(vec![button(empty, false)], &mut controls);
     }
     assert!(*controls.fullscreen);
+}
+
+#[test]
+fn tool_windows_reach_the_corners_and_stay_there() {
+    let ctx = egui::Context::default();
+    ui::configure(&ctx);
+    let mut language = crate::i18n::Language::English;
+    let (mut scale, mut filters, mut picture) = (
+        Scaling::Fit,
+        crate::filter::Filters::default(),
+        Picture::default(),
+    );
+    let mut layout = crate::layout::Layout::default();
+    Tool::Performance.state(&mut layout).open = true;
+    let (mut fullscreen, mut open, mut home, mut screenshot) = (false, true, false, false);
+    let mut controls = Controls {
+        language: &mut language,
+        session: crate::setup::SessionInfo {
+            source: None,
+            signal: crate::signal::State::Live,
+            recovering: false,
+            invalid_reason: None,
+            ten_bit_output: false,
+            audio_status: "",
+            profile_status: None,
+            alternate_audio: false,
+        },
+        scaling: &mut scale,
+        filters: &mut filters,
+        picture: &mut picture,
+        layout: &mut layout,
+        fullscreen: &mut fullscreen,
+        menu_open: &mut open,
+        show_picture: true,
+        setup: None,
+        mix: None,
+        audio_delay: None,
+        go_home: &mut home,
+        screenshot: &mut screenshot,
+        lut_import: &mut false,
+        toast: None,
+        recording: None,
+        record_request: &mut None,
+        overlay_enabled: true,
+        session_time: Duration::ZERO,
+        original: false,
+        gallery: &mut crate::gallery::Gallery::default(),
+        gallery_folders: [None, None, None],
+        gallery_output: crate::audio::Endpoint::Default,
+    };
+    let perf = super::performance::Summary::default();
+    // Draws one frame of the menu, or of the preview with its pinned
+    // windows, and returns where the Performance window is.
+    let frame = |size: egui::Vec2, events: Vec<egui::Event>, controls: &mut Controls<'_>| {
+        let menu = *controls.menu_open;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                events,
+                ..Default::default()
+            },
+            |root| {
+                if menu {
+                    preview_overlay(root, controls, None, Some(60_000), &perf);
+                } else {
+                    pinned_windows(root, controls, None, Some(60_000), &perf);
+                }
+            },
+        );
+        output.textures_delta.clear();
+        let layer = window_layer(Tool::Performance.id());
+        ctx.memory(|memory| memory.area_rect(layer.id)).unwrap()
+    };
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    // Drags the window by its title and returns where it ends up.
+    let drag = |size: egui::Vec2, by: egui::Vec2, controls: &mut Controls<'_>| {
+        let from = frame(size, vec![], controls);
+        let grab = egui::pos2(from.left() + 30.0, from.top() + 20.0);
+        frame(size, vec![egui::Event::PointerMoved(grab)], controls);
+        frame(size, vec![button(grab, true)], controls);
+        for step in 1..=4 {
+            let pos = grab + by * (step as f32 / 4.0);
+            frame(size, vec![egui::Event::PointerMoved(pos)], controls);
+        }
+        frame(size, vec![button(grab + by, false)], controls);
+        frame(size, vec![], controls)
+    };
+    let small = egui::vec2(1400.0, 900.0);
+    let large = egui::vec2(1800.0, 1000.0);
+    for _ in 0..3 {
+        frame(small, vec![], &mut controls);
+    }
+
+    // It opens against the right edge, under the header.
+    let opened = frame(small, vec![], &mut controls);
+    assert_eq!(opened.right(), 1392.0);
+    assert!(opened.top() > 60.0, "{opened:?}");
+
+    // Dragged up, it goes over the header into the corner of the screen.
+    let corner = drag(small, egui::vec2(300.0, -600.0), &mut controls);
+    assert_eq!(corner.right_top(), egui::pos2(1392.0, 8.0));
+
+    // It stays in the corner when the app window changes size.
+    for _ in 0..2 {
+        frame(large, vec![], &mut controls);
+    }
+    let grown = frame(large, vec![], &mut controls);
+    assert_eq!(grown.right_top(), egui::pos2(1792.0, 8.0));
+    assert_eq!(grown.size(), corner.size());
+    for _ in 0..2 {
+        frame(small, vec![], &mut controls);
+    }
+    assert_eq!(frame(small, vec![], &mut controls), corner);
+
+    // Pinned over the preview it keeps the corner, with less to show.
+    Tool::Performance.state(controls.layout).pinned = true;
+    *controls.menu_open = false;
+    for _ in 0..3 {
+        frame(small, vec![], &mut controls);
+    }
+    let pinned = frame(small, vec![], &mut controls);
+    assert_eq!(pinned.right_top(), corner.right_top());
+    assert_eq!(pinned.width(), corner.width());
+    assert!(pinned.height() < corner.height(), "{pinned:?} {corner:?}");
+
+    // Dragged down beside the icon bar, it rests on the bottom of the
+    // screen, and keeps its bottom edge there when pinned.
+    *controls.menu_open = true;
+    for _ in 0..3 {
+        frame(small, vec![], &mut controls);
+    }
+    let docked = drag(small, egui::vec2(100.0, 2000.0), &mut controls);
+    assert_eq!(docked.right_bottom(), egui::pos2(1392.0, 892.0));
+    assert_eq!(docked.size(), corner.size());
+    *controls.menu_open = false;
+    for _ in 0..3 {
+        frame(small, vec![], &mut controls);
+    }
+    let pinned = frame(small, vec![], &mut controls);
+    assert_eq!(pinned.right_bottom(), docked.right_bottom());
+    assert!(pinned.height() < docked.height());
+
+    // Over the icon bar it stops above it.
+    *controls.menu_open = true;
+    for _ in 0..3 {
+        frame(small, vec![], &mut controls);
+    }
+    let over = drag(small, egui::vec2(-520.0, 2000.0), &mut controls);
+    assert!(over.bottom() < 892.0 - 60.0, "{over:?}");
+    assert!((over.center().x - 700.0).abs() < 60.0, "{over:?}");
+
+    // A double click on its border gives it back its opening width.
+    let edge = egui::pos2(over.left() + 1.0, over.center().y);
+    frame(small, vec![egui::Event::PointerMoved(edge)], &mut controls);
+    frame(small, vec![button(edge, true)], &mut controls);
+    frame(
+        small,
+        vec![egui::Event::PointerMoved(edge - egui::vec2(80.0, 0.0))],
+        &mut controls,
+    );
+    frame(
+        small,
+        vec![button(edge - egui::vec2(80.0, 0.0), false)],
+        &mut controls,
+    );
+    let wider = frame(small, vec![], &mut controls);
+    assert!(
+        (wider.width() - over.width() - 80.0).abs() < 1.0,
+        "{wider:?}"
+    );
+    assert_eq!(wider.right(), over.right());
+    let edge = egui::pos2(wider.left() + 1.0, wider.center().y);
+    frame(small, vec![egui::Event::PointerMoved(edge)], &mut controls);
+    for _ in 0..2 {
+        frame(small, vec![button(edge, true)], &mut controls);
+        frame(small, vec![button(edge, false)], &mut controls);
+    }
+    let restored = frame(small, vec![], &mut controls);
+    assert_eq!(restored.width(), over.width());
+    assert_eq!(Tool::Performance.state(controls.layout).width, None);
 }
 
 /// Resamples an 8 × 8 full-range NV12 grey picture with `resample`, drawn

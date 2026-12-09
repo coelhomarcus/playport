@@ -13,20 +13,46 @@ pub struct Layout {
     pub windows: BTreeMap<String, WindowLayout>,
 }
 
+/// What a window keeps its distance to along one axis: the left or top edge
+/// of the screen, its middle, or the right or bottom edge.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Anchor {
+    #[default]
+    Start,
+    Center,
+    End,
+}
+
+/// Where a window sits on the screen, so that one left against an edge stays
+/// against it when the app window changes size, and one docked to the bottom
+/// keeps its bottom edge when its content grows or shrinks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Place {
+    /// Across, then down.
+    pub anchor: [Anchor; 2],
+    /// How far from the anchor, as a fraction of the screen's width or
+    /// height.
+    pub offset: [f32; 2],
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct WindowLayout {
     #[serde(default)]
     pub open: bool,
     #[serde(default)]
     pub pinned: bool,
-    /// The top-left corner as a fraction of the app window, so the layout
-    /// follows the window when it changes size.
     #[serde(default)]
+    pub place: Option<Place>,
+    /// The top-left corner as a fraction of the app window, which is how
+    /// layouts saved before `place` kept it. It places the window once and
+    /// is not written again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<[f32; 2]>,
     #[serde(default)]
     pub width: Option<f32>,
-    /// The most height the window takes, when it is less than the screen
-    /// allows. Without it the window follows its content.
+    /// The most height the window takes, when it is less than its content
+    /// asks for. Without it the window follows its content.
     #[serde(default)]
     pub height: Option<f32>,
 }
@@ -93,13 +119,31 @@ mod tests {
         *layout.window("performance", false) = WindowLayout {
             open: true,
             pinned: true,
-            position: Some([0.8, 0.05]),
+            place: Some(Place {
+                anchor: [Anchor::End, Anchor::Start],
+                offset: [0.0, 0.05],
+            }),
+            position: None,
             width: Some(260.0),
             height: None,
         };
         let json = serde_json::to_string(&layout).unwrap();
+        assert!(json.contains(r#""anchor":["end","start"]"#), "{json}");
+        assert!(!json.contains("position"), "{json}");
         let read: Layout = serde_json::from_str(&json).unwrap();
         assert_eq!(read.windows, layout.windows);
         assert!(read.any_pinned());
+    }
+
+    #[test]
+    fn reads_a_layout_saved_before_windows_had_a_place() {
+        let json = r#"{"windows":{"display":{"open":true,"pinned":false,
+            "position":[0.4,0.2],"width":380.0,"height":null}}}"#;
+        let read: Layout = serde_json::from_str(json).unwrap();
+        let window = read.windows["display"];
+        assert_eq!(window.position, Some([0.4, 0.2]));
+        assert_eq!(window.place, None);
+        // The old corner is kept until the window is placed from it.
+        assert!(serde_json::to_string(&read).unwrap().contains("position"));
     }
 }
