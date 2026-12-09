@@ -235,6 +235,8 @@ pub struct Controls<'a> {
     pub show_picture: bool,
     pub setup: Option<&'a mut crate::setup::Setup>,
     pub mix: Option<&'a mut crate::audio::Mix>,
+    /// The loudest sound of each channel since the last frame, 0 to 1.
+    pub audio_peaks: Option<[f32; 2]>,
     /// Extra audio delay in milliseconds, while audio is monitored.
     pub audio_delay: Option<&'a mut u32>,
     pub go_home: &'a mut bool,
@@ -265,6 +267,59 @@ pub struct Controls<'a> {
     pub gallery: &'a mut crate::gallery::Gallery,
     pub gallery_folders: [Option<std::path::PathBuf>; 3],
     pub gallery_output: crate::audio::Endpoint,
+}
+
+/// Two bars showing how loud each channel plays, on a decibel scale from
+/// -60 dB, falling back slowly after a peak.
+fn level_meter(ui: &mut egui::Ui, peaks: [f32; 2], lang: crate::i18n::Language) {
+    let id = egui::Id::unique("audio level meter");
+    let now = ui.input(|input| input.time);
+    let (held, at): ([f32; 2], f64) = ui.data(|d| d.get_temp(id)).unwrap_or(([0.0; 2], now));
+    // 20 dB a second down from what was shown, or up at once.
+    let fall = ((now - at) as f32 * 20.0 / 60.0).max(0.0);
+    let shown: [f32; 2] = std::array::from_fn(|channel| {
+        let db = 20.0 * peaks[channel].max(1e-6).log10();
+        let level = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
+        level.max(held[channel] - fall)
+    });
+    ui.data_mut(|d| d.insert_temp(id, (shown, now)));
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_millis(33));
+    ui.add_space(6.0);
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 22.0), egui::Sense::hover());
+    let painter = ui.painter();
+    let label_width = 104.0;
+    painter.text(
+        egui::pos2(rect.left(), rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        lang.text("Level", "Nível"),
+        egui::FontId::proportional(13.0),
+        ui::SOFT,
+    );
+    let bars = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + label_width, rect.top() + 2.0),
+        egui::pos2(rect.right() - 52.0, rect.bottom() - 2.0),
+    );
+    for (channel, level) in shown.iter().enumerate() {
+        let top = bars.top() + channel as f32 * (bars.height() / 2.0 + 1.0);
+        let track = egui::Rect::from_min_size(
+            egui::pos2(bars.left(), top),
+            egui::vec2(bars.width(), bars.height() / 2.0 - 1.0),
+        );
+        painter.rect_filled(track, 2.0, egui::Color32::from_white_alpha(25));
+        let fill =
+            egui::Rect::from_min_size(track.min, egui::vec2(track.width() * level, track.height()));
+        // Green, then amber above -12 dB and red above -3 dB.
+        let color = if *level > 57.0 / 60.0 {
+            egui::Color32::from_rgb(235, 80, 70)
+        } else if *level > 48.0 / 60.0 {
+            ui::WARN
+        } else {
+            egui::Color32::from_rgb(90, 200, 120)
+        };
+        painter.rect_filled(fill, 2.0, color);
+    }
 }
 
 /// The pass that draws a picture outside the window.
@@ -919,6 +974,41 @@ fn tool_content(
                 Some(mix) => {
                     volume(ui, mix, lang.text("Volume", "Volume"));
                     toggle_row(ui, &mut mix.muted, lang.text("Mute", "Mudo"), None);
+                    if let Some(peaks) = controls.audio_peaks {
+                        level_meter(ui, peaks, lang);
+                    }
+                    toggle_row(
+                        ui,
+                        &mut mix.night,
+                        lang.text("Night mode", "Modo noturno"),
+                        Some(lang.text(
+                            "Quiet sounds up, loud ones down",
+                            "Sons baixos mais altos, altos mais baixos",
+                        )),
+                    );
+                    gap(ui);
+                    if section_action(
+                        ui,
+                        lang.text("Equalizer", "Equalizador"),
+                        lang.text("Restore defaults", "Restaurar padrão"),
+                        (mix.bass, mix.mid, mix.treble) != (0, 0, 0),
+                    ) {
+                        (mix.bass, mix.mid, mix.treble) = (0, 0, 0);
+                    }
+                    let range = *crate::audio::tone::BAND_DB.start() as i32
+                        ..=*crate::audio::tone::BAND_DB.end() as i32;
+                    for (band, label) in [
+                        (&mut mix.bass, lang.text("Bass", "Graves")),
+                        (&mut mix.mid, lang.text("Mid", "Médios")),
+                        (&mut mix.treble, lang.text("Treble", "Agudos")),
+                    ] {
+                        let mut value = i32::from(*band);
+                        if crate::overlay::slider(ui, &mut value, range.clone(), 0, label, |db| {
+                            format!("{db:+} dB")
+                        }) {
+                            *band = value as i8;
+                        }
+                    }
                     if let Some(delay) = controls.audio_delay.as_deref_mut() {
                         gap(ui);
                         if section_action(

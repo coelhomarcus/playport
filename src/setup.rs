@@ -1838,6 +1838,7 @@ mod tests {
             mix: audio::Mix {
                 volume: 42,
                 muted: true,
+                ..audio::Mix::default()
             },
             filters: crate::filter::Filters {
                 kind: crate::filter::Kind::Crt,

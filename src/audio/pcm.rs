@@ -8,7 +8,7 @@ use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::metrics::Histogram;
 
-use super::{Mix, OutputLevel, clock::Mailbox, resample::Adaptive};
+use super::{Mix, OutputLevel, clock::Mailbox, resample::Adaptive, tone::Processor};
 
 #[derive(Default)]
 pub struct Stats {
@@ -73,6 +73,7 @@ pub struct Output {
     channels: usize,
     output_channels: usize,
     level: Arc<OutputLevel>,
+    tone: Processor,
     gain: f64,
     gain_step: f64,
     primed: bool,
@@ -90,7 +91,7 @@ pub fn pair(
 ) -> (Input, Output) {
     let (write, read) = RingBuffer::new(capacity * channels);
     let stats = Arc::new(Stats::default());
-    let Mix { volume, muted } = level.get();
+    let Mix { volume, muted, .. } = level.get();
     (
         Input {
             ring: write,
@@ -104,6 +105,7 @@ pub fn pair(
             channels,
             output_channels,
             level,
+            tone: Processor::new(output_rate),
             gain: if muted {
                 0.0
             } else {
@@ -185,8 +187,11 @@ impl Output {
         }
         let mut played = 0;
         let correction = self.stats.correction_ppm.load(Relaxed);
-        let Mix { volume, muted } = self.level.get();
+        let mix = self.level.get();
+        let Mix { volume, muted, .. } = mix;
+        self.tone.set(mix.tone());
         let target_gain = f64::from(volume) / 100.0;
+        let mut peaks = [0f32; 2];
         if muted {
             self.gain = 0.0;
         }
@@ -215,18 +220,25 @@ impl Output {
                 frame.fill(T::EQUILIBRIUM);
             } else {
                 self.gain += (target_gain - self.gain).clamp(-self.gain_step, self.gain_step);
+                let stereo = [values[0], values[self.channels - 1]];
+                let [left, right] = self.tone.process(stereo).map(|value| value * self.gain);
+                peaks[0] = peaks[0].max(left.abs() as f32);
+                peaks[1] = peaks[1].max(right.abs() as f32);
                 if self.gain == 0.0 {
                     frame.fill(T::EQUILIBRIUM);
                 } else if self.channels == 1 {
-                    frame.fill((values[0] * self.gain).to_sample::<T>());
+                    frame.fill(left.to_sample::<T>());
                 } else {
-                    frame[0] = (values[0] * self.gain).to_sample::<T>();
-                    frame[1] = (values[1] * self.gain).to_sample::<T>();
+                    frame[0] = left.to_sample::<T>();
+                    frame[1] = right.to_sample::<T>();
                 }
             }
             played += 1;
         }
         samples[played * self.output_channels..].fill(T::EQUILIBRIUM);
+        for (channel, peak) in peaks.into_iter().enumerate() {
+            self.level.peak(channel, peak);
+        }
         self.stats.played_frames.fetch_add(played as u64, Relaxed);
         if muted {
             self.stats.muted_frames.fetch_add(played as u64, Relaxed);
@@ -270,6 +282,7 @@ mod tests {
         level.set(Mix {
             volume: 50,
             muted: false,
+            ..Mix::default()
         });
         output.render(&mut stereo);
         assert!(stereo[0] < 0.5 && stereo[0] > 0.25);
@@ -278,6 +291,7 @@ mod tests {
         level.set(Mix {
             volume: 50,
             muted: true,
+            ..Mix::default()
         });
         output.render(&mut stereo);
         assert_eq!(stereo, [0.0; 256]);
@@ -289,6 +303,7 @@ mod tests {
         level.set(Mix {
             volume: 50,
             muted: false,
+            ..Mix::default()
         });
         output.render(&mut stereo);
         assert!(stereo[0] > 0.0 && stereo[0] < 0.25);

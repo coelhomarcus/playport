@@ -1,13 +1,14 @@
 mod clock;
 mod pcm;
 mod resample;
+pub mod tone;
 
 use std::{
     collections::VecDeque,
     fmt::Write,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering::*},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -122,6 +123,12 @@ pub const FALLBACK_NOTE: &str = "saved output missing, playing on the system def
 pub struct Mix {
     pub volume: u8,
     pub muted: bool,
+    /// Brings quiet sounds up and loud ones down.
+    pub night: bool,
+    /// The equalizer's bands, from -12 to +12 dB.
+    pub bass: i8,
+    pub mid: i8,
+    pub treble: i8,
 }
 
 impl Default for Mix {
@@ -129,25 +136,51 @@ impl Default for Mix {
         Self {
             volume: 100,
             muted: false,
+            night: false,
+            bass: 0,
+            mid: 0,
+            treble: 0,
+        }
+    }
+}
+
+impl Mix {
+    pub fn tone(self) -> tone::Settings {
+        let band = |db: i8| db.clamp(*tone::BAND_DB.start(), *tone::BAND_DB.end());
+        tone::Settings {
+            night: self.night,
+            bass: band(self.bass),
+            mid: band(self.mid),
+            treble: band(self.treble),
         }
     }
 }
 
 struct OutputLevel {
-    value: AtomicU16,
+    value: AtomicU64,
     updates: AtomicU64,
+    /// The loudest sample of each channel since the meter last read it, as
+    /// the bits of a positive `f32`, which order as the numbers do.
+    peaks: [AtomicU32; 2],
 }
 
 impl OutputLevel {
     fn new(mix: Mix) -> Self {
         Self {
-            value: AtomicU16::new(Self::encode(mix)),
+            value: AtomicU64::new(Self::encode(mix)),
             updates: AtomicU64::new(0),
+            peaks: Default::default(),
         }
     }
 
-    fn encode(mix: Mix) -> u16 {
-        u16::from(mix.volume.min(100)) | (u16::from(mix.muted) << 8)
+    fn encode(mix: Mix) -> u64 {
+        let tone = mix.tone();
+        u64::from(mix.volume.min(100))
+            | (u64::from(mix.muted) << 8)
+            | (u64::from(tone.night) << 9)
+            | (u64::from(tone.bass as u8) << 16)
+            | (u64::from(tone.mid as u8) << 24)
+            | (u64::from(tone.treble as u8) << 32)
     }
 
     fn get(&self) -> Mix {
@@ -155,6 +188,10 @@ impl OutputLevel {
         Mix {
             volume: (value & 255) as u8,
             muted: value & 256 != 0,
+            night: value & 512 != 0,
+            bass: (value >> 16) as u8 as i8,
+            mid: (value >> 24) as u8 as i8,
+            treble: (value >> 32) as u8 as i8,
         }
     }
 
@@ -163,6 +200,17 @@ impl OutputLevel {
         if self.value.swap(value, Relaxed) != value {
             self.updates.fetch_add(1, Relaxed);
         }
+    }
+
+    fn peak(&self, channel: usize, value: f32) {
+        self.peaks[channel].fetch_max(value.abs().to_bits(), Relaxed);
+    }
+
+    /// The loudest sample of each channel since the last call, 0 to 1.
+    fn take_peaks(&self) -> [f32; 2] {
+        self.peaks
+            .each_ref()
+            .map(|peak| f32::from_bits(peak.swap(0, Relaxed)).min(1.0))
     }
 }
 
@@ -213,6 +261,12 @@ impl Monitor {
 
     pub fn set_mix(&self, mix: Mix) {
         self.level.set(mix);
+    }
+
+    /// The loudest sound of each channel since the last call, 0 to 1,
+    /// after the volume and the tone.
+    pub fn take_peaks(&self) -> [f32; 2] {
+        self.level.take_peaks()
     }
 
     pub fn has_alternate(&self) -> bool {

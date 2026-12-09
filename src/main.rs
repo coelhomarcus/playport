@@ -172,7 +172,7 @@ Replay and recording
 
 Optional preview audio
   --audio-input ID|default --audio-output ID|default
-  --audio-alternate ID|default --audio-volume 0..100 --audio-muted --audio-exercise
+  --audio-alternate ID|default --audio-volume 0..100 --audio-muted --audio-night --audio-exercise
   --audio-bypass --audio-delay-ms N
   By default, M toggles mute and O switches outputs
 
@@ -261,6 +261,7 @@ fn parse_args() -> Result<Command> {
     let mut audio_out = None;
     let mut audio_alt = None;
     let mut audio_muted = false;
+    let mut audio_night = false;
     let mut audio_volume = None;
     let mut audio_exercise = false;
     let mut audio_bypass = false;
@@ -340,6 +341,7 @@ fn parse_args() -> Result<Command> {
             }
             "--fxaa" => picture.resample.fxaa = true,
             "--fill-bars" => picture.ambient = true,
+            "--audio-night" => audio_night = true,
             "--aspect-4-3" => picture.aspect = picture::Aspect::R4x3,
             "--sharpen" => {
                 let amount: i32 = args
@@ -455,6 +457,8 @@ fn parse_args() -> Result<Command> {
         mix: audio::Mix {
             volume: audio_volume.unwrap_or(100),
             muted: audio_muted,
+            night: audio_night,
+            ..audio::Mix::default()
         },
         exercise: audio_exercise,
         bypass: audio_bypass,
@@ -1356,6 +1360,7 @@ impl App {
                 ),
                 setup: self.setup.as_mut(),
                 mix: mix.as_mut(),
+                audio_peaks: self.audio.as_ref().map(audio::Monitor::take_peaks),
                 audio_delay: audio_delay.as_mut(),
                 go_home: &mut go_home,
                 screenshot: &mut self.screenshot_requested,
