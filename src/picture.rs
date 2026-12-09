@@ -29,6 +29,10 @@ pub struct Picture {
     /// a blurred copy of it.
     #[serde(default)]
     pub ambient: bool,
+    /// Sends each frame to the display as it arrives, so a display with a
+    /// variable refresh rate follows the source's own timing.
+    #[serde(default)]
+    pub as_they_arrive: bool,
 }
 
 /// Tone mapping of an HDR input: the brightest light the game sends, in

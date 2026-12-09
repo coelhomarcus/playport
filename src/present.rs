@@ -110,6 +110,12 @@ pub struct Presenter {
     pub scanning: bool,
     /// The display's refresh rate and when it was last read.
     display_rate: Option<(Instant, Option<u32>)>,
+    /// The refresh rates the display offers at its current size, in
+    /// millihertz, read when its rate changes.
+    offered_rates: Vec<u32>,
+    /// The present mode that sends frames as they arrive, when the surface
+    /// has one.
+    immediate: Option<PresentMode>,
     /// The field bob shows: 0 for the first, 1 for the second.
     field: u32,
     /// When bob shows the second field of the current frame.
@@ -540,8 +546,13 @@ fn performance_content(
         row(
             ui,
             lang.text("Display", "Tela"),
-            &format!("{:.0} Hz", display as f32 / 1000.0),
+            &format!("{:.2} Hz", display as f32 / 1000.0).replace(".00 Hz", " Hz"),
         );
+    }
+    if let Some(mode) = mode
+        && let Some(display) = display_rate
+    {
+        cadence_rows(ui, perf, mode, display, lang);
     }
     gap(ui);
     note(
@@ -552,6 +563,93 @@ fn performance_content(
         ),
         ui::MUTED,
     );
+}
+
+/// How the renderer description names a present mode.
+fn present_name(mode: PresentMode) -> &'static str {
+    match mode {
+        PresentMode::Immediate => "Immediate",
+        PresentMode::Mailbox => "Mailbox",
+        _ => "FIFO",
+    }
+}
+
+/// How the source's frames line up with the display's refreshes, and the
+/// display rates that would show them evenly.
+fn cadence_rows(
+    ui: &mut egui::Ui,
+    perf: &performance::Summary,
+    mode: &Mode,
+    display: u32,
+    lang: crate::i18n::Language,
+) {
+    use crate::cadence::{Cadence, cadence, even_rates};
+    let source = f64::from(mode.rate.numerator) / f64::from(mode.rate.denominator.max(1));
+    let shown = |rate: u32| format!("{:.2} Hz", f64::from(rate) / 1000.0).replace(".00 Hz", " Hz");
+    if perf.as_they_arrive {
+        crate::overlay::row(
+            ui,
+            lang.text("Cadence", "Cadência"),
+            lang.text("As frames arrive", "Conforme chegam"),
+        );
+        return;
+    }
+    let Some(found) = cadence(source, f64::from(display) / 1000.0) else {
+        return;
+    };
+    let (value, good) = match found {
+        Cadence::Even { refreshes: 1 } => (lang.text("Even", "Uniforme").to_owned(), true),
+        Cadence::Even { refreshes } => (
+            match lang {
+                crate::i18n::Language::Portuguese => format!("Uniforme · {refreshes}×"),
+                crate::i18n::Language::English => format!("Even · {refreshes}×"),
+            },
+            true,
+        ),
+        Cadence::Slip { seconds, .. } => (
+            match lang {
+                crate::i18n::Language::Portuguese => {
+                    format!("1 quadro repetido a cada {seconds:.0} s")
+                }
+                crate::i18n::Language::English => format!("1 frame repeats every {seconds:.0} s"),
+            },
+            seconds > 600.0,
+        ),
+        Cadence::Uneven { refreshes } => (
+            match lang {
+                crate::i18n::Language::Portuguese => format!("Irregular · {refreshes:.2}×"),
+                crate::i18n::Language::English => format!("Uneven · {refreshes:.2}×"),
+            },
+            false,
+        ),
+    };
+    crate::overlay::row(ui, lang.text("Cadence", "Cadência"), &value);
+    if good {
+        return;
+    }
+    let better: Vec<String> = even_rates(source, &perf.offered_rates)
+        .into_iter()
+        .map(shown)
+        .collect();
+    let advice = if better.is_empty() {
+        lang.text(
+            "Turn on \"Show frames as they arrive\" in Display on a VRR screen.",
+            "Ative \"Mostrar quadros ao chegar\" em Tela numa tela VRR.",
+        )
+        .to_owned()
+    } else {
+        match lang {
+            crate::i18n::Language::Portuguese => format!(
+                "Para movimento suave, ponha a tela em {} ou use VRR.",
+                better.join(" ou ")
+            ),
+            crate::i18n::Language::English => format!(
+                "For smooth motion, set the display to {} or use VRR.",
+                better.join(" or ")
+            ),
+        }
+    };
+    crate::overlay::note(ui, &advice, ui::SOFT);
 }
 
 /// The display window: how the picture is scaled, shaped, cropped and
@@ -634,6 +732,15 @@ fn display_controls(
         Some(lang.text(
             "With a blurred copy of the picture",
             "Com uma cópia desfocada da imagem",
+        )),
+    );
+    crate::overlay::toggle_row(
+        ui,
+        &mut picture.as_they_arrive,
+        lang.text("Show frames as they arrive", "Mostrar quadros ao chegar"),
+        Some(lang.text(
+            "For VRR screens (G-Sync, FreeSync). It may tear without VRR.",
+            "Para telas VRR (G-Sync, FreeSync). Pode rasgar sem VRR.",
         )),
     );
 
@@ -2143,6 +2250,11 @@ impl Presenter {
         }
         config.present_mode = PresentMode::Fifo;
         config.desired_maximum_frame_latency = 1;
+        // Immediate lets a variable-refresh display follow the frames; it
+        // may tear on one without.
+        let immediate = [PresentMode::Immediate, PresentMode::Mailbox]
+            .into_iter()
+            .find(|mode| caps.present_modes.contains(mode));
         surface.configure(&device, &config);
         let info = adapter.get_info();
         let description = format!(
@@ -2208,6 +2320,8 @@ impl Presenter {
             scan_refresh: 0,
             scanning: false,
             display_rate: None,
+            offered_rates: Vec::new(),
+            immediate,
             field: 0,
             second_field_at: None,
             cursor_hidden: false,
@@ -2244,10 +2358,22 @@ impl Presenter {
             .display_rate
             .is_none_or(|(at, _)| now.duration_since(at) > Duration::from_secs(1))
         {
-            let rate = self
-                .window
-                .current_monitor()
+            let monitor = self.window.current_monitor();
+            let rate = monitor
+                .as_ref()
                 .and_then(|monitor| monitor.refresh_rate_millihertz());
+            if self.display_rate.is_none_or(|(_, old)| old != rate)
+                && let Some(monitor) = monitor
+            {
+                let size = monitor.size();
+                self.offered_rates = monitor
+                    .video_modes()
+                    .filter(|mode| mode.size() == size)
+                    .map(|mode| mode.refresh_rate_millihertz())
+                    .collect();
+                self.offered_rates.sort_unstable();
+                self.offered_rates.dedup();
+            }
             self.display_rate = Some((now, rate));
         }
         self.display_rate.and_then(|(_, rate)| rate)
@@ -2629,6 +2755,20 @@ impl Presenter {
             self.retry_at = Some(Instant::now() + Duration::from_millis(100));
             return Ok(None);
         }
+        let present_mode = match self.immediate {
+            Some(immediate) if controls.picture.as_they_arrive => immediate,
+            _ => PresentMode::Fifo,
+        };
+        if present_mode != self.config.present_mode {
+            crate::diagnostics::event("renderer", format_args!("Present mode {present_mode:?}"));
+            self.description = self.description.replacen(
+                &format!("; {}; ", present_name(self.config.present_mode)),
+                &format!("; {}; ", present_name(present_mode)),
+                1,
+            );
+            self.config.present_mode = present_mode;
+            self.resize_pending = true;
+        }
         if self.resize_pending
             || size.width != self.config.width
             || size.height != self.config.height
@@ -2684,7 +2824,9 @@ impl Presenter {
         if (self.context.zoom_factor() - zoom).abs() > f32::EPSILON {
             self.context.set_zoom_factor(zoom);
         }
-        let perf = self.performance.summary(Instant::now(), metrics);
+        let mut perf = self.performance.summary(Instant::now(), metrics);
+        perf.offered_rates = self.offered_rates.clone();
+        perf.as_they_arrive = self.config.present_mode != PresentMode::Fifo;
         let theme = crate::theme::current();
         if theme != self.styled_theme {
             ui::apply_theme(&self.context);

@@ -24,6 +24,7 @@ macro_rules! out {
 mod art;
 mod audio;
 mod awake;
+mod cadence;
 mod capture;
 mod clipboard;
 mod clock;
@@ -160,8 +161,8 @@ const HELP: &str = "PlayPort — video diagnostics
   playport [--setup] [--profile file]
   playport --list
   playport --list-audio
-  playport --capture <device> <mode> [--preview-p010|--capture-hdr pq|hlg] [--seconds N] [--report file] [--hide-controls] [--crt arcade|tube|pvm] [--crt-signal rgb|s-video|composite] [--crt-scan] [--lcd gb|pocket|gbc|gba|lcd] [--lut preset|file.cube [--lut-last]] [--art cartoon|posterize|palette|dither|mono] [--sharpen 0-100] [--resample nearest|bilinear|bicubic|lanczos|xbrz|scalefx|fsr] [--fxaa] [--aspect-4-3] [--fill-bars]
-  playport --synthetic [nv12|yuy2|uyvy|mjpeg|p010|hdr-pq|hdr-hlg|signal|reconnect] [--seconds N] [--report file] [--hide-controls] [--crt arcade|tube|pvm] [--crt-signal rgb|s-video|composite] [--crt-scan] [--lcd gb|pocket|gbc|gba|lcd] [--lut preset|file.cube [--lut-last]] [--art cartoon|posterize|palette|dither|mono] [--sharpen 0-100] [--resample nearest|bilinear|bicubic|lanczos|xbrz|scalefx|fsr] [--fxaa] [--aspect-4-3] [--fill-bars]
+  playport --capture <device> <mode> [--preview-p010|--capture-hdr pq|hlg] [--seconds N] [--report file] [--hide-controls] [--crt arcade|tube|pvm] [--crt-signal rgb|s-video|composite] [--crt-scan] [--lcd gb|pocket|gbc|gba|lcd] [--lut preset|file.cube [--lut-last]] [--art cartoon|posterize|palette|dither|mono] [--sharpen 0-100] [--resample nearest|bilinear|bicubic|lanczos|xbrz|scalefx|fsr] [--fxaa] [--aspect-4-3] [--fill-bars] [--vrr]
+  playport --synthetic [nv12|yuy2|uyvy|mjpeg|p010|hdr-pq|hdr-hlg|signal|reconnect] [--seconds N] [--report file] [--hide-controls] [--crt arcade|tube|pvm] [--crt-signal rgb|s-video|composite] [--crt-scan] [--lcd gb|pocket|gbc|gba|lcd] [--lut preset|file.cube [--lut-last]] [--art cartoon|posterize|palette|dither|mono] [--sharpen 0-100] [--resample nearest|bilinear|bicubic|lanczos|xbrz|scalefx|fsr] [--fxaa] [--aspect-4-3] [--fill-bars] [--vrr]
 
 Replay and recording
   --record records from the first picture until PlayPort closes
@@ -341,6 +342,7 @@ fn parse_args() -> Result<Command> {
             }
             "--fxaa" => picture.resample.fxaa = true,
             "--fill-bars" => picture.ambient = true,
+            "--vrr" => picture.as_they_arrive = true,
             "--audio-night" => audio_night = true,
             "--aspect-4-3" => picture.aspect = picture::Aspect::R4x3,
             "--sharpen" => {

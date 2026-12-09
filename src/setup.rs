@@ -54,6 +54,9 @@ pub struct Profile {
     #[serde(default)]
     pub monitor: Option<crate::profiles::MonitorRef>,
     pub auto_open: bool,
+    /// Opens from the home screen as soon as its capture device connects.
+    #[serde(default)]
+    pub open_on_connect: bool,
 }
 
 impl Default for Profile {
@@ -76,6 +79,7 @@ impl Default for Profile {
             fullscreen: false,
             monitor: None,
             auto_open: true,
+            open_on_connect: false,
         }
     }
 }
@@ -289,6 +293,8 @@ pub struct SessionInfo<'a> {
 pub struct Setup {
     page: SetupPage,
     pub catalog: Option<Catalog>,
+    /// The capture devices of the last scan, to tell one that connects.
+    known_devices: Option<Vec<String>>,
     pub start: Option<(Profile, bool)>,
     pub refresh: bool,
     pub cancel: bool,
@@ -329,6 +335,7 @@ impl Setup {
         let mut setup = Self {
             page,
             catalog: None,
+            known_devices: None,
             start: None,
             refresh: false,
             cancel: false,
@@ -394,7 +401,30 @@ impl Setup {
                 .map(profile_mode_key)
                 .unwrap_or_default();
         }
+        let present: Vec<String> = catalog
+            .video
+            .iter()
+            .map(|device| device.id.clone())
+            .collect();
+        let connected: Vec<String> = match &self.known_devices {
+            Some(known) => present
+                .iter()
+                .filter(|id| !known.contains(id))
+                .cloned()
+                .collect(),
+            None => Vec::new(),
+        };
+        self.known_devices = Some(present);
         self.catalog = Some(catalog);
+        // A device that connected while the home screen shows opens its
+        // profile, when one asks for it.
+        if !auto
+            && self.start.is_none()
+            && let Some(id) = profile_for_connected(&self.store.profiles, &connected)
+        {
+            self.launch(id);
+            return;
+        }
         if auto {
             if let Some(selection) = self.selection() {
                 self.start = Some(selection);
@@ -862,6 +892,21 @@ impl Setup {
                 on_off,
                 true,
             );
+            crate::home::switch(
+                ui,
+                "open on connect",
+                lang.text(
+                    "Open when its input connects",
+                    "Abrir quando a entrada conectar",
+                ),
+                Some(lang.text(
+                    "While the home screen shows, plugging in or turning on this capture device opens this profile.",
+                    "Com a tela inicial aberta, conectar ou ligar este dispositivo de captura abre este perfil.",
+                )),
+                &mut profile.open_on_connect,
+                on_off,
+                true,
+            );
         });
         crate::diagnostics::home(ui, lang, on_off);
     }
@@ -909,6 +954,19 @@ fn editing(store: &mut crate::profiles::Store, id: u64) -> &mut Profile {
 
 /// Whether `profile`'s device and mode are connected, and if so whether
 /// the mode is 10-bit.
+/// The profile that opens when one of `connected` connects: a favorite
+/// first, then the first in the library.
+fn profile_for_connected(profiles: &[Profile], connected: &[String]) -> Option<u64> {
+    let wanted =
+        |profile: &&Profile| profile.open_on_connect && connected.contains(&profile.video_device);
+    profiles
+        .iter()
+        .filter(wanted)
+        .find(|profile| profile.favorite)
+        .or_else(|| profiles.iter().find(wanted))
+        .map(|profile| profile.id)
+}
+
 pub(crate) fn playable(catalog: &Catalog, profile: &Profile) -> Option<bool> {
     let device = catalog.device(&profile.video_device)?;
     let mode = device
@@ -1490,6 +1548,34 @@ pub fn format_label(mode: &Mode, lang: Language) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_connected_input_opens_its_profile_favorites_first() {
+        let profile = |id, device: &str, open_on_connect, favorite| Profile {
+            id,
+            video_device: device.into(),
+            open_on_connect,
+            favorite,
+            ..Profile::default()
+        };
+        let profiles = [
+            profile(1, "a", false, true),
+            profile(2, "b", true, false),
+            profile(3, "b", true, true),
+            profile(4, "c", true, false),
+        ];
+        let connected = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        assert_eq!(profile_for_connected(&profiles, &connected(&["a"])), None);
+        assert_eq!(
+            profile_for_connected(&profiles, &connected(&["b"])),
+            Some(3)
+        );
+        assert_eq!(
+            profile_for_connected(&profiles, &connected(&["c", "a"])),
+            Some(4)
+        );
+        assert_eq!(profile_for_connected(&profiles, &[]), None);
+    }
     use crate::video::{Color, Mode, Rate};
 
     #[test]

@@ -45,6 +45,11 @@ pub struct Summary {
     pub latency_ms: Option<f32>,
     pub lost_recent: u64,
     pub lost_total: u64,
+    /// The refresh rates the display offers at its current size, in
+    /// millihertz.
+    pub offered_rates: Vec<u32>,
+    /// Frames go to the display as they arrive instead of on its refresh.
+    pub as_they_arrive: bool,
 }
 
 /// Frames that never reached the screen: dropped by the capture API or the
@@ -115,6 +120,8 @@ impl Performance {
             latency_ms: average(&latencies),
             lost_recent: lost_total.saturating_sub(lost_before),
             lost_total,
+            offered_rates: Vec::new(),
+            as_they_arrive: false,
         }
     }
 }
