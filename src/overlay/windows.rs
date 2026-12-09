@@ -698,6 +698,17 @@ pub fn window(
     // On whole pixels, from the corner, so the height is not rounded away.
     let rect = fit(place, vec2(width(state), height(state)), space);
     let rect = Rect::from_min_size(rect.min.round_to_pixels(scale), rect.size());
+    // The tallest this window gets where it is, for content as tall as it
+    // likes: the height the user gave it, or the room on the screen.
+    let tallest = fit(
+        place,
+        vec2(
+            width(state),
+            state.height.map_or(1.0e5, |most| most.max(MIN_HEIGHT)),
+        ),
+        space,
+    )
+    .height();
     let mut open = state.open;
     let mut pinned = state.pinned;
     let mut reset = None;
@@ -726,6 +737,12 @@ pub fn window(
                 // what is in it.
                 let head = ui.cursor().top() - ui.max_rect().top();
                 memory.chrome = Some(border.y + head);
+                // Whole pixels down and one more, so content of exactly
+                // this height never scrolls by the fraction the window's
+                // own height rounds up by.
+                let room = (((tallest - border.y - head) * scale).floor() - 1.0) / scale;
+                let body = vec2(ui.available_width(), room.max(0.0));
+                ui.data_mut(|data| data.insert_temp(body_room_id(), body));
                 ui.spacing_mut().scroll = scroll_style();
                 let body = egui::ScrollArea::vertical()
                     .id_salt(id.with("body"))
@@ -776,6 +793,21 @@ pub fn window(
         }
     }
     Some(shown_rect)
+}
+
+fn body_room_id() -> Id {
+    Id::unique("overlay window body room")
+}
+
+/// The body of the window being drawn: its whole width, scroll bar lane
+/// included, and the tallest it can be without scrolling. Content whose
+/// height follows its width, such as a picture, takes its height from
+/// this width and keeps to this height. From the width left beside a
+/// scroll bar, the bar would shorten it, go away and lengthen it again,
+/// over and over.
+pub fn body_room(ui: &Ui) -> Vec2 {
+    ui.data(|data| data.get_temp(body_room_id()))
+        .unwrap_or(vec2(ui.available_width(), f32::INFINITY))
 }
 
 /// The icon, the title and the pin and close buttons of a window.
@@ -1232,6 +1264,88 @@ mod tests {
         );
         assert_eq!(wide.right(), 300.0 - TASKBAR_REACH);
         assert_eq!(space.floor(wide.x_range()), 592.0);
+    }
+
+    /// Draws frames of a window whose content is as tall as `aspect` times
+    /// its width, kept within the window's room when `kept`, and returns the
+    /// content width of each frame and whether the last one showed a
+    /// scroll bar.
+    fn picture_window(aspect: f32, kept: bool, zoom: f32) -> (Vec<f32>, bool) {
+        let ctx = egui::Context::default();
+        crate::ui::configure(&ctx);
+        ctx.set_zoom_factor(zoom);
+        let mut state = WindowLayout {
+            open: true,
+            ..Default::default()
+        };
+        let mut widths = Vec::new();
+        let mut scrolled = false;
+        for _ in 0..24 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(rect(0.0, 0.0, 1000.0, 600.0)),
+                    ..Default::default()
+                },
+                |ui| {
+                    let ctx = ui.ctx().clone();
+                    let screen = ctx.content_rect();
+                    let bar = Rect::from_center_size(
+                        pos2(screen.center().x, screen.bottom() - 40.0),
+                        vec2(400.0, 40.0),
+                    );
+                    let space = Space::menu(screen, 100.0, bar);
+                    window(
+                        &ctx,
+                        &Window {
+                            id: window_id(0),
+                            icon: Icon::Display,
+                            title: "Gallery",
+                            default_pos: pos2(screen.center().x - 225.0, 100.0),
+                            width: 450.0,
+                            max_width: 450.0,
+                            interactive: true,
+                            lang: Language::English,
+                        },
+                        &space,
+                        &[],
+                        &mut state,
+                        |ui| {
+                            let width = ui.available_width();
+                            let mut height = width * aspect;
+                            if kept {
+                                let room = body_room(ui);
+                                height = (room.x * aspect).min(room.y);
+                            }
+                            ui.allocate_exact_size(vec2(width, height), Sense::hover());
+                            widths.push(width);
+                            // A scroll bar takes its lane out of the width.
+                            scrolled = width < body_room(ui).x - 1.0;
+                        },
+                    );
+                },
+            );
+            output.textures_delta.clear();
+        }
+        (widths, scrolled)
+    }
+
+    #[test]
+    fn a_picture_kept_to_the_room_never_makes_the_window_scroll() {
+        for zoom in [1.0, 0.82, 1.24] {
+            // From a picture that fits to one far taller than the room,
+            // through the heights just over it where a scroll bar would
+            // narrow the picture enough to fit and then go away again.
+            for step in 0..40 {
+                let aspect = 0.6 + step as f32 * 0.01;
+                let (widths, scrolled) = picture_window(aspect, true, zoom);
+                let last = &widths[widths.len() - 8..];
+                assert!(
+                    last.iter().all(|width| width == &last[0]),
+                    "zoom {zoom}, aspect {aspect}: {last:?}"
+                );
+                assert!(!scrolled, "zoom {zoom}, aspect {aspect}");
+            }
+        }
     }
 
     #[test]

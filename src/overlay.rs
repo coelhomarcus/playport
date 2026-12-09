@@ -12,7 +12,7 @@ mod windows;
 
 #[cfg(test)]
 pub use windows::fit;
-pub use windows::{Space, Window, window, window_id};
+pub use windows::{Space, Window, body_room, window, window_id};
 
 pub const ROW_LINE: Color32 = Color32::from_rgb(44, 49, 59);
 pub const TILE: Color32 = Color32::from_rgb(55, 61, 73);

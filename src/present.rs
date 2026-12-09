@@ -1177,8 +1177,12 @@ fn gallery_content(ui: &mut egui::Ui, controls: &mut Controls<'_>) {
         ui.add_space(4.0);
         controls.gallery.draw_grid(ui, &mut cx);
     } else if !controls.gallery.fills_window() {
+        // As tall as a 16:9 picture needs, but never taller than the window
+        // can grow, so the window never scrolls it.
+        let room = crate::overlay::body_room(ui);
         let width = ui.available_width();
-        let height = width * 9.0 / 16.0 + crate::gallery::VIEWER_CHROME;
+        let height = (room.x * 9.0 / 16.0 + crate::gallery::VIEWER_CHROME)
+            .min(room.y.max(crate::gallery::VIEWER_CHROME));
         let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
         controls.gallery.draw_viewer(ui, rect, &mut cx);
     }
