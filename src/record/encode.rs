@@ -1,6 +1,6 @@
-//! Media Foundation encoders: H.264 on the GPU's encoder (NVENC, AMF or
-//! Quick Sync, all behind the same transform interface) or Windows' own
-//! software encoder, and AAC. Hardware transforms are asynchronous and ask
+//! Media Foundation encoders: H.264 or HEVC on the GPU's encoder (NVENC,
+//! AMF or Quick Sync, all behind the same transform interface) or Windows'
+//! own software encoder, and AAC. Hardware transforms are asynchronous and ask
 //! for input through events; software ones are driven call by call. `Mft`
 //! hides the difference.
 
@@ -394,9 +394,11 @@ fn candidates(
     }
 }
 
-/// What the H.264 encoder is asked for.
+/// What the video encoder is asked for.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VideoSettings {
+    /// The codec wanted; HEVC falls back to H.264 when no encoder takes it.
+    pub codec: super::Codec,
     pub width: u32,
     pub height: u32,
     /// Frames per second as a fraction.
@@ -410,49 +412,68 @@ pub struct VideoSettings {
 
 pub struct VideoEncoder {
     pub mft: Mft,
-    codec: Option<ICodecAPI>,
+    /// The codec it encodes, which may be H.264 when HEVC was asked for.
+    pub codec: super::Codec,
+    api: Option<ICodecAPI>,
 }
 
 impl VideoEncoder {
     /// The first encoder that accepts the settings: the GPU's, then the
-    /// software one.
+    /// software one. HEVC that no encoder takes falls back to H.264, at
+    /// H.264's bitrate.
     pub fn new(settings: &VideoSettings) -> Result<Self> {
+        use super::Codec;
         let mut failures = Vec::new();
-        for hardware in [true, false] {
-            if hardware && settings.software {
-                continue;
+        let codecs: &[Codec] = match settings.codec {
+            Codec::Hevc => &[Codec::Hevc, Codec::H264],
+            Codec::H264 => &[Codec::H264],
+        };
+        for &codec in codecs {
+            let mut settings = settings.clone();
+            if codec != settings.codec {
+                settings.bitrate = settings.bitrate / 2 * 3;
+                settings.codec = codec;
             }
-            let list = candidates(
-                MFT_CATEGORY_VIDEO_ENCODER,
-                MFVideoFormat_NV12,
-                MFVideoFormat_H264,
-                hardware,
-            )?;
-            for activate in list {
-                let result =
-                    Mft::activate(&activate).and_then(|mft| Self::configure(mft, settings));
-                // SAFETY: a failed transform is released before the next.
-                unsafe {
-                    if result.is_err() {
-                        let _ = activate.ShutdownObject();
-                    }
+            let subtype = match codec {
+                Codec::H264 => MFVideoFormat_H264,
+                Codec::Hevc => MFVideoFormat_HEVC,
+            };
+            for hardware in [true, false] {
+                if hardware && settings.software {
+                    continue;
                 }
-                match result {
-                    Ok(encoder) => return Ok(encoder),
-                    Err(error) => failures.push(format!("{error:#}")),
+                let list = candidates(
+                    MFT_CATEGORY_VIDEO_ENCODER,
+                    MFVideoFormat_NV12,
+                    subtype,
+                    hardware,
+                )?;
+                for activate in list {
+                    let result =
+                        Mft::activate(&activate).and_then(|mft| Self::configure(mft, &settings));
+                    // SAFETY: a failed transform is released before the next.
+                    unsafe {
+                        if result.is_err() {
+                            let _ = activate.ShutdownObject();
+                        }
+                    }
+                    match result {
+                        Ok(encoder) => return Ok(encoder),
+                        Err(error) => failures.push(format!("{error:#}")),
+                    }
                 }
             }
         }
         bail!(
-            "no H.264 encoder accepted the format ({})",
+            "no video encoder accepted the format ({})",
             failures.join("; ")
         )
     }
 
     fn configure(mut mft: Mft, settings: &VideoSettings) -> Result<Self> {
-        let codec = mft.transform.cast::<ICodecAPI>().ok();
+        let api = mft.transform.cast::<ICodecAPI>().ok();
         let fps = settings.rate.0.div_ceil(settings.rate.1.max(1)).max(1);
-        if let Some(codec) = &codec {
+        if let Some(codec) = &api {
             // Best effort: each encoder supports its own subset.
             let set = |key: &GUID, value: VARIANT| {
                 // SAFETY: a plain property write.
@@ -476,9 +497,13 @@ impl VideoEncoder {
         unsafe {
             let output = MFCreateMediaType()?;
             output.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-            output.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
+            let (subtype, profile) = match settings.codec {
+                super::Codec::H264 => (MFVideoFormat_H264, eAVEncH264VProfile_High.0),
+                super::Codec::Hevc => (MFVideoFormat_HEVC, eAVEncH265VProfile_Main_420_8.0),
+            };
+            output.SetGUID(&MF_MT_SUBTYPE, &subtype)?;
             output.SetUINT32(&MF_MT_AVG_BITRATE, settings.bitrate)?;
-            output.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)?;
+            output.SetUINT32(&MF_MT_MPEG2_PROFILE, profile as u32)?;
             output.SetUINT32(&MF_MT_MAX_KEYFRAME_SPACING, fps)?;
             video_type(&output, settings)?;
             let input = MFCreateMediaType()?;
@@ -524,12 +549,16 @@ impl VideoEncoder {
         }
         mft.begin()
             .with_context(|| format!("{}: start", mft.name))?;
-        Ok(Self { mft, codec })
+        Ok(Self {
+            mft,
+            codec: settings.codec,
+            api,
+        })
     }
 
     /// Asks for the next picture to be a keyframe, if the encoder can.
     pub fn force_keyframe(&self) {
-        if let Some(codec) = &self.codec {
+        if let Some(codec) = &self.api {
             // SAFETY: a plain property write.
             let _ =
                 unsafe { codec.SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &VARIANT::from(1u32)) };

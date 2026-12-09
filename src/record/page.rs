@@ -9,7 +9,8 @@ use crate::{
 };
 
 use super::{
-    Folder, FrameRate, Quality, REPLAY_MAX_SECONDS, REPLAY_MIN_SECONDS, Settings, replay_memory,
+    Codec, Folder, FrameRate, Quality, REPLAY_MAX_SECONDS, REPLAY_MIN_SECONDS, Settings,
+    replay_memory,
 };
 
 /// The replay length moves in steps of this many seconds.
@@ -101,7 +102,11 @@ pub fn draw(
                 .as_secs()
                 .saturating_sub(u64::from(REPLAY_MIN_SECONDS))
                 / u64::from(REPLAY_STEP_SECONDS)) as usize;
-            let memory = replay_memory(settings.quality, settings.replay_length().as_secs() as u32);
+            let memory = replay_memory(
+                settings.quality,
+                settings.codec,
+                settings.replay_length().as_secs() as u32,
+            );
             let info = match lang {
                 Language::English => format!(
                     "From 30 seconds to 20 minutes. The replay is kept in memory: about {} at 1080p and 60 fps with this quality, more at 4K.",
@@ -171,6 +176,24 @@ pub fn draw(
         ) {
             settings.quality = Quality::ALL[index];
         }
+        let codecs = ["H.264", "HEVC (H.265)"];
+        if let Some(index) = home::dropdown(
+            ui,
+            "codec",
+            lang.text("Codec", "Codec"),
+            Some(lang.text(
+                "H.264 plays everywhere. HEVC keeps about the same picture in two thirds of the size, so a replay takes less memory, but needs a graphics card that encodes it, and Windows plays it with its HEVC Video Extensions. Without such a card, PlayPort records H.264.",
+                "H.264 toca em qualquer lugar. HEVC mantém quase a mesma imagem em dois terços do tamanho, então o replay ocupa menos memória, mas precisa de uma placa de vídeo que o codifique, e o Windows o reproduz com as Extensões de Vídeo HEVC. Sem essa placa, o PlayPort grava em H.264.",
+            )),
+            &codecs,
+            Codec::ALL.iter().position(|c| *c == settings.codec),
+            "",
+            true,
+            "",
+            "",
+        ) {
+            settings.codec = Codec::ALL[index];
+        }
         let rates = [
             lang.text("Same as the source", "Igual à fonte"),
             "60 fps",
@@ -209,8 +232,8 @@ pub fn draw(
             ui,
             lang.text("Encoder", "Codificador"),
             Some(lang.text(
-                "H.264 in MP4. The graphics card's encoder when there is one, otherwise Windows' software encoder.",
-                "H.264 em MP4. O codificador da placa de vídeo quando houver, senão o codificador de software do Windows.",
+                "MP4 files. The graphics card's encoder when there is one, otherwise Windows' software encoder, which makes H.264.",
+                "Arquivos MP4. O codificador da placa de vídeo quando houver, senão o codificador de software do Windows, que gera H.264.",
             )),
             &encoder,
             page.encoder.is_none(),

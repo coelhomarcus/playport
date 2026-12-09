@@ -59,8 +59,9 @@ pub struct VideoFormat {
     pub height: u32,
     pub timescale: u32,
     pub frame_duration: u32,
-    /// The `avcC` record.
-    pub avcc: Vec<u8>,
+    pub codec: Codec,
+    /// The decoder configuration record: `avcC` or `hvcC`.
+    pub config: Vec<u8>,
     /// H.264 primaries, transfer and matrix codes.
     pub color: (u16, u16, u16),
     pub full_range: bool,
@@ -112,8 +113,9 @@ pub const REPLAY_MAX_SECONDS: u32 = 20 * 60;
 /// About how much memory the replay buffer takes for `seconds` at this
 /// quality, for a 1080p60 picture: the buffer keeps the encoded video and
 /// sound in memory.
-pub fn replay_memory(quality: Quality, seconds: u32) -> u64 {
-    let bitrate = u64::from(quality.bitrate(1920, 1080, 60.0)) + u64::from(AUDIO_BITRATE);
+pub fn replay_memory(quality: Quality, codec: Codec, seconds: u32) -> u64 {
+    let bitrate =
+        u64::from(codec.bitrate(quality.bitrate(1920, 1080, 60.0))) + u64::from(AUDIO_BITRATE);
     // Two seconds more are kept so the clip can start on a keyframe.
     (u64::from(seconds) + 2) * bitrate / 8
 }
@@ -142,6 +144,30 @@ impl Quality {
         };
         let bitrate = f64::from(width) * f64::from(height) * fps.max(1.0) * bits_per_pixel;
         bitrate.clamp(1.0e6, 120.0e6) as u32
+    }
+}
+
+/// The video codec.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Codec {
+    /// H.264, which plays everywhere.
+    #[default]
+    H264,
+    /// HEVC (H.265): about the same picture in two thirds of the bits, on a
+    /// graphics card that encodes it. Windows plays it with its HEVC Video
+    /// Extensions.
+    Hevc,
+}
+
+impl Codec {
+    pub const ALL: [Self; 2] = [Self::H264, Self::Hevc];
+
+    /// The bitrate for a quality's H.264 bitrate.
+    pub fn bitrate(self, h264: u32) -> u32 {
+        match self {
+            Self::H264 => h264,
+            Self::Hevc => (u64::from(h264) * 2 / 3) as u32,
+        }
     }
 }
 
@@ -184,6 +210,7 @@ pub struct Settings {
     /// How long a saved replay is, from 30 seconds to 20 minutes.
     pub replay_seconds: u32,
     pub quality: Quality,
+    pub codec: Codec,
     pub frame_rate: FrameRate,
     /// Where replays go; PlayPort in the Videos folder when unset.
     pub replay_folder: Option<PathBuf>,
@@ -206,6 +233,7 @@ impl Default for Settings {
             replay: false,
             replay_seconds: 30,
             quality: Quality::default(),
+            codec: Codec::default(),
             frame_rate: FrameRate::default(),
             replay_folder: None,
             recording_folder: None,
@@ -263,6 +291,7 @@ impl Settings {
     fn session(&self) -> SessionConfig {
         SessionConfig {
             quality: self.quality,
+            codec: self.codec,
             frame_rate: self.frame_rate,
             game_audio: self.game_audio,
             microphone: self.microphone.then(|| self.microphone_device.clone()),
@@ -415,6 +444,7 @@ impl VideoTap {
 #[derive(Clone, Debug, PartialEq)]
 struct SessionConfig {
     quality: Quality,
+    codec: Codec,
     frame_rate: FrameRate,
     game_audio: bool,
     microphone: Option<Option<String>>,
@@ -1061,7 +1091,10 @@ impl VideoState {
             width: size.0,
             height: size.1,
             rate,
-            bitrate: config.quality.bitrate(size.0, size.1, fps),
+            bitrate: config
+                .codec
+                .bitrate(config.quality.bitrate(size.0, size.1, fps)),
+            codec: config.codec,
             color,
             software: std::env::var_os("PLAYPORT_SOFTWARE_ENCODER").is_some(),
         })?;
@@ -1148,7 +1181,8 @@ impl VideoState {
 
     fn deliver(&mut self, outputs: Vec<encode::Output>, shared: &Shared) {
         for output in outputs {
-            let (data, keyframe) = mp4::annex_b_to_avcc(&output.data, &mut self.sets);
+            let codec = self.encoder.codec;
+            let (data, keyframe) = mp4::length_prefixed(&output.data, &mut self.sets, codec);
             // The warm-up picture, at time zero, is not part of the video.
             if data.is_empty() || output.time <= 0 {
                 continue;
@@ -1156,7 +1190,7 @@ impl VideoState {
             let pts = rescale(output.time, 10_000_000, self.timescale);
             let mut outputs = shared.outputs();
             if outputs.video.is_none() {
-                let Some(avcc) = self.sets.record() else {
+                let Some(config) = self.sets.record(codec) else {
                     continue;
                 };
                 outputs.video = Some(VideoFormat {
@@ -1164,7 +1198,8 @@ impl VideoState {
                     height: self.size.1,
                     timescale: self.timescale,
                     frame_duration: self.frame_duration,
-                    avcc,
+                    codec,
+                    config,
                     color: self.color.0,
                     full_range: self.color.1,
                 });
@@ -1276,8 +1311,9 @@ fn start_encoder(mode: &Arc<Mode>, config: &SessionConfig, shared: &Shared) -> O
             crate::diagnostics::event(
                 "record",
                 format_args!(
-                    "Encoder {} for {}×{} at {}/{} fps",
+                    "Encoder {} ({:?}) for {}×{} at {}/{} fps",
                     created.encoder.mft.name,
+                    created.encoder.codec,
                     created.size.0,
                     created.size.1,
                     created.rate.0,
@@ -1422,7 +1458,7 @@ mod tests {
 
     /// Encodes two seconds of a moving bar and a tone, writes them as MP4
     /// and reads the file back through Windows' own decoders.
-    fn round_trip(software: bool) -> Result<String> {
+    fn round_trip(software: bool, codec: Codec) -> Result<String> {
         let _media = encode::MediaFoundation::start()?;
         let (width, height) = (640u32, 360u32);
         let mut video = encode::VideoEncoder::new(&encode::VideoSettings {
@@ -1431,6 +1467,7 @@ mod tests {
             rate: (60, 1),
             bitrate: 4_000_000,
             color: ((1, 1, 1), false),
+            codec,
             software,
         })?;
         let name = video.mft.name.clone();
@@ -1462,7 +1499,7 @@ mod tests {
         let mut sets = mp4::ParameterSets::default();
         let mut packets = Vec::new();
         for output in outputs {
-            let (data, keyframe) = mp4::annex_b_to_avcc(&output.data, &mut sets);
+            let (data, keyframe) = mp4::length_prefixed(&output.data, &mut sets, video.codec);
             let pts = rescale(output.time, 10_000_000, 90_000);
             packets.push(Packet {
                 track: Track::Video,
@@ -1507,7 +1544,8 @@ mod tests {
             height,
             timescale: 90_000,
             frame_duration: 1500,
-            avcc: sets.record().context("no parameter sets")?,
+            codec: video.codec,
+            config: sets.record(video.codec).context("no parameter sets")?,
             color: (1, 1, 1),
             full_range: false,
         };
@@ -1574,14 +1612,22 @@ mod tests {
 
     #[test]
     fn the_preferred_encoder_makes_a_playable_mp4() -> Result<()> {
-        let name = round_trip(false)?;
+        let name = round_trip(false, Codec::H264)?;
         eprintln!("encoder: {name}");
         Ok(())
     }
 
     #[test]
     fn the_software_encoder_makes_a_playable_mp4() -> Result<()> {
-        round_trip(true).map(drop)
+        round_trip(true, Codec::H264).map(drop)
+    }
+
+    #[test]
+    #[ignore = "requires a GPU HEVC encoder and Windows' HEVC Video Extensions"]
+    fn the_gpu_hevc_encoder_makes_a_playable_mp4() -> Result<()> {
+        let name = round_trip(false, Codec::Hevc)?;
+        eprintln!("encoder: {name}");
+        Ok(())
     }
 
     #[test]

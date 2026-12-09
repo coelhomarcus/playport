@@ -1,4 +1,5 @@
-//! A small MP4 writer for one H.264 track and one optional AAC track.
+//! A small MP4 writer for one H.264 or HEVC track and one optional AAC
+//! track.
 //!
 //! Samples go into a single `mdat` as they arrive. The sample tables stay in
 //! memory and `finish` writes the `moov` after the media, then fills in the
@@ -20,7 +21,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 
-use super::{AudioFormat, Packet, Track, VideoFormat};
+use super::{AudioFormat, Codec, Packet, Track, VideoFormat};
 
 /// The movie's own clock, used for track durations and edit lists.
 const MOVIE_TIMESCALE: u32 = 90_000;
@@ -710,8 +711,14 @@ fn stbl(out: &mut Vec<u8>, track: &TrackBox<'_>) {
     });
 }
 
+/// The video sample entry: `avc1` with `avcC`, or `hvc1` with `hvcC`. The
+/// parameter sets are only in the record, as both entries require.
 fn avc1(out: &mut Vec<u8>, format: &VideoFormat) {
-    boxed(out, b"avc1", |b| {
+    let (entry, record, label): (&[u8; 4], &[u8; 4], &[u8]) = match format.codec {
+        Codec::H264 => (b"avc1", b"avcC", b"PlayPort H.264"),
+        Codec::Hevc => (b"hvc1", b"hvcC", b"PlayPort HEVC"),
+    };
+    boxed(out, entry, |b| {
         b.extend_from_slice(&[0; 6]);
         put_u16(b, 1);
         b.extend_from_slice(&[0; 16]);
@@ -722,13 +729,12 @@ fn avc1(out: &mut Vec<u8>, format: &VideoFormat) {
         put_u32(b, 0);
         put_u16(b, 1);
         let mut name = [0u8; 32];
-        let label = b"PlayPort H.264";
         name[0] = label.len() as u8;
         name[1..=label.len()].copy_from_slice(label);
         b.extend_from_slice(&name);
         put_u16(b, 0x0018);
         put_u16(b, 0xFFFF);
-        boxed(b, b"avcC", |b| b.extend_from_slice(&format.avcc));
+        boxed(b, record, |b| b.extend_from_slice(&format.config));
         boxed(b, b"colr", |b| {
             b.extend_from_slice(b"nclx");
             let (primaries, transfer, matrix) = format.color;
@@ -886,16 +892,54 @@ pub fn nal_units(data: &[u8]) -> impl Iterator<Item = &[u8]> {
         .filter(|nal| !nal.is_empty())
 }
 
-/// H.264 parameter sets seen in the stream.
+/// The parameter sets seen in the stream; HEVC has a video parameter set
+/// too.
 #[derive(Clone, Default)]
 pub struct ParameterSets {
+    pub vps: Option<Vec<u8>>,
     pub sps: Option<Vec<u8>>,
     pub pps: Option<Vec<u8>>,
 }
 
 impl ParameterSets {
-    /// The `avcC` record, once both sets were seen.
-    pub fn record(&self) -> Option<Vec<u8>> {
+    /// The decoder configuration record, once every set was seen.
+    pub fn record(&self, codec: Codec) -> Option<Vec<u8>> {
+        match codec {
+            Codec::H264 => self.avcc(),
+            Codec::Hevc => self.hvcc(),
+        }
+    }
+
+    /// The `hvcC` record (ISO/IEC 14496-15, 8.3.3). The profile, tier and
+    /// level are copied from the sequence parameter set; the encoder takes
+    /// 8-bit 4:2:0 pictures.
+    fn hvcc(&self) -> Option<Vec<u8>> {
+        let (vps, sps, pps) = (self.vps.as_ref()?, self.sps.as_ref()?, self.pps.as_ref()?);
+        // After the two-byte NAL header: the VPS id, the sub-layers and
+        // their nesting, then twelve bytes of profile, tier and level.
+        let rbsp = unescape(sps.get(2..)?);
+        let layers = rbsp.first()?;
+        let profile = rbsp.get(1..13)?;
+        let sub_layers = (layers >> 1) & 0x07;
+        let nested = layers & 1;
+        let mut record = vec![1];
+        record.extend_from_slice(profile);
+        // No spatial segmentation or parallelism; 4:2:0; 8 bits.
+        record.extend_from_slice(&[0xF0, 0x00, 0xFC, 0xFD, 0xF8, 0xF8]);
+        put_u16(&mut record, 0);
+        record.push(((sub_layers + 1) << 3) | (nested << 2) | 3);
+        record.push(3);
+        for (kind, nal) in [(32u8, vps), (33, sps), (34, pps)] {
+            record.push(0x80 | kind);
+            put_u16(&mut record, 1);
+            put_u16(&mut record, nal.len() as u16);
+            record.extend_from_slice(nal);
+        }
+        Some(record)
+    }
+
+    /// The `avcC` record.
+    fn avcc(&self) -> Option<Vec<u8>> {
         let (sps, pps) = (self.sps.as_ref()?, self.pps.as_ref()?);
         if sps.len() < 4 {
             return None;
@@ -914,20 +958,73 @@ impl ParameterSets {
     }
 }
 
+/// A NAL unit's payload without its emulation prevention bytes: each 3
+/// that follows two zeros.
+fn unescape(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len());
+    let mut zeros = 0;
+    for &byte in data {
+        if zeros >= 2 && byte == 3 {
+            zeros = 0;
+            continue;
+        }
+        zeros = if byte == 0 { zeros + 1 } else { 0 };
+        out.push(byte);
+    }
+    out
+}
+
+/// What a NAL unit is, for one codec.
+enum Unit {
+    Vps,
+    Sps,
+    Pps,
+    Delimiter,
+    /// A slice of a picture that starts a group: IDR, or in HEVC any
+    /// random access point.
+    Key,
+    Other,
+}
+
+fn unit(nal: &[u8], codec: Codec) -> Unit {
+    match codec {
+        Codec::H264 => match nal[0] & 0x1F {
+            7 => Unit::Sps,
+            8 => Unit::Pps,
+            9 => Unit::Delimiter,
+            5 => Unit::Key,
+            _ => Unit::Other,
+        },
+        Codec::Hevc => match (nal[0] >> 1) & 0x3F {
+            32 => Unit::Vps,
+            33 => Unit::Sps,
+            34 => Unit::Pps,
+            35 => Unit::Delimiter,
+            16..=21 => Unit::Key,
+            _ => Unit::Other,
+        },
+    }
+}
+
 /// Converts an Annex B access unit into length-prefixed NAL units, keeping
-/// the parameter sets aside. Returns the sample and whether it holds an IDR
-/// picture.
-pub fn annex_b_to_avcc(data: &[u8], sets: &mut ParameterSets) -> (Vec<u8>, bool) {
+/// the parameter sets aside. Returns the sample and whether it starts a
+/// group of pictures.
+pub fn length_prefixed(data: &[u8], sets: &mut ParameterSets, codec: Codec) -> (Vec<u8>, bool) {
     let mut sample = Vec::with_capacity(data.len() + 16);
     let mut keyframe = false;
     for nal in nal_units(data) {
-        match nal[0] & 0x1F {
-            7 => sets.sps = Some(nal.to_vec()),
-            8 => sets.pps = Some(nal.to_vec()),
+        // HEVC's NAL header is two bytes.
+        if codec == Codec::Hevc && nal.len() < 2 {
+            continue;
+        }
+        match unit(nal, codec) {
+            Unit::Vps => sets.vps = Some(nal.to_vec()),
+            Unit::Sps => sets.sps = Some(nal.to_vec()),
+            Unit::Pps => sets.pps = Some(nal.to_vec()),
             // Access unit delimiters are not used in MP4.
-            9 => {}
+            Unit::Delimiter => {}
             kind => {
-                keyframe |= kind == 5;
+                keyframe |= matches!(kind, Unit::Key);
                 sample.extend_from_slice(&(nal.len() as u32).to_be_bytes());
                 sample.extend_from_slice(nal);
             }
@@ -978,16 +1075,18 @@ mod tests {
 
     fn video_format() -> VideoFormat {
         let mut sets = ParameterSets::default();
-        annex_b_to_avcc(
+        length_prefixed(
             &[0, 0, 0, 1, 0x67, 100, 0, 40, 0, 0, 1, 0x68, 0xEE],
             &mut sets,
+            Codec::H264,
         );
         VideoFormat {
             width: 1280,
             height: 720,
             timescale: 90_000,
             frame_duration: 1500,
-            avcc: sets.record().unwrap(),
+            codec: Codec::H264,
+            config: sets.record(Codec::H264).unwrap(),
             color: (1, 1, 1),
             full_range: false,
         }
@@ -1022,14 +1121,46 @@ mod tests {
         let data = [
             0, 0, 0, 1, 0x67, 100, 0, 40, 0, 0, 1, 0x68, 0xEE, 0, 0, 1, 0x65, 0xAA,
         ];
-        let (sample, keyframe) = annex_b_to_avcc(&data, &mut sets);
+        let (sample, keyframe) = length_prefixed(&data, &mut sets, Codec::H264);
         assert!(keyframe);
         assert_eq!(sample, [0, 0, 0, 2, 0x65, 0xAA]);
-        let record = sets.record().unwrap();
+        let record = sets.record(Codec::H264).unwrap();
         assert_eq!(&record[..6], &[1, 100, 0, 40, 0xFF, 0xE1]);
         assert_eq!(&record[record.len() - 4..], &[0xFD, 0xF8, 0xF8, 0]);
-        let (_, keyframe) = annex_b_to_avcc(&[0, 0, 1, 0x41, 1], &mut sets);
+        let (_, keyframe) = length_prefixed(&[0, 0, 1, 0x41, 1], &mut sets, Codec::H264);
         assert!(!keyframe);
+    }
+
+    #[test]
+    fn hvcc_copies_the_profile_from_the_escaped_sps() {
+        let mut sets = ParameterSets::default();
+        // VPS, then an SPS whose constraint flags carry emulation
+        // prevention bytes, a PPS, an IDR slice and a trailing slice.
+        let sps = [
+            0x42, 0x01, 0x01, 0x01, 0x60, 0, 0, 0, 0x90, 0, 0, 3, 0, 0, 3, 0, 0x5D, 0xA0,
+        ];
+        let mut stream = vec![0, 0, 0, 1, 0x40, 0x01, 0x0C];
+        stream.extend_from_slice(&[0, 0, 0, 1]);
+        stream.extend_from_slice(&sps);
+        stream.extend_from_slice(&[0, 0, 0, 1, 0x44, 0x01, 0xC1]);
+        stream.extend_from_slice(&[0, 0, 0, 1, 0x46, 0x01, 0x50]);
+        stream.extend_from_slice(&[0, 0, 0, 1, 0x26, 0x01, 0xAF]);
+        let (sample, keyframe) = length_prefixed(&stream, &mut sets, Codec::Hevc);
+        assert!(keyframe);
+        // Only the slice is left, the delimiter gone.
+        assert_eq!(sample, [0, 0, 0, 3, 0x26, 0x01, 0xAF]);
+        let record = sets.record(Codec::Hevc).unwrap();
+        assert_eq!(
+            &record[..23],
+            &[
+                1, 0x01, 0x60, 0, 0, 0, 0x90, 0, 0, 0, 0, 0, 0x5D, 0xF0, 0, 0xFC, 0xFD, 0xF8, 0xF8,
+                0, 0, 0x0F, 3
+            ]
+        );
+        assert_eq!(&record[23..28], &[0xA0, 0, 1, 0, 3]);
+        let (_, keyframe) = length_prefixed(&[0, 0, 1, 0x02, 0x01, 0xD0], &mut sets, Codec::Hevc);
+        assert!(!keyframe);
+        assert!(ParameterSets::default().record(Codec::Hevc).is_none());
     }
 
     #[test]
