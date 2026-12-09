@@ -2542,6 +2542,14 @@ impl ApplicationHandler<Event> for App {
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 presenter.resize_pending = true;
                 self.ui_dirty = true;
+                // Drawn at the new size before Windows shows the window at
+                // it. Left for later, Windows stretches the last frame to
+                // the new size meanwhile, and the title bar and the rest
+                // jump while the window is resized.
+                let result = presenter.finish_in_flight().and_then(|()| self.redraw());
+                if let Err(error) = result {
+                    self.fail(event_loop, format!("{error:#}"));
+                }
             }
             WindowEvent::Occluded(occluded) => {
                 if occluded {

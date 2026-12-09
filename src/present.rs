@@ -2412,6 +2412,23 @@ impl Presenter {
         }
     }
 
+    /// Waits a moment for the frame on the GPU, so the next one can be
+    /// drawn at once. A frame still not done stays in flight.
+    pub fn finish_in_flight(&mut self) -> Result<()> {
+        if self.in_flight
+            && self
+                .device
+                .poll(PollType::Wait {
+                    submission_index: None,
+                    timeout: Some(Duration::from_millis(50)),
+                })
+                .is_ok()
+        {
+            self.in_flight = false;
+        }
+        self.poll()
+    }
+
     pub fn poll(&mut self) -> Result<()> {
         self.device.poll(PollType::Poll)?;
         if let Some(shot) = self.shot.take() {
