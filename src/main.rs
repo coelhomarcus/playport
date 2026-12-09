@@ -170,6 +170,7 @@ Optional preview audio
 
 --sdr-surface-10bit selects RGB10A2 sRGB output when available
 --hlg-to-pq converts an HLG source for a PQ surface
+--tone-map shows a synthetic HDR pattern tone mapped on an SDR surface
 Esc or right-click toggles preview controls
 Double-click toggles fullscreen";
 
@@ -246,6 +247,7 @@ fn parse_args() -> Result<Command> {
     let mut sdr_surface_10bit = false;
     let mut capture_hdr = None;
     let mut hlg_to_pq = false;
+    let mut tone_map = false;
     let mut audio_in = None;
     let mut audio_out = None;
     let mut audio_alt = None;
@@ -347,6 +349,7 @@ fn parse_args() -> Result<Command> {
             "--preview-p010" => preview_p010 = true,
             "--sdr-surface-10bit" => sdr_surface_10bit = true,
             "--hlg-to-pq" => hlg_to_pq = true,
+            "--tone-map" => tone_map = true,
             "--capture-hdr" => {
                 ensure!(
                     matches!(source, Source::Device(..)),
@@ -401,10 +404,13 @@ fn parse_args() -> Result<Command> {
         }
     }
     let audio_enabled = audio_in.is_some() || audio_out.is_some();
+    // With `--tone-map` an HDR pattern is shown on an SDR surface, as an
+    // HDR mode of a capture device is without `--capture-hdr`.
     let hdr = match source {
         Source::SyntheticHdr(transfer) => Some(transfer),
         _ => capture_hdr,
-    };
+    }
+    .filter(|_| !tone_map);
     ensure!(
         !hlg_to_pq || hdr == Some(HdrTransfer::Hlg),
         "--hlg-to-pq requires an HLG source"
@@ -1877,6 +1883,16 @@ impl App {
                 report.push_str(&format!("received_color={color:?}\n"));
                 if mode.packing == Packing::Mjpeg {
                     report.push_str("display_encoding=decoded RGBA8 SDR\n");
+                } else if let Some(transfer) = color
+                    .hdr_transfer()
+                    .filter(|_| self.display_output.hdr_input().is_none())
+                {
+                    report.push_str(&format!(
+                        "display_encoding=P010 BT.2020 NCL {} tone mapped to BT.709 SDR, peak_nits={}
+",
+                        transfer.name(),
+                        self.picture.tone_map.clamped().peak
+                    ));
                 } else if let Some(transfer) = color.hdr_transfer() {
                     let hlg_to_pq = matches!(self.display_output, DisplayOutput::HlgAsPq);
                     let output = if hlg_to_pq { HdrTransfer::Pq } else { transfer };

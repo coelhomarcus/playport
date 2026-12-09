@@ -478,6 +478,103 @@ fn gpu_p010_hlg_preserves_encoding_or_converts_to_reference_pq() -> Result<()> {
     )
 }
 
+/// The tone mapping `present.wgsl` applies to a gray PQ code, as an 8-bit
+/// sRGB value: the BT.2390 roll-off from `peak` to SDR white at 203 cd/m².
+fn tone_mapped_gray(code: f64, peak: f64) -> f64 {
+    let pq_code = |nits: f64| {
+        let lm = (nits / 10000.0).powf(2610.0 / 16384.0);
+        ((0.8359375 + 18.8515625 * lm) / (1.0 + 18.6875 * lm)).powf(2523.0 / 32.0)
+    };
+    let pq_nits = |code: f64| {
+        let root = code.powf(32.0 / 2523.0);
+        10000.0
+            * ((root - 0.8359375).max(0.0) / (18.8515625 - 18.6875 * root)).powf(16384.0 / 2610.0)
+    };
+    // Gray keeps its level through the BT.2020 to BT.709 matrix, whose rows
+    // each add up to one.
+    let nits = pq_nits(code);
+    let source_peak = pq_code(peak);
+    let source = (pq_code(nits) / source_peak).min(1.0);
+    let limit = pq_code(203.0) / source_peak;
+    let knee = 1.5 * limit - 0.5;
+    let mapped = if source > knee {
+        let t = (source - knee) / (1.0 - knee);
+        (2.0 * t.powi(3) - 3.0 * t * t + 1.0) * knee
+            + (t.powi(3) - 2.0 * t * t + t) * (1.0 - knee)
+            + (3.0 * t * t - 2.0 * t.powi(3)) * limit
+    } else {
+        source
+    };
+    let sdr = (pq_nits(mapped * source_peak) / 203.0).clamp(0.0, 1.0);
+    let encoded = if sdr > 0.0031308 {
+        1.055 * sdr.powf(1.0 / 2.4) - 0.055
+    } else {
+        sdr * 12.92
+    };
+    encoded * 255.0
+}
+
+#[test]
+#[ignore = "requires a physical DX12 adapter"]
+fn gpu_hdr_pq_is_tone_mapped_for_an_sdr_surface() -> Result<()> {
+    let instance = Instance::new(InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&RequestAdapterOptions::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&DeviceDescriptor::default()))?;
+    let target = TextureFormat::Rgba8Unorm;
+    let pipeline = video_pipeline(&device, target);
+    let uniform = video_uniform_buffer(&device);
+    let mode = Mode {
+        width: 4,
+        height: 2,
+        packing: Packing::P010,
+        rate: Rate::new(60, 1)?,
+        color: SourceColor {
+            range: Range::Limited,
+            matrix: Matrix::Bt2020Ncl,
+            primaries: Some("BT.2020".into()),
+            transfer: Some(HdrTransfer::Pq.label().into()),
+            ..Default::default()
+        },
+        pixel_aspect: Some((1, 1)),
+    };
+    mode.check()?;
+    // Black, shadows, 100 cd/m², SDR white, then highlights up to and past
+    // the 1,000 cd/m² peak.
+    let luma: [u16; 8] = [64, 300, 509, 573, 650, 723, 800, 940];
+    let textures =
+        UploadTextures::new(&device, &pipeline, &uniform, &mode, &VideoLut::new(&device));
+    textures.planes[0].upload(&queue, &p010_words(&luma));
+    textures.planes[1].upload(&queue, &p010_words(&[512; 4]));
+    let settings = uniforms(
+        &mode,
+        &mode.color,
+        4,
+        2,
+        Scaling::Native,
+        &Picture::default(),
+        false,
+    );
+    ensure!(settings.field[3] == 1000.0, "a PQ input is tone mapped");
+    queue.write_buffer(&uniform, 0, bytemuck::bytes_of(&settings));
+    let rows = read_pixels(&device, &queue, &pipeline, &textures.bind, target, ())?;
+    let mut before = 0;
+    for (index, code) in luma.into_iter().enumerate() {
+        let pixel = &rows[index / 4][index % 4 * 4..][..3];
+        let expected = tone_mapped_gray((f64::from(code) - 64.0) / 876.0, 1000.0);
+        ensure!(
+            pixel
+                .iter()
+                .all(|&value| (f64::from(value) - expected).abs() <= 2.0),
+            "PQ code {code} drew {pixel:?}, expected gray {expected:.1}"
+        );
+        ensure!(pixel[1] >= before, "brighter light never draws darker");
+        before = pixel[1];
+    }
+    // SDR white stays below full white, which the peak reaches.
+    ensure!(rows[0][0] == 0 && rows[0][13] < 250 && rows[1][5] >= 253 && rows[1][13] == 255);
+    Ok(())
+}
+
 fn check_hdr_p010(luma: [u16; 8], cases: &[(bool, [[u32; 3]; 8])]) -> Result<()> {
     let instance = Instance::new(InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&RequestAdapterOptions::default()))?;

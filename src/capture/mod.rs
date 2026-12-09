@@ -116,14 +116,10 @@ fn check_native_color_mode(
             mode.color.transfer
         );
     } else {
-        if let Some(reported) = reported {
-            anyhow::bail!(
-                "select --capture-hdr {} to open this HDR mode",
-                reported.name().to_lowercase()
-            );
-        }
+        // An SDR surface tone maps an HDR mode, which `check` holds to
+        // limited-range P010 with BT.2020 primaries.
         anyhow::ensure!(
-            mode.packing != Packing::P010 || preview_p010,
+            reported.is_some() || mode.packing != Packing::P010 || preview_p010,
             "select --preview-p010 to allow experimental P010 SDR input"
         );
     }
@@ -457,7 +453,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn native_hdr_requires_matching_explicit_capture_route() -> Result<()> {
+    fn native_hdr_takes_its_own_surface_or_is_tone_mapped() -> Result<()> {
         let mut mode = Mode {
             width: 1280,
             height: 720,
@@ -473,7 +469,9 @@ mod tests {
             },
         };
         check_native_color_mode(&mode, Some(HdrTransfer::Pq), false)?;
-        assert!(check_native_color_mode(&mode, None, true).is_err());
+        // An SDR surface tone maps it, with or without `--preview-p010`.
+        check_native_color_mode(&mode, None, false)?;
+        check_native_color_mode(&mode, None, true)?;
         assert!(check_native_color_mode(&mode, Some(HdrTransfer::Hlg), false).is_err());
         mode.color.range = Range::Full;
         assert!(check_native_color_mode(&mode, Some(HdrTransfer::Pq), false).is_err());

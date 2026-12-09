@@ -805,6 +805,45 @@ fn color_controls(
     );
 }
 
+/// The tone mapping of an HDR input, shown while one plays.
+fn tone_map_controls(
+    ui: &mut egui::Ui,
+    tone_map: &mut crate::picture::ToneMap,
+    lang: crate::i18n::Language,
+) {
+    use crate::overlay::{gap, note, section_action, slider};
+    use crate::picture::ToneMap;
+
+    gap(ui);
+    if section_action(
+        ui,
+        "HDR",
+        lang.text("Restore defaults", "Restaurar padrão"),
+        *tone_map != ToneMap::default(),
+    ) {
+        *tone_map = ToneMap::default();
+    }
+    let mut steps = tone_map.clamped().peak / ToneMap::STEP;
+    if slider(
+        ui,
+        &mut steps,
+        ToneMap::PEAK.start() / ToneMap::STEP..=ToneMap::PEAK.end() / ToneMap::STEP,
+        ToneMap::default().peak / ToneMap::STEP,
+        lang.text("Peak", "Pico"),
+        |value| format!("{}", value * ToneMap::STEP),
+    ) {
+        tone_map.peak = steps * ToneMap::STEP;
+    }
+    note(
+        ui,
+        lang.text(
+            "The brightest light the game sends, in cd/m². Lower it when highlights look dull, raise it when they clip.",
+            "A luz mais forte que o jogo envia, em cd/m². Diminua se os realces parecerem apagados e aumente se estourarem.",
+        ),
+        ui::SOFT,
+    );
+}
+
 fn tool_content(
     ui: &mut egui::Ui,
     tool: Tool,
@@ -822,7 +861,12 @@ fn tool_content(
             let own = controls.filters.draws_picture();
             crop_guide = display_controls(ui, controls.scaling, controls.picture, mode, own, lang);
         }
-        Tool::Picture => color_controls(ui, &mut controls.picture.adjust, lang),
+        Tool::Picture => {
+            color_controls(ui, &mut controls.picture.adjust, lang);
+            if mode.is_some_and(|mode| mode.color.hdr_transfer().is_some()) {
+                tone_map_controls(ui, &mut controls.picture.tone_map, lang);
+            }
+        }
         Tool::Filters => {
             let region = mode.map(|mode| controls.picture.region(mode));
             filter_controls(
@@ -2245,9 +2289,11 @@ impl Presenter {
     }
 
     pub fn set_mode(&mut self, mode: &Mode) -> Result<()> {
+        // An SDR surface tone maps an HDR input; an HDR surface takes only
+        // its own encoding.
         let required = self.output.hdr_input();
         anyhow::ensure!(
-            mode.color.hdr_transfer() == required,
+            required.is_none() || mode.color.hdr_transfer() == required,
             "video color encoding differs from surface input {required:?}"
         );
         self.video = Some(UploadTextures::new(
@@ -2593,6 +2639,10 @@ impl Presenter {
             uniforms.color[3] = f32::from(matches!(self.output, DisplayOutput::HlgAsPq));
             uniforms.field[1] = field;
             uniforms.field[2] = sharpen;
+            if hdr {
+                // An HDR surface takes the encoded picture as it is.
+                uniforms.field[3] = 0.0;
+            }
             shot_input = Some((mode, color.clone(), uniforms.rect));
             let [_, _, visible_width, visible_height] = picture.region(mode);
             if let Some((crt, mode)) = crt {
@@ -2916,7 +2966,13 @@ fn uniforms(
         color: [kr, kb, f32::from(srgb_target), 0.0],
         crop: region,
         adjust: settings.adjust.factors(),
-        field: [settings.deinterlace.shader_mode(), 0.0, 0.0, 0.0],
+        // An HDR input is tone mapped unless the surface takes it as it is.
+        field: [
+            settings.deinterlace.shader_mode(),
+            0.0,
+            0.0,
+            settings.tone_map.factor(mode.color.hdr_transfer()),
+        ],
         lut: [[0.0; 4]; 3],
     }
 }

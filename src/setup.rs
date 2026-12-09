@@ -911,9 +911,10 @@ fn editing(store: &mut crate::profiles::Store, id: u64) -> &mut Profile {
 /// the mode is 10-bit.
 pub(crate) fn playable(catalog: &Catalog, profile: &Profile) -> Option<bool> {
     let device = catalog.device(&profile.video_device)?;
-    let mode = device.modes.iter().find(|mode| {
-        mode.color.hdr_transfer().is_none() && profile_mode_key(mode) == profile.video_mode
-    })?;
+    let mode = device
+        .modes
+        .iter()
+        .find(|mode| profile_mode_key(mode) == profile.video_mode)?;
     Some(mode.packing == Packing::P010)
 }
 
@@ -1247,17 +1248,14 @@ fn choose_mode(
     let choose = lang.text("Choose…", "Selecionar…");
     let filter = lang.text("Filter options…", "Filtrar opções…");
     let no_match = lang.text("No matching options", "Nenhuma opção encontrada");
-    let modes: Vec<_> = device
-        .modes
-        .iter()
-        .filter(|mode| mode.color.hdr_transfer().is_none())
-        .collect();
+    // HDR modes are listed too: the preview tone maps them.
+    let modes: Vec<_> = device.modes.iter().collect();
     if modes.is_empty() {
         home::value(
             ui,
             resolution,
             None,
-            lang.text("No SDR mode available", "Nenhum modo SDR disponível"),
+            lang.text("No mode available", "Nenhum modo disponível"),
             true,
         );
         return;
@@ -1267,7 +1265,11 @@ fn choose_mode(
         .copied()
         .find(|mode| profile_mode_key(mode) == *key);
     if new_device {
-        current = Some(modes[0]);
+        current = modes
+            .iter()
+            .copied()
+            .find(|mode| mode.color.hdr_transfer().is_none())
+            .or(Some(modes[0]));
     }
 
     let mut sizes: Vec<_> = modes.iter().map(|m| (m.width, m.height)).collect();
@@ -1362,6 +1364,8 @@ fn preferred_variant<'a>(
                 previous.is_some_and(|p| p.rate == m.rate),
                 previous.is_some_and(|p| p.packing == m.packing),
                 previous.is_some_and(|p| p.color == m.color && p.pixel_aspect == m.pixel_aspect),
+                // An SDR variant before an HDR one, which is tone mapped.
+                m.color.hdr_transfer().is_none(),
                 std::cmp::Reverse(*i),
             )
         })

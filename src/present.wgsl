@@ -10,7 +10,8 @@ struct Video {
     // Brightness offset, contrast, saturation and gamma; 0, 1, 1, 1 is none.
     adjust: vec4f,
     // Deinterlacing (0 off, 1 blend, 2 bob, 3 adaptive), the field bob
-    // shows, sharpen strength (0 is off), then unused.
+    // shows, sharpen strength (0 is off), then HDR tone mapping: 0 is off,
+    // the source's peak in cd/m² for PQ and the peak negated for HLG.
     field: vec4f,
     // Color LUT strength (0 to 1), its size, 1 when it is used, then unused.
     lut: vec4f,
@@ -54,6 +55,69 @@ fn hlg_to_pq(hlg: vec3f) -> vec3f {
     let lm = pow(display, vec3f(2610.0 / 16384.0));
     return pow((3424.0 / 4096.0 + 2413.0 / 128.0 * lm) /
         (1.0 + 2392.0 / 128.0 * lm), vec3f(2523.0 / 32.0));
+}
+
+// SDR white in cd/m², the reference white of BT.2408.
+const SDR_WHITE = 203.0;
+
+fn pq_code(nits: f32) -> f32 {
+    let lm = pow(nits / 10000.0, 2610.0 / 16384.0);
+    return pow((0.8359375 + 18.8515625 * lm) / (1.0 + 18.6875 * lm), 2523.0 / 32.0);
+}
+
+fn pq_nits(code: vec3f) -> vec3f {
+    let root = pow(code, vec3f(32.0 / 2523.0));
+    return 10000.0 * pow(
+        max(root - 0.8359375, vec3f(0.0)) / (18.8515625 - 18.6875 * root),
+        vec3f(16384.0 / 2610.0),
+    );
+}
+
+// An HDR pixel, BT.2020 and PQ or HLG encoded, as gamma-encoded BT.709 SDR.
+// The light is brought to BT.709 primaries, and its brightest channel goes
+// through the BT.2390 roll-off in PQ space: light up to a knee below SDR
+// white stays as it is and the rest, up to the source's peak, bends into
+// the range left, so highlights keep their detail instead of clipping. All
+// three channels scale by the same factor, which keeps the hue.
+fn tone_mapped(encoded: vec3f) -> vec3f {
+    let peak = max(abs(video.field.w), SDR_WHITE * 1.5);
+    var nits: vec3f;
+    if video.field.w > 0.0 {
+        nits = pq_nits(encoded);
+    } else {
+        let scene = select(
+            encoded * encoded / 3.0,
+            (exp((encoded - 0.55991073) / 0.17883277) + 0.28466892) / 12.0,
+            encoded > vec3f(0.5),
+        );
+        // The BT.2100 reference display at the chosen peak, gamma 1.2.
+        let luminance = dot(scene, vec3f(0.2627, 0.6780, 0.0593));
+        nits = peak * pow(max(luminance, 1e-6), 0.2) * scene;
+    }
+    var light = max(vec3f(
+        dot(nits, vec3f(1.6605, -0.5876, -0.0728)),
+        dot(nits, vec3f(-0.1246, 1.1329, -0.0083)),
+        dot(nits, vec3f(-0.0182, -0.1006, 1.1187)),
+    ), vec3f(0.0));
+    let brightest = max(light.r, max(light.g, light.b));
+    if brightest > 0.0 {
+        let source_peak = pq_code(peak);
+        let source = min(pq_code(brightest) / source_peak, 1.0);
+        let limit = pq_code(SDR_WHITE) / source_peak;
+        let knee = 1.5 * limit - 0.5;
+        var mapped = source;
+        if source > knee {
+            let t = (source - knee) / (1.0 - knee);
+            let t2 = t * t;
+            let t3 = t2 * t;
+            mapped = (2.0 * t3 - 3.0 * t2 + 1.0) * knee
+                + (t3 - 2.0 * t2 + t) * (1.0 - knee)
+                + (3.0 * t2 - 2.0 * t3) * limit;
+        }
+        light *= pq_nits(vec3f(mapped * source_peak)).x / brightest;
+    }
+    let sdr = clamp(light / SDR_WHITE, vec3f(0.0), vec3f(1.0));
+    return select(sdr * 12.92, 1.055 * pow(sdr, vec3f(1.0 / 2.4)) - 0.055, sdr > vec3f(0.0031308));
 }
 
 // A texel of the first or second plane, of this frame or the one before.
@@ -104,7 +168,11 @@ fn sample(pixel: vec2i, previous: bool) -> vec3f {
     let r = y + 2.0 * (1.0 - kr) * uv_centered.y;
     let b = y + 2.0 * (1.0 - kb) * uv_centered.x;
     let g = (y - kr * r - kb * b) / (1.0 - kr - kb);
-    return clamp(vec3f(r, g, b), vec3f(0.0), vec3f(1.0));
+    let rgb = clamp(vec3f(r, g, b), vec3f(0.0), vec3f(1.0));
+    if video.field.w != 0.0 {
+        return tone_mapped(rgb);
+    }
+    return rgb;
 }
 
 // The source pixel at a continuous position, deinterlaced when asked. The

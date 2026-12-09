@@ -22,6 +22,46 @@ pub struct Picture {
     /// How the picture is resampled to its size in the window.
     #[serde(default)]
     pub resample: crate::resample::Resample,
+    /// How an HDR input becomes the SDR picture.
+    #[serde(default)]
+    pub tone_map: ToneMap,
+}
+
+/// Tone mapping of an HDR input: the brightest light the game sends, in
+/// cd/m². Light up to SDR white stays as it is and the rest, up to the peak,
+/// is rolled off into the range left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToneMap {
+    pub peak: i32,
+}
+
+impl Default for ToneMap {
+    fn default() -> Self {
+        Self { peak: 1000 }
+    }
+}
+
+impl ToneMap {
+    /// The peak is chosen in steps of 100 cd/m².
+    pub const STEP: i32 = 100;
+    pub const PEAK: std::ops::RangeInclusive<i32> = 400..=4000;
+
+    pub fn clamped(self) -> Self {
+        Self {
+            peak: self.peak.clamp(*Self::PEAK.start(), *Self::PEAK.end()),
+        }
+    }
+
+    /// The shader's setting: 0 for an SDR input, the peak for PQ and the
+    /// peak negated for HLG.
+    pub fn factor(self, transfer: Option<crate::video::HdrTransfer>) -> f32 {
+        let peak = self.clamped().peak as f32;
+        match transfer {
+            None => 0.0,
+            Some(crate::video::HdrTransfer::Pq) => peak,
+            Some(crate::video::HdrTransfer::Hlg) => -peak,
+        }
+    }
 }
 
 /// The shape of the displayed picture.
