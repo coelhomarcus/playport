@@ -125,6 +125,8 @@ pub struct Presenter {
     last_video_submit: Option<Instant>,
     pub resize_pending: bool,
     pub retry_at: Option<Instant>,
+    /// Whether the window is the mini player, without its title bar.
+    pub mini: bool,
     pub ui_repaint_at: Option<Instant>,
 }
 
@@ -241,6 +243,8 @@ pub struct Controls<'a> {
     pub recording: Option<Duration>,
     /// Set when the overlay's replay or record button is clicked.
     pub record_request: &'a mut Option<crate::record::Request>,
+    /// Set when the overlay's mini player button is clicked.
+    pub mini_request: &'a mut bool,
     /// Where a recording that takes the picture as drawn wants it, and
     /// whether with the filters.
     pub record_picture: Option<(Arc<crate::record::VideoTap>, bool)>,
@@ -1846,6 +1850,11 @@ fn preview_overlay(
         active: stop_label.is_some(),
     });
     tools.push(overlay::Tool {
+        icon: ui::Icon::Pin,
+        label: lang.text("Mini player", "Mini player"),
+        active: false,
+    });
+    tools.push(overlay::Tool {
         icon: ui::Icon::Fullscreen,
         label: if *controls.fullscreen {
             lang.text("Exit fullscreen", "Sair da tela cheia")
@@ -1863,7 +1872,8 @@ fn preview_overlay(
         Some(index) if index == count + 2 => {
             *controls.record_request = Some(crate::record::Request::ToggleRecording);
         }
-        Some(index) if index == count + 3 => *controls.fullscreen = !*controls.fullscreen,
+        Some(index) if index == count + 3 => *controls.mini_request = true,
+        Some(index) if index == count + 4 => *controls.fullscreen = !*controls.fullscreen,
         Some(index) => {
             let tool = Tool::ALL[index];
             let layer = window_layer(tool.id());
@@ -2105,6 +2115,7 @@ impl Presenter {
             last_video_submit: None,
             resize_pending: false,
             retry_at: None,
+            mini: false,
             ui_repaint_at: None,
         })
     }
@@ -2146,7 +2157,7 @@ impl Presenter {
 
     /// Whether PlayPort's own title bar runs across the top of the window.
     pub fn title_bar_shown(&self) -> bool {
-        !self.window.is_decorated() && self.window.fullscreen().is_none()
+        !self.window.is_decorated() && self.window.fullscreen().is_none() && !self.mini
     }
 
     /// The title bar's height in physical pixels, or 0 without it.

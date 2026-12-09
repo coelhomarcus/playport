@@ -765,6 +765,7 @@ fn preview_controls_fit_inside_the_window_with_and_without_audio() {
             recording: None,
             record_request: &mut None,
             record_picture: None,
+            mini_request: &mut false,
             overlay_enabled: true,
             session_time: std::time::Duration::from_secs(754),
             original: false,
@@ -846,6 +847,7 @@ fn tool_windows_resize_from_their_edges_and_keep_the_size_when_pinned() {
         recording: None,
         record_request: &mut None,
         record_picture: None,
+        mini_request: &mut false,
         overlay_enabled: true,
         session_time: Duration::ZERO,
         original: false,
@@ -1242,6 +1244,7 @@ fn a_dropped_window_snaps_beside_another() {
         recording: None,
         record_request: &mut None,
         record_picture: None,
+        mini_request: &mut false,
         overlay_enabled: true,
         session_time: Duration::ZERO,
         original: false,
@@ -1392,6 +1395,7 @@ fn tool_windows_reach_the_corners_and_stay_there() {
         recording: None,
         record_request: &mut None,
         record_picture: None,
+        mini_request: &mut false,
         overlay_enabled: true,
         session_time: Duration::ZERO,
         original: false,
@@ -1441,7 +1445,7 @@ fn tool_windows_reach_the_corners_and_stay_there() {
         frame(size, vec![button(grab + by, false)], controls);
         frame(size, vec![], controls)
     };
-    let small = egui::vec2(1400.0, 900.0);
+    let small = egui::vec2(1500.0, 900.0);
     let large = egui::vec2(1800.0, 1000.0);
     for _ in 0..3 {
         frame(small, vec![], &mut controls);
@@ -1449,12 +1453,12 @@ fn tool_windows_reach_the_corners_and_stay_there() {
 
     // It opens against the right edge, under the header.
     let opened = frame(small, vec![], &mut controls);
-    assert_eq!(opened.right(), 1392.0);
+    assert_eq!(opened.right(), 1492.0);
     assert!(opened.top() > 60.0, "{opened:?}");
 
     // Dragged up, it goes over the header into the corner of the screen.
     let corner = drag(small, egui::vec2(300.0, -600.0), &mut controls);
-    assert_eq!(corner.right_top(), egui::pos2(1392.0, 8.0));
+    assert_eq!(corner.right_top(), egui::pos2(1492.0, 8.0));
 
     // It stays in the corner when the app window changes size.
     for _ in 0..2 {
@@ -1486,7 +1490,7 @@ fn tool_windows_reach_the_corners_and_stay_there() {
         frame(small, vec![], &mut controls);
     }
     let docked = drag(small, egui::vec2(100.0, 2000.0), &mut controls);
-    assert_eq!(docked.right_bottom(), egui::pos2(1392.0, 892.0));
+    assert_eq!(docked.right_bottom(), egui::pos2(1492.0, 892.0));
     assert_eq!(docked.size(), corner.size());
     *controls.menu_open = false;
     for _ in 0..3 {
@@ -1501,9 +1505,9 @@ fn tool_windows_reach_the_corners_and_stay_there() {
     for _ in 0..3 {
         frame(small, vec![], &mut controls);
     }
-    let over = drag(small, egui::vec2(-520.0, 2000.0), &mut controls);
+    let over = drag(small, egui::vec2(-570.0, 2000.0), &mut controls);
     assert!(over.bottom() < 892.0 - 60.0, "{over:?}");
-    assert!((over.center().x - 700.0).abs() < 60.0, "{over:?}");
+    assert!((over.center().x - 750.0).abs() < 60.0, "{over:?}");
 
     // A double click on its border gives it back its opening width.
     let edge = egui::pos2(over.left() + 1.0, over.center().y);

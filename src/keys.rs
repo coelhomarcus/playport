@@ -24,16 +24,20 @@ pub enum Action {
     /// Shows the picture without filters, the LUT, the picture adjustments,
     /// deinterlacing and the resampling method while it is held.
     ShowOriginal,
+    /// Shrinks the preview into a small window above the others, or brings
+    /// it back.
+    MiniPlayer,
 }
 
 impl Action {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Screenshot,
         Self::Mute,
         Self::SwitchOutput,
         Self::SaveReplay,
         Self::ToggleRecording,
         Self::ShowOriginal,
+        Self::MiniPlayer,
     ];
 
     pub fn label(self, lang: Language) -> &'static str {
@@ -51,6 +55,10 @@ impl Action {
             Self::ShowOriginal => lang.text(
                 "Hold to see the original picture",
                 "Segurar para ver a imagem original",
+            ),
+            Self::MiniPlayer => lang.text(
+                "Mini player, above other windows",
+                "Mini player, acima das outras janelas",
             ),
         }
     }
@@ -75,6 +83,7 @@ impl Action {
             Self::SaveReplay => egui::Key::F9,
             Self::ToggleRecording => egui::Key::F8,
             Self::ShowOriginal => egui::Key::C,
+            Self::MiniPlayer => egui::Key::P,
         };
         Binding {
             input: Input::Key(key),
@@ -688,7 +697,8 @@ mod tests {
                 Action::Screenshot,
                 Action::SwitchOutput,
                 Action::SaveReplay,
-                Action::ToggleRecording
+                Action::ToggleRecording,
+                Action::MiniPlayer
             ]
         );
     }

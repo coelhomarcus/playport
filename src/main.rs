@@ -70,11 +70,12 @@ use anyhow::{Context, Result, bail, ensure};
 use crossbeam_queue::ArrayQueue;
 use winit::{
     application::ApplicationHandler,
-    dpi::LogicalSize,
+    dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
     event::{ElementState, MouseButton, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     keyboard::{Key, NamedKey},
-    window::{Fullscreen, Window, WindowId},
+    monitor::MonitorHandle,
+    window::{Fullscreen, Window, WindowId, WindowLevel},
 };
 
 use crate::{
@@ -510,6 +511,33 @@ struct Toast {
     until: Instant,
 }
 
+/// The window the mini player came from.
+struct MiniRestore {
+    position: Option<PhysicalPosition<i32>>,
+    size: PhysicalSize<u32>,
+    maximized: bool,
+    fullscreen: bool,
+}
+
+/// Brings the window back from the mini player: where it was, or just out
+/// of the corner when it goes fullscreen.
+fn restore_from_mini(presenter: &mut present::Presenter, restore: Option<MiniRestore>) {
+    let window = &presenter.window;
+    presenter.mini = false;
+    window.set_window_level(WindowLevel::Normal);
+    if let Some(restore) = restore {
+        let _ = window.request_inner_size(restore.size);
+        if let Some(position) = restore.position {
+            window.set_outer_position(position);
+        }
+        window.set_maximized(restore.maximized);
+        if restore.fullscreen {
+            window.set_fullscreen(Some(Fullscreen::Borderless(None)));
+        }
+    }
+    presenter.resize_pending = true;
+}
+
 struct App {
     language: i18n::Language,
     language_path: Option<PathBuf>,
@@ -607,6 +635,8 @@ struct App {
     record_request: Option<record::Request>,
     toast: Option<Toast>,
     fullscreen: bool,
+    /// The window to bring back from the mini player, while it is one.
+    mini: Option<MiniRestore>,
     preview_menu_enabled: bool,
     menu_open: bool,
     /// The pause menu's Gallery window.
@@ -875,10 +905,67 @@ impl App {
         self.hotkeys.set(wanted);
     }
 
+    /// Shrinks the preview into the mini player, a small window above the
+    /// others in a corner of the screen, or brings back the window it was.
+    fn toggle_mini(&mut self) {
+        let Some(presenter) = &mut self.presenter else {
+            return;
+        };
+        if self.setup.is_some() {
+            return;
+        }
+        if let Some(restore) = self.mini.take() {
+            self.fullscreen = restore.fullscreen;
+            restore_from_mini(presenter, Some(restore));
+            self.ui_dirty = true;
+            return;
+        }
+        let window = &presenter.window;
+        self.mini = Some(MiniRestore {
+            position: window.outer_position().ok(),
+            size: window.inner_size(),
+            maximized: window.is_maximized(),
+            fullscreen: self.fullscreen,
+        });
+        self.menu_open = false;
+        self.fullscreen = false;
+        window.set_fullscreen(None);
+        window.set_maximized(false);
+        presenter.mini = true;
+        let scale = window.scale_factor();
+        // A quarter of the screen's width, in the picture's shape.
+        let shape = self
+            .mode
+            .as_ref()
+            .map_or([16.0, 9.0], |mode| self.picture.shape(mode));
+        let monitor = window.current_monitor();
+        let screen = monitor
+            .as_ref()
+            .map_or(PhysicalSize::new(1920, 1080), MonitorHandle::size);
+        let width = (f64::from(screen.width) / 4.0).clamp(320.0 * scale, 960.0 * scale);
+        let height = width * f64::from(shape[1]) / f64::from(shape[0].max(1.0));
+        let size = PhysicalSize::new(width.round() as u32, height.round() as u32);
+        let _ = window.request_inner_size(size);
+        window.set_window_level(WindowLevel::AlwaysOnTop);
+        // Bottom right, above the taskbar.
+        if let Some(monitor) = monitor {
+            let origin = monitor.position();
+            let margin = (24.0 * scale) as i32;
+            let taskbar = (56.0 * scale) as i32;
+            window.set_outer_position(PhysicalPosition::new(
+                origin.x + screen.width as i32 - size.width as i32 - margin,
+                origin.y + screen.height as i32 - size.height as i32 - margin - taskbar,
+            ));
+        }
+        presenter.resize_pending = true;
+        self.ui_dirty = true;
+    }
+
     /// Runs the action of a keyboard or mouse shortcut, or starts one that
     /// lasts while it is held.
     fn run_shortcut(&mut self, action: keys::Action) {
         match action {
+            keys::Action::MiniPlayer => self.toggle_mini(),
             keys::Action::ShowOriginal => self.show_original(true),
             keys::Action::Mute => {
                 if let Some(audio) = &self.audio {
@@ -1218,6 +1305,7 @@ impl App {
         let previous_delay = self.audio.as_ref().map(|_| self.audio_delay_ms);
         let mut audio_delay = previous_delay;
         let mut go_home = false;
+        let mut mini_request = false;
         let gallery_folders =
             record::Folder::ALL.map(|kind| self.recorder.settings.chosen(kind).clone());
         let gallery_output = self
@@ -1272,6 +1360,7 @@ impl App {
                 recording,
                 record_request: &mut self.record_request,
                 record_picture: self.recorder.rendered_tap(),
+                mini_request: &mut mini_request,
                 original: self.showing_original,
                 gallery: &mut self.gallery,
                 gallery_folders,
@@ -1314,6 +1403,11 @@ impl App {
             }
         }
         if was_fullscreen != self.fullscreen {
+            // Fullscreen leaves the mini player first.
+            if self.fullscreen && presenter.mini {
+                self.mini = None;
+                restore_from_mini(presenter, None);
+            }
             presenter
                 .window
                 .set_fullscreen(self.fullscreen.then_some(Fullscreen::Borderless(None)));
@@ -1435,6 +1529,9 @@ impl App {
             .is_some_and(|setup| setup.store != self.saved_profiles)
         {
             self.schedule_profiles_save();
+        }
+        if mini_request {
+            self.toggle_mini();
         }
         if go_home {
             self.open_setup(None, true)?;
@@ -1636,6 +1733,13 @@ impl App {
     }
 
     fn open_setup(&mut self, message: Option<String>, allow_cancel: bool) -> Result<()> {
+        // The home screen opens in the window the mini player came from.
+        if let Some(restore) = self.mini.take()
+            && let Some(presenter) = &mut self.presenter
+        {
+            self.fullscreen = restore.fullscreen;
+            restore_from_mini(presenter, Some(restore));
+        }
         diagnostics::event(
             "setup",
             format_args!("Opening device selection message={message:?}"),
@@ -2389,7 +2493,16 @@ impl ApplicationHandler<Event> for App {
                 state,
                 ..
             } if self.setup.is_none() && !self.menu_open && !on_title_bar => {
-                if self.pointer.button(state, Instant::now()) {
+                let double = self.pointer.button(state, Instant::now());
+                if self.mini.is_some() {
+                    // The mini player moves by its picture, and a double
+                    // click brings the window back.
+                    if double {
+                        self.toggle_mini();
+                    } else if state == ElementState::Pressed {
+                        let _ = presenter.window.drag_window();
+                    }
+                } else if double {
                     self.fullscreen = !self.fullscreen;
                     presenter
                         .window
@@ -2940,6 +3053,7 @@ fn run() -> Result<()> {
         record_request: None,
         toast: None,
         fullscreen: false,
+        mini: None,
         preview_menu_enabled,
         menu_open: false,
         gallery: Default::default(),
