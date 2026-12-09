@@ -40,5 +40,5 @@ OBS Studio was read at commit `d6101e1a8a38447f10eddc434c30f347ea827452` (Decemb
 
 ## Not covered
 
-- Global hotkeys. The shortcuts work while the PlayPort window has focus, like the screenshot key.
-- A crash during a recording leaves an MP4 without its `moov`. A fragmented MP4 could survive this and may come later.
+- Shortcuts while another app has the focus are opt-in (**Work in the background**), through `RegisterHotKey`, and keys Windows keeps for itself, such as F12, stay with the window.
+- Since recordings are written as fragmented MP4 and finished into a plain one, a crash leaves a file that plays up to the last fragment. Replays are kept in memory, so a crash loses the replay kept so far.

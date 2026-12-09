@@ -29,7 +29,7 @@ To open a physical source, use the device and mode indices from `--list`. Entrie
 cargo run --release --locked -- --capture 0 0 --seconds 20 --report capture.txt
 ```
 
-To check shader output on a Direct3D 12 adapter, run `cargo test --locked -- --include-ignored --test-threads=1`. The synthetic mode accepts `nv12`, `yuy2`, `uyvy`, `mjpeg`, and `p010`. Use `--hide-controls` to disable the preview menu during measurements. The window stays open until closed when `--seconds` is omitted.
+To check shader output on a Direct3D 12 adapter, run `cargo test --locked -- --include-ignored --test-threads=1`. Two of those tests need more than the adapter: the HEVC recording test needs a graphics card that encodes HEVC, and the clipboard test replaces what is on the clipboard with a small red picture. The report's `renderer=` line names the present mode in use, `FIFO`, or `Immediate` with `--vrr`. The synthetic mode accepts `nv12`, `yuy2`, `uyvy`, `mjpeg`, and `p010`. Use `--hide-controls` to disable the preview menu during measurements. The window stays open until closed when `--seconds` is omitted.
 
 ## Audio from the command line
 
