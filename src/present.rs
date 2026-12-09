@@ -94,6 +94,8 @@ pub struct Presenter {
     uniforms: Buffer,
     video: Option<UploadTextures>,
     video_lut: VideoLut,
+    /// The bars beside the picture, filled.
+    ambient: ambient_pass::AmbientPass,
     /// The color LUT after a screen filter.
     grade_last: grade_pass::GradePass,
     observed_color: Option<Arc<video::Color>>,
@@ -156,6 +158,9 @@ struct UploadTextures {
     previous: [TexturePlane; 2],
     previous_views: [TextureView; 2],
     bind: BindGroup,
+    /// The planes bound with the ambient pass's settings, made when the
+    /// bars are first filled.
+    ambient: std::cell::OnceCell<BindGroup>,
     ready: bool,
 }
 
@@ -567,6 +572,15 @@ fn display_controls(
     if let Some(index) = dropdown(ui, "aspect", &options, current.unwrap_or(0)) {
         picture.aspect = Aspect::ALL[index];
     }
+    crate::overlay::toggle_row(
+        ui,
+        &mut picture.ambient,
+        lang.text("Fill the bars", "Preencher as faixas"),
+        Some(lang.text(
+            "With a blurred copy of the picture",
+            "Com uma cópia desfocada da imagem",
+        )),
+    );
 
     crate::overlay::gap(ui);
     let crop_top = ui.cursor().top();
@@ -2075,6 +2089,7 @@ impl Presenter {
         let renderer = Renderer::new(&device, config.format, RendererOptions::default());
         let video_lut = VideoLut::new(&device);
         let grade_last = grade_pass::GradePass::new(&device, config.format);
+        let ambient = ambient_pass::AmbientPass::new(&device, config.format);
         progress(1.0);
         Ok(Self {
             window,
@@ -2093,6 +2108,7 @@ impl Presenter {
             video: None,
             video_lut,
             grade_last,
+            ambient,
             observed_color: None,
             context,
             ui,
@@ -2946,6 +2962,45 @@ impl Presenter {
         if resampling && let Some(bind) = video_bind {
             self.resample.encode(&mut encoder, bind);
         }
+        // The bars beside the picture: the frame decoded small, to spread
+        // over them once the picture is drawn.
+        let mut ambient_draw = None;
+        if picture.ambient
+            && !hdr
+            && !showing_setup
+            && let (Some((mode, color, rect)), Some(video)) = (&shot_input, &self.video)
+            && video.bind_group().is_some()
+        {
+            let area = [
+                0.0,
+                top as f32,
+                size.width as f32,
+                size.height.saturating_sub(top) as f32,
+            ];
+            if rect[2] < area[2] - 1.0 || rect[3] < area[3] - 1.0 {
+                let small = self.ambient.small();
+                let mut settings = uniforms(
+                    mode,
+                    color,
+                    small.0,
+                    small.1,
+                    Scaling::Stretch,
+                    &picture,
+                    self.config.format.is_srgb(),
+                );
+                settings.field[1] = field;
+                self.queue
+                    .write_buffer(&self.ambient.uniforms, 0, bytemuck::bytes_of(&settings));
+                let bind = video.ambient_bind(
+                    &self.device,
+                    &self.pipeline,
+                    &self.ambient.uniforms,
+                    &self.video_lut,
+                );
+                offscreen(&mut encoder, self.ambient.view(), &self.pipeline, bind);
+                ambient_draw = Some(self.ambient.prepare(&self.queue, *rect, area));
+            }
+        }
         let crt_draw = crt.and(self.crt.draw());
         let look_draw = look.as_ref().and(self.look.draw());
         let resample_draw = if resampling {
@@ -2988,6 +3043,11 @@ impl Presenter {
                 pass.draw(0..3, 0..1);
             } else if let Some(bind) = video_bind {
                 pass.set_pipeline(&self.pipeline);
+                pass.set_bind_group(0, bind, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            if let Some((pipeline, bind)) = ambient_draw {
+                pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, bind, &[]);
                 pass.draw(0..3, 0..1);
             }
@@ -3384,6 +3444,7 @@ impl UploadTextures {
             previous,
             previous_views,
             bind,
+            ambient: std::cell::OnceCell::new(),
             ready: false,
         }
     }
@@ -3404,6 +3465,27 @@ impl UploadTextures {
             &self.previous_views,
             lut,
         );
+        self.ambient = std::cell::OnceCell::new();
+    }
+
+    /// The planes bound with `uniforms`, for the ambient pass.
+    fn ambient_bind(
+        &self,
+        device: &Device,
+        pipeline: &RenderPipeline,
+        uniforms: &Buffer,
+        lut: &VideoLut,
+    ) -> &BindGroup {
+        self.ambient.get_or_init(|| {
+            video_bind_group(
+                device,
+                pipeline,
+                uniforms,
+                &self.views,
+                &self.previous_views,
+                lut,
+            )
+        })
     }
 }
 
@@ -3451,6 +3533,7 @@ fn video_bind_group(
     })
 }
 
+mod ambient_pass;
 mod crt_pass;
 mod grade_pass;
 mod look_pass;

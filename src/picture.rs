@@ -25,6 +25,10 @@ pub struct Picture {
     /// How an HDR input becomes the SDR picture.
     #[serde(default)]
     pub tone_map: ToneMap,
+    /// Fills the bars beside a picture that does not fill the window with
+    /// a blurred copy of it.
+    #[serde(default)]
+    pub ambient: bool,
 }
 
 /// Tone mapping of an HDR input: the brightest light the game sends, in
