@@ -218,6 +218,18 @@ pub fn draw(
         ) {
             settings.frame_rate = FrameRate::ALL[index];
         }
+        home::switch(
+            ui,
+            "as shown",
+            lang.text("Record as shown", "Gravar como exibido"),
+            Some(lang.text(
+                "Records the picture with the filters, the CRT and the color settings, at 1080 lines or more, instead of the frames as captured. It needs the preview window drawn: while it is minimized, nothing is recorded. HDR input is always recorded this way, tone mapped.",
+                "Grava a imagem com os filtros, o CRT e os ajustes de cor, com 1080 linhas ou mais, em vez dos quadros como capturados. Precisa da janela de prévia desenhada: enquanto está minimizada, nada é gravado. Entrada HDR é sempre gravada assim, com tone mapping.",
+            )),
+            &mut settings.as_shown,
+            on_off,
+            true,
+        );
         let encoder = match &page.encoder {
             Some((name, true)) => name.clone(),
             Some((name, false)) => format!("{name} · {}", lang.text("software", "software")),

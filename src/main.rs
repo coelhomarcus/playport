@@ -165,6 +165,7 @@ Replay and recording
   --record records from the first picture until PlayPort closes
   --save-replay keeps a replay and saves it when PlayPort closes
   --record-folder DIR saves there for this run
+  --record-as-shown records the picture as the window draws it, with the filters
   By default, F9 saves the replay and F8 starts or stops recording
 
 Optional preview audio
@@ -266,6 +267,7 @@ fn parse_args() -> Result<Command> {
         match option.as_str() {
             "--record" => record.record = true,
             "--save-replay" => record.save_replay = true,
+            "--record-as-shown" => record.as_shown = true,
             "--record-folder" => {
                 record.folder = Some(PathBuf::from(
                     args.next().context("missing recording folder")?,
@@ -968,12 +970,12 @@ impl App {
             ),
             record::Refusal::Hdr => (
                 lang.text(
-                    "HDR input can't be recorded yet",
-                    "Ainda não é possível gravar entrada HDR",
+                    "HDR on an HDR surface can't be recorded",
+                    "HDR em uma superfície HDR não pode ser gravado",
                 ),
                 lang.text(
-                    "Choose an SDR mode to record",
-                    "Escolha um modo SDR para gravar",
+                    "Open it without --capture-hdr to record it tone mapped",
+                    "Abra sem --capture-hdr para gravar com tone mapping",
                 ),
             ),
             record::Refusal::NotReady => (
@@ -1266,6 +1268,7 @@ impl App {
                 session_time: self.opened.elapsed(),
                 recording,
                 record_request: &mut self.record_request,
+                record_picture: self.recorder.rendered_tap(),
                 original: self.showing_original,
                 gallery: &mut self.gallery,
                 gallery_folders,
@@ -2942,6 +2945,7 @@ fn run() -> Result<()> {
         occluded_since: None,
         occluded_total: Duration::ZERO,
     };
+    app.recorder.hdr_output = app.display_output.hdr_input().is_some();
     let run_result = event_loop.run_app(&mut app);
     app.stop.store(true, Relaxed);
     app.audio_stop.store(true, Relaxed);

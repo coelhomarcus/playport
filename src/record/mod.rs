@@ -219,6 +219,9 @@ pub struct Settings {
     pub recording_folder: Option<PathBuf>,
     /// Where screenshots go; PlayPort in the Pictures folder when unset.
     pub screenshot_folder: Option<PathBuf>,
+    /// Records the picture as the window shows it, with the filters, at
+    /// 1080 lines or more, instead of the captured frames.
+    pub as_shown: bool,
     pub game_audio: bool,
     pub game_volume: u8,
     pub microphone: bool,
@@ -238,6 +241,7 @@ impl Default for Settings {
             replay_folder: None,
             recording_folder: None,
             screenshot_folder: None,
+            as_shown: false,
             game_audio: true,
             game_volume: 100,
             microphone: false,
@@ -293,6 +297,7 @@ impl Settings {
             quality: self.quality,
             codec: self.codec,
             frame_rate: self.frame_rate,
+            as_shown: self.as_shown,
             game_audio: self.game_audio,
             microphone: self.microphone.then(|| self.microphone_device.clone()),
         }
@@ -352,6 +357,8 @@ pub struct Cli {
     /// Keeps a replay and saves it when PlayPort closes.
     pub save_replay: bool,
     pub folder: Option<PathBuf>,
+    /// Records the picture as the window shows it.
+    pub as_shown: bool,
 }
 
 /// A replay or recording action asked for from the pause overlay.
@@ -384,6 +391,9 @@ const TAP_FRAMES: usize = 4;
 /// one atomic load per frame.
 pub struct VideoTap {
     active: AtomicBool,
+    /// Whether the recording takes the picture as the window draws it,
+    /// instead of the captured frames.
+    rendered: AtomicBool,
     frames: ArrayQueue<RawFrame>,
     pool: ArrayQueue<Vec<u8>>,
     waker: Mutex<Option<thread::Thread>>,
@@ -395,6 +405,7 @@ impl Default for VideoTap {
     fn default() -> Self {
         Self {
             active: AtomicBool::new(false),
+            rendered: AtomicBool::new(false),
             frames: ArrayQueue::new(TAP_FRAMES),
             pool: ArrayQueue::new(TAP_FRAMES),
             waker: Mutex::new(None),
@@ -408,9 +419,32 @@ impl VideoTap {
         self.active.load(Relaxed)
     }
 
-    /// Queues a copy of a frame that `fill` writes. Called from the capture
-    /// callback after the preview has its frame; never waits.
+    /// Whether the recording takes the drawn picture.
+    pub fn rendered(&self) -> bool {
+        self.rendered.load(Relaxed)
+    }
+
+    /// Queues a copy of a captured frame that `fill` writes. Called from the
+    /// capture callback after the preview has its frame; never waits.
     pub fn send(&self, mode: &Arc<Mode>, arrival: Instant, fill: impl FnOnce(&mut Vec<u8>)) {
+        if !self.rendered() {
+            self.push(mode, arrival, fill);
+        }
+    }
+
+    /// Queues a picture as the window drew it, read back from the GPU.
+    pub fn send_rendered(
+        &self,
+        mode: &Arc<Mode>,
+        arrival: Instant,
+        fill: impl FnOnce(&mut Vec<u8>),
+    ) {
+        if self.rendered() {
+            self.push(mode, arrival, fill);
+        }
+    }
+
+    fn push(&self, mode: &Arc<Mode>, arrival: Instant, fill: impl FnOnce(&mut Vec<u8>)) {
         if !self.active() {
             return;
         }
@@ -446,6 +480,7 @@ struct SessionConfig {
     quality: Quality,
     codec: Codec,
     frame_rate: FrameRate,
+    as_shown: bool,
     game_audio: bool,
     microphone: Option<Option<String>>,
 }
@@ -669,6 +704,9 @@ pub struct Recorder {
     writers: Vec<JoinHandle<()>>,
     picture: bool,
     hdr: bool,
+    /// Whether the window shows HDR on an HDR surface, which cannot be
+    /// drawn for a recording; an SDR window tone maps it.
+    pub hdr_output: bool,
     /// The running capture's mode.
     mode: Option<Mode>,
     cli: Cli,
@@ -695,6 +733,7 @@ impl Recorder {
             writers: Vec::new(),
             picture: false,
             hdr: false,
+            hdr_output: false,
             mode: None,
         }
     }
@@ -703,6 +742,7 @@ impl Recorder {
     fn effective(&self) -> Settings {
         let mut settings = self.settings.clone();
         settings.replay |= self.cli.save_replay;
+        settings.as_shown |= self.cli.as_shown;
         if let Some(folder) = &self.cli.folder {
             settings.replay_folder = Some(folder.clone());
             settings.recording_folder = Some(folder.clone());
@@ -722,6 +762,15 @@ impl Recorder {
             report.push('\n');
         }
         report
+    }
+
+    /// The tap the window draws the picture into, while a recording or the
+    /// replay takes the picture as shown, and whether it is drawn with the
+    /// filters: an HDR input is tone mapped without them unless asked.
+    pub fn rendered_tap(&self) -> Option<(Arc<VideoTap>, bool)> {
+        let session = self.session.as_ref()?;
+        (self.tap.active() && self.tap.rendered())
+            .then(|| (self.tap.clone(), session.config.as_shown))
     }
 
     /// The tap each capture generation writes frames into.
@@ -746,8 +795,9 @@ impl Recorder {
             }
         }
         let settings = self.effective();
+        let recordable = self.picture && !(self.hdr && self.hdr_output);
         let recording = self.recording().is_some();
-        let wanted = recording || (settings.replay && self.picture && !self.hdr);
+        let wanted = recording || (settings.replay && recordable);
         // New settings apply once nothing is being recorded.
         if let Some(session) = &self.session
             && (!wanted || (session.config != settings.session() && !recording))
@@ -755,7 +805,18 @@ impl Recorder {
             let session = self.session.take().expect("a running session");
             self.stop_session(session);
         }
+        // An HDR input is recorded as the window draws it, tone mapped. A
+        // running recording keeps the source it started with.
+        let rendered = self
+            .session
+            .as_ref()
+            .map_or(settings.as_shown, |session| session.config.as_shown)
+            || self.hdr;
+        self.tap.rendered.store(rendered, Relaxed);
         if wanted && self.session.is_none() {
+            // The drawn picture has a format of its own, known at its first
+            // frame.
+            let mode = mode.filter(|_| !rendered);
             match Session::start(&settings, mode, &self.tap, &self.proxy) {
                 Ok(session) => self.session = Some(session),
                 Err(error) => {
@@ -777,7 +838,7 @@ impl Recorder {
             let length = settings.replay.then(|| settings.replay_length());
             session.shared.outputs().set_replay(length);
         }
-        if self.cli.record && self.picture && !self.hdr && self.recording().is_none() {
+        if self.cli.record && recordable && self.recording().is_none() {
             self.cli.record = false;
             let _ = self.toggle_recording();
         }
@@ -829,7 +890,7 @@ impl Recorder {
     }
 
     fn refuse_without_picture(&self) -> Result<(), Refusal> {
-        if self.hdr {
+        if self.hdr && self.hdr_output {
             Err(Refusal::Hdr)
         } else if !self.picture {
             Err(Refusal::NoPicture)
@@ -894,7 +955,7 @@ impl Recorder {
             self.session = Some(
                 Session::start(
                     &self.effective(),
-                    self.mode.as_ref(),
+                    self.mode.as_ref().filter(|_| !self.tap.rendered()),
                     &self.tap,
                     &self.proxy,
                 )

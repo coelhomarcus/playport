@@ -115,6 +115,8 @@ pub struct Presenter {
     pub in_flight: bool,
     /// A screenshot being read back from the GPU.
     shot: Option<screenshot::PendingShot>,
+    /// The picture drawn again for a recording, and the tap it goes to.
+    record: Option<(record_pass::RecordPass, Arc<crate::record::VideoTap>)>,
     /// Where screenshots are saved; PlayPort in the Pictures folder when unset.
     pub screenshot_folder: Option<std::path::PathBuf>,
     performance: performance::Performance,
@@ -237,6 +239,9 @@ pub struct Controls<'a> {
     pub recording: Option<Duration>,
     /// Set when the overlay's replay or record button is clicked.
     pub record_request: &'a mut Option<crate::record::Request>,
+    /// Where a recording that takes the picture as drawn wants it, and
+    /// whether with the filters.
+    pub record_picture: Option<(Arc<crate::record::VideoTap>, bool)>,
     /// Whether the pause overlay exists in this window (it is off for HDR).
     pub overlay_enabled: bool,
     /// How long the app has been open, shown in the pause overlay.
@@ -249,6 +254,15 @@ pub struct Controls<'a> {
     pub gallery: &'a mut crate::gallery::Gallery,
     pub gallery_folders: [Option<std::path::PathBuf>; 3],
     pub gallery_output: crate::audio::Endpoint,
+}
+
+/// The pass that draws a picture outside the window.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Drawn {
+    Look,
+    Crt,
+    Resample,
+    Plain,
 }
 
 /// The tool windows of the pause overlay, in taskbar order.
@@ -2053,6 +2067,7 @@ impl Presenter {
             renderer,
             in_flight: false,
             shot: None,
+            record: None,
             screenshot_folder: None,
             performance: Default::default(),
             last_video_submit: None,
@@ -2123,7 +2138,74 @@ impl Presenter {
         if let Some(shot) = self.shot.take() {
             self.shot = shot.finish(&self.proxy);
         }
+        if let Some((pass, tap)) = &mut self.record {
+            pass.collect(tap);
+        }
         Ok(())
+    }
+
+    /// Draws the picture of a new frame again for a recording that takes it
+    /// as shown, turns it into NV12 and starts reading it back.
+    #[allow(clippy::too_many_arguments)]
+    fn record_frame(
+        &mut self,
+        tap: Arc<crate::record::VideoTap>,
+        with_filters: bool,
+        mode: &Mode,
+        color: &video::Color,
+        picture: &Picture,
+        field: f32,
+        filters: &crate::filter::Filters,
+        arrival: Instant,
+    ) -> Result<()> {
+        let [_, _, _, lines] = picture.region(mode);
+        let size = record_pass::record_size(picture.shape(mode), lines);
+        let (mut pass, _) = match self.record.take() {
+            Some((pass, _)) if pass.fits(size, mode.rate) => (pass, ()),
+            _ => (
+                record_pass::RecordPass::new(
+                    &self.device,
+                    &self.queue,
+                    self.config.format,
+                    size,
+                    mode.rate,
+                ),
+                (),
+            ),
+        };
+        pass.collect(&tap);
+        let plain = !with_filters;
+        let drawn = self.drawn_by(filters, plain);
+        let mut encoder = self
+            .device
+            .create_command_encoder(&CommandEncoderDescriptor {
+                label: Some("recording picture"),
+            });
+        let rendered = self.render_picture(
+            &mut encoder,
+            &pass.picture_view,
+            size,
+            mode,
+            color,
+            picture,
+            field,
+            filters,
+            plain,
+            drawn,
+        );
+        let slot = rendered
+            .is_ok()
+            .then(|| pass.convert(&mut encoder, arrival))
+            .flatten();
+        self.queue.submit([encoder.finish()]);
+        match slot {
+            Some(index) => pass.map(index),
+            None => {
+                tap.dropped.fetch_add(1, Relaxed);
+            }
+        }
+        self.record = Some((pass, tap));
+        rendered
     }
 
     /// Whether a screenshot is still being read back.
@@ -2153,58 +2235,118 @@ impl Presenter {
         if !screenshot::readable(format) {
             bail!("screenshots cannot read the {format:?} surface");
         }
-        let Some(bind) = self.video.as_ref().and_then(UploadTextures::bind_group) else {
+        if self
+            .video
+            .as_ref()
+            .and_then(UploadTextures::bind_group)
+            .is_none()
+        {
             bail!("there is no picture to save");
+        }
+        let plain = filters.plain_screenshots;
+        let drawn = self.drawn_by(filters, plain);
+        // A pass draws the picture at its size in the window; the decode
+        // pass alone, at the source's visible lines in their shape.
+        let size = match drawn {
+            Drawn::Plain => {
+                let [_, _, _, visible_height] = picture.region(mode);
+                screenshot::plain_size(visible_height, picture.shape(mode))?
+            }
+            _ => (
+                window[2].round().max(1.0) as u32,
+                window[3].round().max(1.0) as u32,
+            ),
         };
-        let [_, _, visible_width, visible_height] = picture.region(mode);
         let mut encoder = self
             .device
             .create_command_encoder(&CommandEncoderDescriptor {
                 label: Some("screenshot"),
             });
-        let (crt, sharpen) = if filters.plain_screenshots {
-            (None, 0.0)
-        } else {
-            (filters.active_crt(), filters.sharpen_strength())
-        };
-        let crt = crt.zip(self.crt.draw());
-        let look = if filters.plain_screenshots {
-            None
-        } else {
-            filters.active_look()
-        };
-        let look = look.zip(self.look.draw());
+        let texture = screenshot::target(&self.device, format, size.0, size.1);
+        let view = texture.create_view(&Default::default());
+        self.render_picture(
+            &mut encoder,
+            &view,
+            size,
+            mode,
+            color,
+            picture,
+            field,
+            filters,
+            plain,
+            drawn,
+        )?;
+        self.shot = Some(screenshot::PendingShot::submit(
+            &self.device,
+            &self.queue,
+            encoder,
+            &texture,
+            self.screenshot_folder.clone(),
+        ));
+        Ok(())
+    }
+
+    /// The pass that draws a picture saved or recorded outside the window:
+    /// the look, the CRT, a resampling method, or the decode pass alone.
+    /// `plain` leaves the filters out.
+    fn drawn_by(&self, filters: &crate::filter::Filters, plain: bool) -> Drawn {
         // The resampling passes hold the frame on screen while they are in
         // use: for a method, FXAA or a picture drawn smaller than its
         // source. They are released while a filter draws its own pixels.
-        let prepared = self
-            .resample
-            .prepared()
-            .filter(|_| !filters.draws_picture());
-        let resample = prepared.zip(self.resample.draw());
-        let texture = match (crt, look, resample) {
-            (_, Some((look, (pipeline, inputs))), _) => {
-                let width = window[2].round().max(1.0) as u32;
-                let height = window[3].round().max(1.0) as u32;
-                let settings = look.uniforms(
-                    visible_width,
-                    visible_height,
-                    [0.0, 0.0, width as f32, height as f32],
-                    format.is_srgb(),
-                );
+        if !plain && filters.active_look().is_some() && self.look.draw().is_some() {
+            Drawn::Look
+        } else if !plain && filters.active_crt().is_some() && self.crt.draw().is_some() {
+            Drawn::Crt
+        } else if !filters.draws_picture()
+            && self.resample.prepared().is_some()
+            && self.resample.draw().is_some()
+        {
+            Drawn::Resample
+        } else {
+            Drawn::Plain
+        }
+    }
+
+    /// Draws the picture into `target`, `size` pixels, as `drawn` says.
+    #[allow(clippy::too_many_arguments)]
+    fn render_picture(
+        &self,
+        encoder: &mut CommandEncoder,
+        target: &TextureView,
+        size: (u32, u32),
+        mode: &Mode,
+        color: &video::Color,
+        picture: &Picture,
+        field: f32,
+        filters: &crate::filter::Filters,
+        plain: bool,
+        drawn: Drawn,
+    ) -> Result<()> {
+        let format = self.config.format;
+        let Some(bind) = self.video.as_ref().and_then(UploadTextures::bind_group) else {
+            bail!("there is no picture to save");
+        };
+        let [_, _, visible_width, visible_height] = picture.region(mode);
+        let (width, height) = size;
+        let rect = [0.0, 0.0, width as f32, height as f32];
+        match drawn {
+            Drawn::Look => {
+                let (Some(look), Some((pipeline, inputs))) =
+                    (filters.active_look(), self.look.draw())
+                else {
+                    bail!("the filter is not ready");
+                };
+                let settings = look.uniforms(visible_width, visible_height, rect, format.is_srgb());
                 self.look.write_settings(&self.queue, &settings);
-                let texture = screenshot::target(&self.device, format, width, height);
-                let view = texture.create_view(&Default::default());
-                offscreen(&mut encoder, &view, pipeline, inputs);
-                texture
+                offscreen(encoder, target, pipeline, inputs);
             }
-            (None, None, Some((prepared, (pipeline, inputs)))) => {
-                // The picture at its size in the window, as the method drew it.
-                let width = window[2].round().max(1.0) as u32;
-                let height = window[3].round().max(1.0) as u32;
-                if filters.plain_screenshots
-                    && (filters.sharpen_strength() > 0.0 || filters.active_lut().is_some())
-                {
+            Drawn::Resample => {
+                let (Some(prepared), Some((pipeline, inputs))) =
+                    (self.resample.prepared(), self.resample.draw())
+                else {
+                    bail!("the resampling method is not ready");
+                };
+                if plain && (filters.sharpen_strength() > 0.0 || filters.active_lut().is_some()) {
                     // Decode again without the sharpen filter and the LUT.
                     // The next draw decodes the frame with them.
                     let (columns, lines) = prepared.grid(visible_width, visible_height);
@@ -2220,40 +2362,31 @@ impl Presenter {
                     settings.field[1] = field;
                     self.queue
                         .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&settings));
-                    self.resample.encode(&mut encoder, bind);
+                    self.resample.encode(encoder, bind);
                 }
                 self.resample.write_settings(
                     &self.queue,
-                    &resample_pass::Settings::new(
-                        [0.0, 0.0, width as f32, height as f32],
-                        prepared,
-                        format.is_srgb(),
-                    ),
+                    &resample_pass::Settings::new(rect, prepared, format.is_srgb()),
                 );
-                let texture = screenshot::target(&self.device, format, width, height);
-                let view = texture.create_view(&Default::default());
-                offscreen(&mut encoder, &view, pipeline, inputs);
-                texture
+                offscreen(encoder, target, pipeline, inputs);
             }
-            (Some((crt, (pipeline, inputs))), _, _) => {
-                let width = window[2].round().max(1.0) as u32;
-                let height = window[3].round().max(1.0) as u32;
+            Drawn::Crt => {
+                let (Some(crt), Some((pipeline, inputs))) = (filters.active_crt(), self.crt.draw())
+                else {
+                    bail!("the filter is not ready");
+                };
                 let settings = crate::crt::Uniforms::new(
                     crt,
                     visible_width,
                     visible_height,
-                    [0.0, 0.0, width as f32, height as f32],
+                    rect,
                     self.window.scale_factor() as f32,
                     !format.is_srgb(),
                 );
                 self.crt.write_settings(&self.queue, &settings);
-                let texture = screenshot::target(&self.device, format, width, height);
-                let view = texture.create_view(&Default::default());
-                offscreen(&mut encoder, &view, pipeline, inputs);
-                texture
+                offscreen(encoder, target, pipeline, inputs);
             }
-            (None, None, None) => {
-                let (width, height) = screenshot::plain_size(visible_height, picture.shape(mode))?;
+            Drawn::Plain => {
                 let mut settings = uniforms(
                     mode,
                     color,
@@ -2264,27 +2397,17 @@ impl Presenter {
                     format.is_srgb(),
                 );
                 settings.field[1] = field;
-                settings.field[2] = sharpen;
-                if !filters.plain_screenshots
-                    && let Some((grade, lut)) = filters.active_lut()
-                {
-                    settings.lut = grade.decode_settings(&lut);
+                if !plain {
+                    settings.field[2] = filters.sharpen_strength();
+                    if let Some((grade, lut)) = filters.active_lut() {
+                        settings.lut = grade.decode_settings(&lut);
+                    }
                 }
                 self.queue
                     .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&settings));
-                let texture = screenshot::target(&self.device, format, width, height);
-                let view = texture.create_view(&Default::default());
-                offscreen(&mut encoder, &view, &self.pipeline, bind);
-                texture
+                offscreen(encoder, target, &self.pipeline, bind);
             }
-        };
-        self.shot = Some(screenshot::PendingShot::submit(
-            &self.device,
-            &self.queue,
-            encoder,
-            &texture,
-            self.screenshot_folder.clone(),
-        ));
+        }
         Ok(())
     }
 
@@ -2822,6 +2945,32 @@ impl Presenter {
         self.window.pre_present_notify();
         self.queue.present(target);
         metrics.surface_presents.fetch_add(1, Relaxed);
+        // A recording that takes the picture as shown gets each new frame,
+        // drawn without the overlay and without the rolling scan. An HDR
+        // surface's picture cannot be recorded.
+        match (controls.record_picture.take(), &shot_input, arrival) {
+            (Some((tap, with_filters)), Some((mode, color, _)), Some(arrival))
+                if !showing_setup && !hdr =>
+            {
+                if let Err(error) = self.record_frame(
+                    tap,
+                    with_filters,
+                    mode,
+                    color,
+                    &picture,
+                    field,
+                    filters,
+                    arrival,
+                ) {
+                    crate::diagnostics::event(
+                        "record",
+                        format_args!("Could not draw the picture for the recording: {error:#}"),
+                    );
+                }
+            }
+            (None, ..) => self.record = None,
+            _ => {}
+        }
         if std::mem::take(controls.screenshot) && !showing_setup {
             let taken = match shot_input {
                 Some((mode, color, window)) => {
@@ -3219,6 +3368,7 @@ fn video_bind_group(
 mod crt_pass;
 mod look_pass;
 mod performance;
+mod record_pass;
 mod resample_pass;
 mod screenshot;
 
