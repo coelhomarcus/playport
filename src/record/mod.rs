@@ -998,7 +998,8 @@ fn write_recording(
                     let file = File::create(&target)
                         .with_context(|| format!("create {}", target.display()))?;
                     path = Some(target);
-                    mp4::Writer::new(BufWriter::new(file), video, audio.clone())
+                    // Written in fragments, so a crash leaves a file that plays.
+                    mp4::Writer::crash_safe(BufWriter::new(file), video, audio.clone())
                 });
                 match opened {
                     Ok(opened) => writer = Some(opened),
@@ -1501,17 +1502,60 @@ mod tests {
         }
 
         let folder = tempfile::tempdir()?;
+        let format = VideoFormat {
+            width,
+            height,
+            timescale: 90_000,
+            frame_duration: 1500,
+            avcc: sets.record().context("no parameter sets")?,
+            color: (1, 1, 1),
+            full_range: false,
+        };
+        // A recording receives the two tracks interleaved in time. Cut off
+        // before it is finished, as by a crash, it keeps every fragment
+        // written: the first second, closed by the second keyframe.
+        let mut ordered = packets.clone();
+        ordered.sort_by_key(|packet| match packet.track {
+            Track::Video => rescale(packet.dts, 90_000, 48_000),
+            Track::Audio => packet.dts,
+        });
+        let crashed = folder.path().join("crashed.mp4");
+        let finished = folder.path().join("finished.mp4");
+        for (path, finish) in [(&crashed, false), (&finished, true)] {
+            let file = File::create(path)?;
+            let mut writer = mp4::Writer::crash_safe(
+                BufWriter::new(file),
+                format.clone(),
+                Some(AudioFormat::aac(AUDIO_BITRATE)),
+            )?;
+            for packet in &ordered {
+                writer.write(packet)?;
+            }
+            if finish {
+                writer.finish()?;
+            }
+        }
+        let (pictures, sounds, _) = encode::decode_counts(&crashed)?;
+        assert!(
+            (55..=65).contains(&pictures),
+            "{name}: {pictures} pictures decoded after a crash"
+        );
+        assert!(sounds >= 20, "{name}: {sounds} audio samples after a crash");
+        let reader = crate::gallery::media::Reader::open(&crashed, false, None)?;
+        let seconds = reader.duration.as_secs_f64();
+        assert!(
+            (0.9..=1.1).contains(&seconds),
+            "{name}: a crashed recording lasts {seconds} s"
+        );
+        let (pictures, sounds, _) = encode::decode_counts(&finished)?;
+        assert!(pictures >= 115, "{name}: {pictures} pictures recorded");
+        assert!(sounds >= 40, "{name}: {sounds} audio samples recorded");
+        crate::gallery::media::check_clip(&finished)?;
+        crate::gallery::player::check_playback(&finished)?;
+
         let path = save_clip(
             folder.path(),
-            VideoFormat {
-                width,
-                height,
-                timescale: 90_000,
-                frame_duration: 1500,
-                avcc: sets.record().context("no parameter sets")?,
-                color: (1, 1, 1),
-                full_range: false,
-            },
+            format,
             Some(AudioFormat::aac(AUDIO_BITRATE)),
             &packets,
         )?;

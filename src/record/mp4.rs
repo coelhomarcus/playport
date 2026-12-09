@@ -5,8 +5,18 @@
 //! `mdat` size. Every sample is its own chunk with a 64-bit offset, so audio
 //! and video can arrive in any interleaving. Written from ISO/IEC 14496-12
 //! and 14496-15.
+//!
+//! A recording is written so that a crash leaves a file that plays: an
+//! opening `moov` declares the tracks as fragmented, and each second of
+//! media goes out as a `moof` and an `mdat` of its own. `finish` then turns
+//! the file into a plain MP4, which every editor reads: it writes the full
+//! `moov` at the end, wraps all the fragments in one `mdat` and retires the
+//! opening `moov` as a `free` box. This is the layout OBS calls hybrid MP4.
 
-use std::io::{Seek, SeekFrom, Write};
+use std::{
+    io::{Seek, SeekFrom, Write},
+    sync::Arc,
+};
 
 use anyhow::{Context, Result, ensure};
 
@@ -39,7 +49,40 @@ pub struct Writer<W: Write + Seek> {
     audio_format: Option<AudioFormat>,
     video: Table,
     audio: Table,
+    /// Set while the file is written in fragments.
+    fragments: Option<Fragments>,
 }
+
+/// The fragment being gathered and what `finish` rewrites.
+struct Fragments {
+    /// Where the opening `moov` box starts.
+    opening: u64,
+    /// Where its movie and fragment durations are, kept current so that a
+    /// file cut off by a crash says how long it is.
+    durations: [u64; 2],
+    sequence: u32,
+    /// The first sample of each track that no fragment holds yet, and the
+    /// data of those samples.
+    video_from: usize,
+    audio_from: usize,
+    video_data: Vec<Arc<[u8]>>,
+    audio_data: Vec<Arc<[u8]>>,
+}
+
+/// One track's samples in a fragment.
+struct Run<'a> {
+    id: u32,
+    decode_time: u64,
+    samples: &'a [Sample],
+    durations: Vec<u32>,
+    /// Where its data starts in the fragment's `mdat`.
+    offset: usize,
+    video: bool,
+}
+
+/// Sample flags: a picture others depend on, and one that is no sync point.
+const KEY_SAMPLE: u32 = 0x0200_0000;
+const DELTA_SAMPLE: u32 = 0x0101_0000;
 
 impl<W: Write + Seek> Writer<W> {
     /// Writes the file header and opens the media box.
@@ -66,6 +109,55 @@ impl<W: Write + Seek> Writer<W> {
             audio_format: audio,
             video: Table::default(),
             audio: Table::default(),
+            fragments: None,
+        })
+    }
+
+    /// Opens a file that plays even if it is never finished: the media is
+    /// written in fragments, about one for each group of pictures, and each
+    /// is flushed as it is written.
+    pub fn crash_safe(mut out: W, video: VideoFormat, audio: Option<AudioFormat>) -> Result<Self> {
+        let mut head = Vec::new();
+        boxed(&mut head, b"ftyp", |b| {
+            b.extend_from_slice(b"isom");
+            put_u32(b, 0x200);
+            for brand in [b"isom", b"iso2", b"iso6", b"avc1", b"mp41"] {
+                b.extend_from_slice(brand);
+            }
+        });
+        let opening = head.len() as u64;
+        opening_moov(&mut head, &video, audio.as_ref());
+        // The 64-bit durations of `mvhd` and `mehd`, after their dates and
+        // time scale, and after nothing.
+        let at = |kind: &[u8; 4], skip: u64| {
+            head.windows(4)
+                .position(|window| window == kind)
+                .map(|tag| tag as u64 + 8 + skip)
+                .context("opening index")
+        };
+        let durations = [at(b"mvhd", 20)?, at(b"mehd", 0)?];
+        // Room for the header of the `mdat` that `finish` wraps the
+        // fragments in.
+        boxed(&mut head, b"free", |b| b.extend_from_slice(&[0; 8]));
+        out.write_all(&head)?;
+        out.flush()?;
+        Ok(Self {
+            out,
+            mdat: head.len() as u64 - 16,
+            position: head.len() as u64,
+            video_format: video,
+            audio_format: audio,
+            video: Table::default(),
+            audio: Table::default(),
+            fragments: Some(Fragments {
+                opening,
+                durations,
+                sequence: 0,
+                video_from: 0,
+                audio_from: 0,
+                video_data: Vec::new(),
+                audio_data: Vec::new(),
+            }),
         })
     }
 
@@ -106,7 +198,24 @@ impl<W: Write + Seek> Writer<W> {
             }
         }
         let size = u32::try_from(packet.data.len()).context("sample too large")?;
-        self.out.write_all(&packet.data)?;
+        // A fragment ends where the next group of pictures starts.
+        if packet.track == Track::Video
+            && packet.keyframe
+            && self
+                .fragments
+                .as_ref()
+                .is_some_and(|fragments| self.video.samples.len() > fragments.video_from)
+        {
+            let next = packet.dts - self.video.base.unwrap_or_default();
+            self.write_fragment(Some(next))?;
+        }
+        match &mut self.fragments {
+            Some(fragments) => match packet.track {
+                Track::Video => fragments.video_data.push(packet.data.clone()),
+                Track::Audio => fragments.audio_data.push(packet.data.clone()),
+            },
+            None => self.out.write_all(&packet.data)?,
+        }
         let table = match packet.track {
             Track::Video => &mut self.video,
             Track::Audio => &mut self.audio,
@@ -119,6 +228,7 @@ impl<W: Write + Seek> Writer<W> {
                 .is_none_or(|last| packet.dts - base > last.dts),
             "decode times must increase"
         );
+        // A fragment gives its samples their place once it is written.
         table.samples.push(Sample {
             offset: self.position,
             size,
@@ -126,7 +236,151 @@ impl<W: Write + Seek> Writer<W> {
             cts: packet.pts - packet.dts,
             keyframe: packet.keyframe,
         });
-        self.position += u64::from(size);
+        if self.fragments.is_none() {
+            self.position += u64::from(size);
+        }
+        Ok(())
+    }
+
+    /// Writes the samples gathered since the last fragment as a `moof` and
+    /// its `mdat`, and flushes them. `next_video` is the decode time of the
+    /// picture that follows, which gives the last one its length.
+    fn write_fragment(&mut self, next_video: Option<i64>) -> Result<()> {
+        let Some(fragments) = &mut self.fragments else {
+            return Ok(());
+        };
+        let video = &self.video.samples[fragments.video_from..];
+        let audio = &self.audio.samples[fragments.audio_from..];
+        if video.is_empty() && audio.is_empty() {
+            return Ok(());
+        }
+        let mut runs = Vec::new();
+        let mut offset = 0;
+        if let Some(first) = video.first() {
+            let last = next_video.zip(video.last()).map_or(
+                i64::from(self.video_format.frame_duration),
+                |(next, last)| next - last.dts,
+            );
+            runs.push(Run {
+                id: 1,
+                decode_time: first.dts.max(0) as u64,
+                samples: video,
+                durations: durations(video, last.clamp(1, i64::from(u32::MAX)) as u32),
+                offset,
+                video: true,
+            });
+            offset += video
+                .iter()
+                .map(|sample| sample.size as usize)
+                .sum::<usize>();
+        }
+        if let (Some(first), Some(format)) = (audio.first(), &self.audio_format) {
+            // The sound counts from the first picture, as the plain file's
+            // edit list has it start.
+            let zero = i128::from(self.video.base.unwrap_or_default()) * i128::from(format.rate)
+                / i128::from(self.video_format.timescale.max(1));
+            let start = i128::from(self.audio.base.unwrap_or_default() + first.dts) - zero;
+            runs.push(Run {
+                id: 2,
+                decode_time: start.max(0) as u64,
+                samples: audio,
+                durations: durations(audio, format.frame_samples),
+                offset,
+                video: false,
+            });
+            offset += audio
+                .iter()
+                .map(|sample| sample.size as usize)
+                .sum::<usize>();
+        }
+        fragments.sequence += 1;
+        let mut moof = Vec::new();
+        let mut patches = Vec::new();
+        boxed(&mut moof, b"moof", |b| {
+            full_box(b, b"mfhd", 0, 0, |b| put_u32(b, fragments.sequence));
+            for run in &runs {
+                boxed(b, b"traf", |b| {
+                    // Offsets count from the start of this `moof`.
+                    full_box(b, b"tfhd", 0, 0x02_0000, |b| put_u32(b, run.id));
+                    full_box(b, b"tfdt", 1, 0, |b| put_u64(b, run.decode_time));
+                    // Data offset, then each sample's duration and size; a
+                    // picture also has its flags and composition offset.
+                    let flags = 0x1 | 0x100 | 0x200 | if run.video { 0x400 | 0x800 } else { 0 };
+                    full_box(b, b"trun", 1, flags, |b| {
+                        put_u32(b, run.samples.len() as u32);
+                        patches.push((b.len(), run.offset));
+                        put_u32(b, 0);
+                        for (sample, duration) in run.samples.iter().zip(&run.durations) {
+                            put_u32(b, *duration);
+                            put_u32(b, sample.size);
+                            if run.video {
+                                put_u32(
+                                    b,
+                                    if sample.keyframe {
+                                        KEY_SAMPLE
+                                    } else {
+                                        DELTA_SAMPLE
+                                    },
+                                );
+                                put_u32(b, sample.cts as i32 as u32);
+                            }
+                        }
+                    });
+                });
+            }
+        });
+        // Where the pictures written so far end, for the opening index.
+        let video_end = runs
+            .first()
+            .filter(|run| run.video)
+            .map(|run| run.decode_time + run.durations.iter().map(|&d| u64::from(d)).sum::<u64>());
+        drop(runs);
+        let data = moof.len() + 8;
+        for (at, offset) in patches {
+            moof[at..at + 4].copy_from_slice(&((data + offset) as u32).to_be_bytes());
+        }
+        put_u32(
+            &mut moof,
+            u32::try_from(offset + 8).context("fragment too large")?,
+        );
+        moof.extend_from_slice(b"mdat");
+        self.out.write_all(&moof)?;
+        let mut position = self.position + moof.len() as u64;
+        let tables = [
+            (
+                &mut self.video.samples,
+                fragments.video_from,
+                &fragments.video_data,
+            ),
+            (
+                &mut self.audio.samples,
+                fragments.audio_from,
+                &fragments.audio_data,
+            ),
+        ];
+        for (samples, from, data) in tables {
+            for (sample, bytes) in samples[from..].iter_mut().zip(data) {
+                self.out.write_all(bytes)?;
+                sample.offset = position;
+                position += u64::from(sample.size);
+            }
+        }
+        self.position = position;
+        // The opening index says how long the fragments are so far.
+        if let Some(end) = video_end {
+            let movie = rescale(end, self.video_format.timescale).to_be_bytes();
+            for at in fragments.durations {
+                self.out.seek(SeekFrom::Start(at))?;
+                self.out.write_all(&movie)?;
+            }
+            self.out.seek(SeekFrom::Start(position))?;
+        }
+        fragments.video_from = self.video.samples.len();
+        fragments.audio_from = self.audio.samples.len();
+        fragments.video_data.clear();
+        fragments.audio_data.clear();
+        // What reached the system survives a crash of PlayPort.
+        self.out.flush()?;
         Ok(())
     }
 
@@ -144,12 +398,25 @@ impl<W: Write + Seek> Writer<W> {
     /// Writes the index and closes the media box. Returns the output.
     pub fn finish(mut self) -> Result<W> {
         ensure!(!self.video.samples.is_empty(), "no video was written");
+        self.write_fragment(None)?;
         let mdat_size = self.position - self.mdat;
         let mut moov = Vec::new();
         self.write_moov(&mut moov);
         self.out.write_all(&moov)?;
-        self.out.seek(SeekFrom::Start(self.mdat + 8))?;
-        self.out.write_all(&mdat_size.to_be_bytes())?;
+        if let Some(fragments) = &self.fragments {
+            // The index is safe on disk before the fragments are hidden:
+            // one `mdat` takes them all in, and the opening `moov` goes.
+            self.out.flush()?;
+            self.out.seek(SeekFrom::Start(self.mdat))?;
+            self.out.write_all(&1u32.to_be_bytes())?;
+            self.out.write_all(b"mdat")?;
+            self.out.write_all(&mdat_size.to_be_bytes())?;
+            self.out.seek(SeekFrom::Start(fragments.opening + 4))?;
+            self.out.write_all(b"free")?;
+        } else {
+            self.out.seek(SeekFrom::Start(self.mdat + 8))?;
+            self.out.write_all(&mdat_size.to_be_bytes())?;
+        }
         self.out.seek(SeekFrom::End(0))?;
         self.out.flush()?;
         Ok(self.out)
@@ -223,6 +490,72 @@ impl<W: Write + Seek> Writer<W> {
             }
         });
     }
+}
+
+/// The `moov` a fragmented file opens with: the tracks without samples,
+/// and `mvex` saying the samples come in fragments.
+fn opening_moov(out: &mut Vec<u8>, video: &VideoFormat, audio: Option<&AudioFormat>) {
+    boxed(out, b"moov", |b| {
+        full_box(b, b"mvhd", 1, 0, |b| {
+            put_u64(b, 0);
+            put_u64(b, 0);
+            put_u32(b, MOVIE_TIMESCALE);
+            put_u64(b, 0);
+            put_u32(b, 0x0001_0000);
+            put_u16(b, 0x0100);
+            b.extend_from_slice(&[0; 10]);
+            matrix(b);
+            b.extend_from_slice(&[0; 24]);
+            put_u32(b, if audio.is_some() { 3 } else { 2 });
+        });
+        trak(
+            b,
+            &TrackBox {
+                id: 1,
+                handler: b"vide",
+                timescale: video.timescale,
+                durations: &[],
+                delay: 0,
+                samples: &[],
+                size: Some((video.width, video.height)),
+                entry: &|b| avc1(b, video),
+                sync: true,
+            },
+        );
+        if let Some(format) = audio {
+            trak(
+                b,
+                &TrackBox {
+                    id: 2,
+                    handler: b"soun",
+                    timescale: format.rate,
+                    durations: &[],
+                    delay: 0,
+                    samples: &[],
+                    size: None,
+                    entry: &|b| mp4a(b, format),
+                    sync: false,
+                },
+            );
+        }
+        boxed(b, b"mvex", |b| {
+            // The length of all fragments, kept current as they are written.
+            full_box(b, b"mehd", 1, 0, |b| put_u64(b, 0));
+            let tracks = [
+                Some((1, video.frame_duration, DELTA_SAMPLE)),
+                audio.map(|format| (2, format.frame_samples, KEY_SAMPLE)),
+            ];
+            for (id, duration, flags) in tracks.into_iter().flatten() {
+                full_box(b, b"trex", 0, 0, |b| {
+                    put_u32(b, id);
+                    put_u32(b, 1);
+                    put_u32(b, duration);
+                    put_u32(b, 0);
+                    put_u32(b, flags);
+                });
+            }
+        });
+    });
 }
 
 struct TrackBox<'a> {
@@ -334,7 +667,9 @@ fn stbl(out: &mut Vec<u8>, track: &TrackBox<'_>) {
                 }
             });
         }
-        if track.sync {
+        // A track without samples yet has them in fragments, which carry
+        // their own sync flags.
+        if track.sync && !track.samples.is_empty() {
             full_box(b, b"stss", 0, 0, |b| {
                 let keys: Vec<u32> = track
                     .samples
@@ -350,10 +685,14 @@ fn stbl(out: &mut Vec<u8>, track: &TrackBox<'_>) {
             });
         }
         full_box(b, b"stsc", 0, 0, |b| {
-            put_u32(b, 1);
-            put_u32(b, 1);
-            put_u32(b, 1);
-            put_u32(b, 1);
+            if track.samples.is_empty() {
+                put_u32(b, 0);
+            } else {
+                put_u32(b, 1);
+                put_u32(b, 1);
+                put_u32(b, 1);
+                put_u32(b, 1);
+            }
         });
         full_box(b, b"stsz", 0, 0, |b| {
             put_u32(b, 0);
@@ -745,12 +1084,89 @@ mod tests {
         let mut boxes = Vec::new();
         let mut index = 0;
         while index + 8 <= data.len() {
-            let size = u32::from_be_bytes(data[index..index + 4].try_into().unwrap()) as usize;
+            let mut size = u32::from_be_bytes(data[index..index + 4].try_into().unwrap()) as usize;
             let kind = data[index + 4..index + 8].try_into().unwrap();
-            boxes.push((kind, &data[index + 8..index + size]));
+            let mut header = 8;
+            if size == 1 {
+                size = u64::from_be_bytes(data[index + 8..index + 16].try_into().unwrap()) as usize;
+                header = 16;
+            }
+            boxes.push((kind, &data[index + header..index + size]));
             index += size;
         }
         boxes
+    }
+
+    /// Two seconds of pictures with a keyframe each second, and sound.
+    fn two_seconds(writer: &mut Writer<Cursor<Vec<u8>>>) -> Result<()> {
+        for frame in 0..120i64 {
+            writer.write(&packet(Track::Video, 3000 + frame * 1500, frame % 60 == 0))?;
+            // 800 audio frames a picture: 1024-frame packets, a little late.
+            if frame % 4 == 3 {
+                writer.write(&packet(Track::Audio, 2048 + (frame / 4) * 1024, true))?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_recording_is_fragments_until_it_is_finished() -> Result<()> {
+        let mut writer = Writer::crash_safe(
+            Cursor::new(Vec::new()),
+            video_format(),
+            Some(audio_format()),
+        )?;
+        two_seconds(&mut writer)?;
+        // A crash now leaves the first second: the opening index and one
+        // fragment, which ended when the second keyframe arrived.
+        let crashed = writer.out.get_ref().clone();
+        let kinds: Vec<_> = children(&crashed)
+            .into_iter()
+            .map(|(kind, _)| kind)
+            .collect();
+        assert_eq!(kinds, [*b"ftyp", *b"moov", *b"free", *b"moof", *b"mdat"]);
+        let moov = find_box(&crashed, &[b"moov"]).unwrap();
+        assert!(find_box(moov, &[b"mvex", b"trex"]).is_some());
+        let moof = find_box(&crashed, &[b"moof"]).unwrap();
+        let trafs: Vec<_> = children(moof)
+            .into_iter()
+            .filter(|(kind, _)| kind == b"traf")
+            .collect();
+        assert_eq!(trafs.len(), 2);
+        let trun = find_box(trafs[0].1, &[b"trun"]).unwrap();
+        assert_eq!(&trun[4..8], &60u32.to_be_bytes(), "one second of pictures");
+        // The first picture's data follows the `moof` and the `mdat` header.
+        let moof_start = crashed.windows(4).position(|w| w == b"moof").unwrap() - 4;
+        let data_offset = u32::from_be_bytes(trun[8..12].try_into().unwrap()) as usize;
+        assert_eq!(data_offset, moof.len() + 8 + 8);
+        assert_eq!(&crashed[moof_start + data_offset..][..3], &[1, 2, 3]);
+        // The first run's sample is 1500 long, 3 bytes and a keyframe.
+        assert_eq!(&trun[12..20], &[0, 0, 5, 220, 0, 0, 0, 3]);
+        assert_eq!(&trun[20..24], &KEY_SAMPLE.to_be_bytes());
+        // The sound starts 2048 / 48000 - 3000 / 90000 s after the picture:
+        // the picture's start is 1600 in the sound's units.
+        let tfdt = find_box(trafs[1].1, &[b"tfdt"]).unwrap();
+        assert_eq!(&tfdt[4..12], &(2048u64 - 1600).to_be_bytes());
+
+        // Finished, it is a plain MP4: the fragments are media, the opening
+        // index is gone and the full one is at the end.
+        let file = writer.finish()?.into_inner();
+        let kinds: Vec<_> = children(&file).into_iter().map(|(kind, _)| kind).collect();
+        assert_eq!(kinds, [*b"ftyp", *b"free", *b"mdat", *b"moov"]);
+        let video = find_box(&file, &[b"moov", b"trak"]).unwrap();
+        let stbl = find_box(video, &[b"mdia", b"minf", b"stbl"]).unwrap();
+        let stsz = find_box(stbl, &[b"stsz"]).unwrap();
+        assert_eq!(&stsz[8..12], &120u32.to_be_bytes());
+        let stss = find_box(stbl, &[b"stss"]).unwrap();
+        assert_eq!(&stss[4..], &[0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 61]);
+        // Every sample is where the index says.
+        let co64 = find_box(stbl, &[b"co64"]).unwrap();
+        for entry in co64[8..].as_chunks::<8>().0 {
+            let offset = u64::from_be_bytes(*entry) as usize;
+            assert_eq!(&file[offset..offset + 3], &[1, 2, 3]);
+        }
+        assert!(find_box(&file, &[b"moov", b"mvex"]).is_none());
+        Ok(())
     }
 
     #[test]
